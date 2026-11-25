@@ -1,5 +1,5 @@
 class Suplidor < ApplicationRecord
-  belongs_to  :divisa
+  belongs_to  :divisa, optional: true
 
   has_many    :documentos_de_identidad,    :as => :origen,         dependent: :destroy, class_name: "DocumentoDeIdentidad"
   has_many    :entidad_cuentas_contables,  :as => :origen_entidad, dependent: :destroy, class_name: 'EntidadCuentaContable'
@@ -9,8 +9,13 @@ class Suplidor < ApplicationRecord
 
   def otras_validaciones(params, has_contabilidad)
     if has_contabilidad
+      unless divisa
+        errors.add(:base, 'Debe configurar una divisa principal antes de registrar cuentas contables para suplidores.')
+        return
+      end
+
       suplidor_configs     = ConfiguracionEntidadCuenta.where(:entidad => ConfigEntidadCuentaCont.suplidor)
-      usa_moneda_nacional  = self.divisa.is_principal
+      usa_moneda_nacional  = divisa.is_principal
       cantidad_cuentas     = !usa_moneda_nacional ? suplidor_configs.length : ( suplidor_configs.length - 1 )
 
       if !params.has_key?(:cuentas_contables) || params[:cuentas_contables].nil? || ( params[:cuentas_contables].length < cantidad_cuentas )
@@ -58,18 +63,23 @@ class Suplidor < ApplicationRecord
 
       suplidor                   = Suplidor.where(:id => params[:id]).first_or_initialize
 
-      suplidor.divisa_id                       = params[:divisa_id]
+      suplidor.divisa_id                       = params[:divisa_id] if params.key?(:divisa_id)
       suplidor.nombre                          = params[:nombre]
       suplidor.telefono                        = params[:telefono]
       suplidor.direccion                       = params[:direccion]
       suplidor.email                           = params[:email]
       suplidor.estado                          = true
+
+      if has_contabilidad && !params.key?(:divisa_id) && suplidor.divisa.nil?
+        suplidor.divisa = Divisa.find_by(is_principal: true, estado: true)
+      end
+
       suplidor.valid?
 
       suplidor.otras_validaciones(params, has_contabilidad)
 
       if has_contabilidad
-        cuentas_config = { view_prima: true, usa_moneda_nacional: suplidor.divisa.is_principal, tipo_categoria: CatContable.categoria_entidad_contable, descripcion_cuenta: suplidor.nombre_completo }.with_indifferent_access
+        cuentas_config = { view_prima: true, usa_moneda_nacional: suplidor.divisa&.is_principal == true, tipo_categoria: CatContable.categoria_entidad_contable, descripcion_cuenta: suplidor.nombre_completo }.with_indifferent_access
         EntCuentaContable.parsear_cuentas_contables(params, cuentas_config, true ) if suplidor.errors.empty?
       end
 
