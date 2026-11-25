@@ -9,3 +9,7 @@ Antes de agregar, modificar o eliminar parámetros de configuración, o cambiar 
 - Coordinar los cambios con novac-system y sincronizar allí la copia del contrato siguiendo la guía.
 - No omitir autenticación, validación de tipos, comprobación de versiones ni control de concurrencia para hacer pasar un parámetro nuevo.
 - No ejecutar pruebas, builds, instalaciones ni despliegues sin la autorización aplicable. En la entrega indicar los cambios, compatibilidad requerida y validaciones no ejecutadas.
+
+## Base de datos local
+
+Para acceder o modificar la base local, leer primero [docs/ai/local-database.md](docs/ai/local-database.md). La base usada por `LOCAL` es `ADM_development` dentro de `db-dev`; `novacSystem` no es la base activa de Rails.
