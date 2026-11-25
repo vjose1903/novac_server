@@ -81,7 +81,10 @@ class EntidadCuentaContable < ApplicationRecord
     if !has_cuenta_contable
       entidad_cuenta.configuracion_entidad_cuenta_id    = params[:configuracion_entidad_cuenta_id]
       entidad_cuenta.tipo_agrupacion_contable           = params[:tipo_agrupacion_contable]
-      entidad_cuenta.is_comun                           = params[:is_comun]
+      config_entidad_cuenta                             = entidad_cuenta.configuracion_entidad_cuenta
+      descuento_articulo                                = config_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo && %w[descuento_ventas descuento_compras].include?(config_entidad_cuenta.key)
+      cuenta_comun_obligatoria                          = config_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo && !descuento_articulo && !config_entidad_cuenta.has_comun && params[:tipo_agrupacion_contable] != TipoAgrupacionContable.sin_cuenta
+      entidad_cuenta.is_comun                           = cuenta_comun_obligatoria ? true : params[:is_comun]
       entidad_cuenta.key                                = entidad_cuenta.configuracion_entidad_cuenta.key
       entidad_cuenta.origen_categoria                   = categoria_entidad_contable
       entidad_cuenta.origen_entidad                     = padre
@@ -108,14 +111,21 @@ class EntidadCuentaContable < ApplicationRecord
 
   def procesos_crear_cuenta(has_cuenta_contable, params)
     res                         = Response.new
-    if self.configuracion_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo && self.tipo_agrupacion_contable != TipoAgrupacionContable.individual
-      cuenta_contable_art       = self.origen_categoria.tipo_articulo_cuentas_contables.find { | cuenta | cuenta.key == self.key }
+    if self.configuracion_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo
+      origen_tipo_articulo      = self.tipo_agrupacion_contable == TipoAgrupacionContable.individual ? self.origen_entidad.tipo_articulo : self.origen_categoria
+      cuenta_contable_art       = origen_tipo_articulo&.tipo_articulo_cuentas_contables&.find { | cuenta | cuenta.key == self.key }
     end
 
     if self.is_comun
 
       if self.configuracion_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo
-        self.cuenta_contable_id = cuenta_contable_art.cuenta_contable_auxiliar_id
+        cuenta_comun = cuenta_contable_art&.cuenta_contable_auxiliar
+        if cuenta_comun.nil?
+          res.add_msg("No se encontró la cuenta común para #{ConfigEntidadCuentaCont::Keys.get_label(self.key)}.")
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
+        self.cuenta_contable_id = cuenta_comun.id
       else
         self.cuenta_contable_id = self.origen_categoria.cuenta_contable_auxiliar_id
       end
@@ -124,11 +134,17 @@ class EntidadCuentaContable < ApplicationRecord
     end
 
     if !has_cuenta_contable
-      cuenta_control                     = nil
-      if self.configuracion_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo && self.tipo_agrupacion_contable != TipoAgrupacionContable.individual
-        cuenta_control                   = cuenta_contable_art.cuenta_contable_control
+      if self.configuracion_entidad_cuenta.entidad == ConfigEntidadCuentaCont.articulo
+        tipo_articulo = self.origen_entidad.tipo_articulo
+        cuenta_control = tipo_articulo&.tipo_articulo_cuentas_contables&.find { |cuenta| cuenta.key == self.key }&.cuenta_contable_control
       else
-        cuenta_control                   = ( self.tipo_agrupacion_contable == TipoAgrupacionContable.individual ) ? self.configuracion_entidad_cuenta.cuenta_contable : self.origen_categoria.cuenta_contable_control
+        cuenta_control = self.tipo_agrupacion_contable == TipoAgrupacionContable.individual ? self.configuracion_entidad_cuenta.cuenta_contable : self.origen_categoria.cuenta_contable_control
+      end
+
+      if cuenta_control.nil?
+        res.add_msg("No se encontró la cuenta control para #{ConfigEntidadCuentaCont::Keys.get_label(self.key)}.")
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
       end
 
       res                                = CatEntidadContable.createCuenta(cuenta_control, params[:descripcion_cuenta], false, params[:is_auto_created])

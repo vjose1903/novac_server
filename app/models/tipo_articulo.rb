@@ -91,8 +91,6 @@ class TipoArticulo < ApplicationRecord
     configs_articulo            = ConfiguracionEntidadCuenta.where({ entidad: ConfigEntidadCuentaCont.articulo })
 
     configs_articulo.each do | config_articulo |
-      config_muck               = G_CONFIG_ENTIDAD_CUENTA.find { | config | config[:key] == config_articulo.key && config[:entidad] == config_articulo.entidad }.with_indifferent_access
-
       cuenta_contable_per_config_key = self.tipo_articulo_cuentas_contables.find { | cuenta | cuenta[:key] == config_articulo.key }
 
       descripcion_cuenta             = "#{ConfigEntidadCuentaCont::Keys.label[:"#{config_articulo.key}"]}: #{self.descripcion}"
@@ -107,8 +105,8 @@ class TipoArticulo < ApplicationRecord
             descripcion_cuenta_comun:          descripcion_cuenta_comun,
             cuenta_contable:                   config_articulo.cuenta_contable,
             configuracion_entidad_cuenta_id:   config_articulo.id,
-            is_control:                        config_muck[:is_control],
-            has_comun:                         config_articulo.has_comun,
+            is_control:                        true,
+            has_comun:                         true,
             is_auto_created:                   true
           }.with_indifferent_access)
 
@@ -116,10 +114,11 @@ class TipoArticulo < ApplicationRecord
 
         cuentas.push({
           id:                       cuenta_contable_per_config_key.id,
+          cuenta_contable:          config_articulo.cuenta_contable,
           descripcion_cuenta:       descripcion_cuenta,
           descripcion_cuenta_comun: descripcion_cuenta_comun,
-          has_comun:                cuenta_contable_per_config_key.configuracion_entidad_cuenta.has_comun,
-          is_control:               config_muck[:is_control],
+          has_comun:                true,
+          is_control:               true,
           is_auto_created:          true
         })
 

@@ -95,24 +95,21 @@ class SubTipoArticulo < ApplicationRecord
     configs_articulo              = ConfiguracionEntidadCuenta.where({ entidad: ConfigEntidadCuentaCont.articulo })
 
     configs_articulo.each do | config_articulo |
-      config_muck                 = G_CONFIG_ENTIDAD_CUENTA.find { | config | config[:key] == config_articulo.key && config[:entidad] == config_articulo.entidad }.with_indifferent_access
-
-      if config_muck[:has_comun]
+      if config_articulo.has_sub_categoria
         cuenta_contable_per_config_key = self.tipo_articulo_cuentas_contables.find { | cuenta | cuenta[:key] == config_articulo.key }
+        cuenta_tipo_articulo = tipo_articulo.tipo_articulo_cuentas_contables.find_by_key(config_articulo.key)
+        cuenta_contable = cuenta_tipo_articulo&.cuenta_contable_control
+
+        unless cuenta_contable
+          res.add_msg("No existe una cuenta de control configurada para #{config_articulo.key} en el tipo de artículo #{tipo_articulo.descripcion}.")
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          next
+        end
 
         descripcion_cuenta        = "#{ConfigEntidadCuentaCont::Keys.label[:"#{config_articulo.key}"]}: #{self.descripcion}"
         descripcion_cuenta_comun  = "#{ConfigEntidadCuentaCont::Keys.label[:"#{config_articulo.key}"]} común: #{self.descripcion}"
 
         if params[:id].nil? || !params.has_key?(:id) || cuenta_contable_per_config_key.nil?
-
-            cuenta_tipo_articulo = tipo_articulo.tipo_articulo_cuentas_contables.find_by_key(config_articulo.key)
-            cuenta_contable = cuenta_tipo_articulo&.cuenta_contable_control || config_articulo.cuenta_contable
-
-            unless cuenta_contable
-              res.add_msg("No existe una cuenta de control configurada para #{config_articulo.key} en el tipo de artículo #{tipo_articulo.descripcion}.")
-              res.set_status(HTTP_STATUS_CODE[:conflict])
-              next
-            end
 
             cuentas.push({
               key:                              config_articulo.key,
@@ -121,18 +118,21 @@ class SubTipoArticulo < ApplicationRecord
               descripcion_cuenta_comun:         descripcion_cuenta_comun,
               cuenta_contable:                  cuenta_contable,
               configuracion_entidad_cuenta_id:  config_articulo.id,
-              is_control:                       config_muck[:is_control],
-              has_comun:                        config_muck[:has_comun]
+              is_control:                       false,
+              has_comun:                        true,
+              is_auto_created:                   true
             }.with_indifferent_access)
 
         else
 
           cuentas.push({
             id:                       cuenta_contable_per_config_key.id,
+            cuenta_contable:          cuenta_contable,
             descripcion_cuenta:       descripcion_cuenta,
             descripcion_cuenta_comun: descripcion_cuenta_comun,
-            has_comun:                config_muck[:has_comun],
-            is_control:               config_muck[:is_control]
+            has_comun:                true,
+            is_control:               false,
+            is_auto_created:          true
           })
 
         end

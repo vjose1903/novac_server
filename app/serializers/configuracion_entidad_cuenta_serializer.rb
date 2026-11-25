@@ -12,6 +12,6 @@ class ConfiguracionEntidadCuentaSerializer
   extend ActiveModelSerializerFastAdapter
 
   def self.default_fields
-    [:id, :descripcion, :entidad, :key, :is_nacional, :cuenta_contable_id, :has_comun, :has_individual, :has_categoria, :has_sub_categoria, :cuenta_contable]
+    [:id, :descripcion, :entidad, :key, :is_nacional, :cuenta_contable_id, :has_comun, :has_individual, :has_categoria, :has_sub_categoria, :agrupacion_default, :cuenta_contable]
   end
 end

@@ -46,34 +46,81 @@ class TipoArticuloCuentaContable < ApplicationRecord
     if params[:is_control]
       if self.cuenta_contable_control_id.nil?
         res                                         = CatEntidadContable.createCuenta(params[:cuenta_contable], params[:descripcion_cuenta], true, params[:is_auto_created])
-        cuenta_contable_control                     = res.get_data()
-        self.cuenta_contable_control_id             = cuenta_contable_control[:id] if res.status_valid
+        return res unless res.status_valid
+        self.cuenta_contable_control_id             = res.get_data()[:id]
       else
-        self.cuenta_contable_control.descripcion    = params[:descripcion_cuenta].upcase
-        self.cuenta_contable_control.save!
+        cuenta_contable_control = self.cuenta_contable_control
+        cuenta_contable_control.descripcion = params[:descripcion_cuenta].upcase
+        unless cuenta_contable_control.save
+          res.add_msgs(cuenta_contable_control.errors.full_messages)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
       end
     end
 
     if params[:has_comun] || !params[:is_control]
 
       if self.cuenta_contable_auxiliar_id.nil?
-        cuenta_control = !self.cuenta_contable_control.nil? ? self.cuenta_contable_control : self.configuracion_entidad_cuenta.cuenta_contable
+        cuenta_control = params[:is_control] ? self.cuenta_contable_control : params[:cuenta_contable]
+        cuenta_control ||= self.configuracion_entidad_cuenta.cuenta_contable
 
         unless cuenta_control.nil?
           res                                       = CatEntidadContable.createCuenta(cuenta_control, params[:descripcion_cuenta_comun], false, params[:is_auto_created])
-          cuenta_contable_auxiliar                  = res.get_data()
-          self.cuenta_contable_auxiliar_id          = cuenta_contable_auxiliar[:id]
+          return res unless res.status_valid
+          self.cuenta_contable_auxiliar_id          = res.get_data()[:id]
         else
           res.add_msgs("Problemas al encontrar la cuenta control para la cuenta auxiliar de: #{params[:descripcion_cuenta_comun]}")
           res.set_status(HTTP_STATUS_CODE[:conflict])
         end
       else
-        self.cuenta_contable_auxiliar.descripcion = params[:descripcion_cuenta_comun]
-        self.cuenta_contable_auxiliar.save!
+        cuenta_contable_auxiliar = self.cuenta_contable_auxiliar
+        cuenta_contable_auxiliar.descripcion = params[:descripcion_cuenta_comun]
+        cuenta_orphan, relacion_orphan = buscar_cuenta_auxiliar_subtipo_huerfana(params[:descripcion_cuenta_comun], cuenta_contable_auxiliar)
+
+        if cuenta_orphan
+          relacion_orphan.destroy!
+          self.cuenta_contable_auxiliar = cuenta_orphan
+          cuenta_orphan.descripcion = params[:descripcion_cuenta_comun]
+          cuenta_contable_auxiliar = cuenta_orphan
+        end
+
+        unless cuenta_contable_auxiliar.save
+          res.add_msgs(cuenta_contable_auxiliar.errors.full_messages)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
       end
     end
 
     return res
+  end
+
+  private
+
+  def buscar_cuenta_auxiliar_subtipo_huerfana(descripcion, cuenta_actual)
+    return [nil, nil] unless self.origen_tipo_type == 'SubTipoArticulo'
+
+    cuenta_huerfana = CuentaContable
+      .where(estado: true, nivel: cuenta_actual.nivel, cuenta_control_id: cuenta_actual.cuenta_control_id, is_control: false)
+      .where('LOWER(descripcion) = LOWER(?)', descripcion)
+      .where.not(id: cuenta_actual.id)
+      .first
+    return [nil, nil] unless cuenta_huerfana
+
+    relacion_huerfana = TipoArticuloCuentaContable
+      .where(key: self.key, origen_tipo_type: 'SubTipoArticulo', cuenta_contable_auxiliar_id: cuenta_huerfana.id)
+      .where.not(origen_tipo_id: SubTipoArticulo.select(:id))
+      .first
+    return [nil, nil] unless relacion_huerfana
+
+    otra_relacion = TipoArticuloCuentaContable
+      .where(cuenta_contable_auxiliar_id: cuenta_huerfana.id)
+      .where.not(id: relacion_huerfana.id)
+      .exists?
+    return [nil, nil] if otra_relacion
+
+    [cuenta_huerfana, relacion_huerfana]
   end
 
 

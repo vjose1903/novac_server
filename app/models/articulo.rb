@@ -164,26 +164,34 @@ class Articulo < ApplicationRecord
   # =====================================================================================================================
 
   def agregar_cuentas_descuento(params)
-    if params[:id].nil? || !params.has_key?(:id)
-      articulo_configs   = ConfiguracionEntidadCuenta.where(:entidad => ConfigEntidadCuentaCont.articulo).where("key IN ('descuento_ventas','descuento_compras')")
+    articulo_configs = ConfiguracionEntidadCuenta.where(entidad: ConfigEntidadCuentaCont.articulo, key: %w[descuento_ventas descuento_compras])
+    cuentas = params[:cuentas_contables] ||= []
+    cuentas_existentes = params[:id].present? ? entidad_cuentas_contables.where(key: %w[descuento_ventas descuento_compras]).index_by(&:configuracion_entidad_cuenta_id) : {}
 
-      articulo_configs.each do | config |
+    articulo_configs.each do |config|
+      cuenta = cuentas.find { |item| item[:configuracion_entidad_cuenta_id].to_s == config.id.to_s }
+      existente = cuentas_existentes[config.id]
 
-          argumentos = { tipo_articulo_id: params[:tipo_articulo_id], tipo_categoria: "tipo_articulo", tipo_agrupacion_contable: "categoria", is_comun: true, configuracion_entidad_cuenta_id: config.id }.with_indifferent_access
-          Articulo.push_cuentas(params, argumentos)
-
+      if cuenta
+        cuenta[:id] ||= existente&.id
+        next
       end
 
-    else
+      agrupacion = existente&.tipo_agrupacion_contable || config.agrupacion_default || 'categoria'
+      tipo_categoria = { 'categoria' => 'tipo_articulos', 'sub_categoria' => 'sub_tipo_articulos' }[agrupacion]
+      tipo_categoria_id = {
+        'categoria' => params[:tipo_articulo_id],
+        'sub_categoria' => params[:sub_tipo_articulo_id]
+      }[agrupacion]
 
-      articulo_cuentas_Descuentos   = self.entidad_cuentas_contables.where("key IN ('descuento_ventas','descuento_compras')")
-      articulo_cuentas_Descuentos.each do | cuenta |
-
-        argumentos = {id: cuenta.id, tipo_articulo_id: params[:tipo_articulo_id], tipo_categoria: "tipo_articulo", tipo_agrupacion_contable: "categoria", is_comun: cuenta.is_comun, configuracion_entidad_cuenta_id: cuenta.configuracion_entidad_cuenta_id }.with_indifferent_access
-        Articulo.push_cuentas(params, argumentos)
-
-      end
-
+      cuentas.push({
+        id: existente&.id,
+        configuracion_entidad_cuenta_id: config.id,
+        tipo_agrupacion_contable: agrupacion,
+        tipo_categoria: tipo_categoria,
+        tipo_categoria_id: existente&.origen_categoria_id || tipo_categoria_id,
+        is_comun: existente ? existente.is_comun : %w[categoria sub_categoria].include?(agrupacion)
+      }.with_indifferent_access)
     end
   end
 

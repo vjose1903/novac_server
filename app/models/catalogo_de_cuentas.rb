@@ -47,6 +47,17 @@ class CatalogoDeCuentas < ApplicationRecord
         end
       end
 
+      if res.status_valid
+        SubTipoArticulo.find_each do |sub_tipo_articulo|
+          resultado = SubTipoArticulo.create_update_sub_tipo_articulo(sub_tipo_articulo.attributes.with_indifferent_access, sub_tipo_articulo.tipo_articulo)
+          next if resultado.status_valid
+
+          res.add_msgs(resultado.get_msgs.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          break
+        end
+      end
+
       transaction_rollback unless res.status_valid
     end
 

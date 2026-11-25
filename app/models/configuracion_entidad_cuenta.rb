@@ -8,6 +8,15 @@ class ConfiguracionEntidadCuenta < ApplicationRecord
     if self.cuenta_contable_id.nil?
       self.errors.add(:base, "Debe de especificar cual sera la cuenta contable correspondiente para #{self.descripcion}.")
     end
+
+    agrupacion_disponible = {
+      'individual' => self.has_individual,
+      'categoria' => self.has_categoria,
+      'sub_categoria' => self.has_sub_categoria
+    }
+    if self.agrupacion_default.present? && !agrupacion_disponible[self.agrupacion_default]
+      self.errors.add(:agrupacion_default, 'debe corresponder a una agrupación habilitada.')
+    end
   end
 
   # ============================================================================================================================================
@@ -55,6 +64,7 @@ class ConfiguracionEntidadCuenta < ApplicationRecord
       configuracion_entidad_cuenta.has_individual         = params[:has_individual]       if params.has_key?(:has_individual)
       configuracion_entidad_cuenta.has_categoria          = params[:has_categoria]        if params.has_key?(:has_categoria)
       configuracion_entidad_cuenta.has_sub_categoria      = params[:has_sub_categoria]    if params.has_key?(:has_sub_categoria)
+      configuracion_entidad_cuenta.agrupacion_default     = params[:agrupacion_default]   if params.has_key?(:agrupacion_default)
       configuracion_entidad_cuenta.valid?
 
       configuracion_entidad_cuenta.otras_validaciones(params)

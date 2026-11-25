@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_25_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -396,6 +396,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.boolean "has_individual"
     t.boolean "has_categoria"
     t.boolean "has_sub_categoria"
+    t.string "agrupacion_default"
     t.index ["cuenta_contable_id"], name: "index_configuraciones_entidades_cuentas_on_cuenta_contable_id"
   end
 
