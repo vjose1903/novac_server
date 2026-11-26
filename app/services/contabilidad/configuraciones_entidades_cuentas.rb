@@ -16,6 +16,52 @@ module Contabilidad
     }.freeze
     FLAGS_BOOLEANOS = %i[has_comun has_individual has_categoria has_sub_categoria].freeze
 
+    def opciones_alta
+      opciones = G_CONFIG_ENTIDAD_CUENTA.flat_map do |regla|
+        reglas = G_CONFIG_ENTIDAD_CUENTA.select do |candidato|
+          candidato[:entidad] == regla[:entidad] && candidato[:key] == regla[:key]
+        end
+        configuraciones = ConfiguracionEntidadCuenta.where(entidad: regla[:entidad], key: regla[:key]).to_a
+        variantes = reglas.map { |candidato| candidato[:is_nacional] }.uniq
+        multimoneda = variantes.include?(true) && variantes.include?(false)
+        existente_exacta = configuraciones.any? { |config| config.is_nacional == regla[:is_nacional] }
+        next [] if !multimoneda && configuraciones.any?
+        next [] if multimoneda && existente_exacta
+
+        ambigua = multimoneda && configuraciones.any? { |config| config.is_nacional.nil? }
+        agrupaciones = {
+          'individual' => regla[:has_individual],
+          'categoria' => regla[:has_categoria],
+          'sub_categoria' => regla[:has_sub_categoria]
+        }
+        default = regla[:agrupacion_default]
+        default = %w[categoria individual sub_categoria].find { |agrupacion| agrupaciones[agrupacion] } unless agrupaciones[default]
+        [{
+          id: "#{regla[:entidad]}:#{regla[:key]}:#{regla[:is_nacional] ? 'nacional' : 'extranjera'}",
+          descripcion: regla[:descripcion],
+          entidad: regla[:entidad],
+          key: regla[:key],
+          is_nacional: regla[:is_nacional],
+          moneda: multimoneda ? (regla[:is_nacional] ? 'Nacional' : 'Extranjera') : nil,
+          has_comun: regla[:has_comun],
+          has_individual: regla[:has_individual],
+          has_categoria: regla[:has_categoria],
+          has_sub_categoria: regla[:has_sub_categoria],
+          agrupacion_default: default,
+          ambigua: ambigua,
+          disponible: !ambigua,
+          motivo: ambigua ? 'Existe una configuración histórica sin moneda identificada; requiere revisión antes de crear otra.' : nil
+        }]
+      end
+
+      cuentas_raiz = CuentaContable.where(estado: true, is_control: true, cuenta_control_id: nil)
+        .order(:codigo).map do |cuenta|
+          { id: cuenta.id, descripcion: cuenta.descripcion, codigo: cuenta.codigo, label: cuenta.label }
+        end
+
+      { opciones: opciones, cuentas_raiz: cuentas_raiz }
+    end
+
     # Advisory lock serializa altas manuales sin imponer un índice sobre las filas
     # históricas, que incluyen configuraciones con is_nacional NULL.
     def crear!(atributos:)

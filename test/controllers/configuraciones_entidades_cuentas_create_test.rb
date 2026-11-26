@@ -25,6 +25,46 @@ class ConfiguracionesEntidadesCuentasCreateTest < ActionDispatch::IntegrationTes
     assert_response :forbidden
   end
 
+  test 'GET opciones_alta exige permiso create y solo devuelve opciones faltantes' do
+    get '/configuraciones_entidades_cuentas/opciones_alta', as: :json
+    assert_response :unauthorized
+
+    asignar_permiso_create
+    sign_in @user
+    crear_configuracion
+
+    get '/configuraciones_entidades_cuentas/opciones_alta', as: :json
+
+    assert_response :success
+    data = response.parsed_body.fetch('data')
+    refute data.fetch('opciones').any? { |opcion| opcion['entidad'] == 'cliente' && opcion['key'] == 'cobrar' }
+    variantes_suplidor = data.fetch('opciones').select { |opcion| opcion['entidad'] == 'suplidor' && opcion['key'] == 'pagar' }
+    assert_equal [false, true], variantes_suplidor.map { |opcion| opcion['is_nacional'] }.sort
+    cuentas_raiz_ids = data.fetch('cuentas_raiz').map { |cuenta| cuenta['id'] }
+    assert_includes cuentas_raiz_ids, @cuenta_raiz.id
+    refute_includes cuentas_raiz_ids, @cuenta_auxiliar.id
+    refute_includes cuentas_raiz_ids, @cuenta_inactiva.id
+  end
+
+  test 'GET opciones_alta marca como no disponibles variantes con configuración histórica ambigua' do
+    asignar_permiso_create
+    sign_in @user
+    ConfiguracionEntidadCuenta.create!(
+      descripcion: 'Configuración histórica', entidad: 'suplidor', key: 'pagar', is_nacional: nil,
+      cuenta_contable: @cuenta_raiz, has_comun: true, has_individual: true, has_categoria: true,
+      has_sub_categoria: false, agrupacion_default: 'categoria'
+    )
+
+    get '/configuraciones_entidades_cuentas/opciones_alta', as: :json
+
+    assert_response :success
+    variantes = response.parsed_body.fetch('data').fetch('opciones').select do |opcion|
+      opcion['entidad'] == 'suplidor' && opcion['key'] == 'pagar'
+    end
+    assert_equal 2, variantes.length
+    assert variantes.all? { |opcion| opcion['ambigua'] && !opcion['disponible'] && opcion['motivo'].present? }
+  end
+
   test 'crea una configuración permitida y rechaza el duplicado natural' do
     asignar_permiso_create
     sign_in @user

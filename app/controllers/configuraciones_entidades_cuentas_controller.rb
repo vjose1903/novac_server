@@ -1,5 +1,5 @@
 class ConfiguracionesEntidadesCuentasController < ApplicationController
-  before_action :authorize_create!, only: [:create]
+  before_action :authorize_create!, only: [:create, :opciones_alta]
   before_action :set_configuracion_entidad_cuenta, only: [:show, :update]
 
   # GET /configuraciones_entidades_cuentas
@@ -29,6 +29,10 @@ class ConfiguracionesEntidadesCuentasController < ApplicationController
     render json: { data: nil, msg: error.errores }, status: :unprocessable_entity
   rescue ActiveRecord::RecordInvalid => error
     render json: { data: nil, msg: error.record.errors.full_messages }, status: :unprocessable_entity
+  end
+
+  def opciones_alta
+    render json: { data: servicio_creacion.opciones_alta, msg: [] }, status: :ok
   end
 
 
