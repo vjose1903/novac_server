@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_170000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_180000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -129,6 +129,13 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_170000) do
     t.string "NoCliente_rnc"
     t.boolean "is_external", default: false
     t.boolean "can_pagar"
+    t.bigint "divisa_id"
+    t.bigint "tasa_cambio_id"
+    t.decimal "tasa_aplicada", precision: 20, scale: 10
+    t.date "tasa_fecha_aplicada"
+    t.string "divisa_codigo_snapshot"
+    t.index ["divisa_id"], name: "index_cabecera_facturas_on_divisa_id"
+    t.index ["tasa_cambio_id"], name: "index_cabecera_facturas_on_tasa_cambio_id"
     t.index ["cliente_id"], name: "index_cabecera_facturas_on_cliente_id"
     t.index ["suplidor_id"], name: "index_cabecera_facturas_on_suplidor_id"
     t.index ["tipo_factura_id"], name: "index_cabecera_facturas_on_tipo_factura_id"
@@ -1524,7 +1531,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_170000) do
   add_foreign_key "cabecera_conduces", "clientes"
   add_foreign_key "cabecera_conduces", "users"
   add_foreign_key "cabecera_facturas", "clientes"
+  add_foreign_key "cabecera_facturas", "divisas"
   add_foreign_key "cabecera_facturas", "suplidores"
+  add_foreign_key "cabecera_facturas", "tasas_de_cambio", column: "tasa_cambio_id"
   add_foreign_key "cabecera_facturas", "tipo_facturas"
   add_foreign_key "cabecera_facturas", "users"
   add_foreign_key "cabezas_asientos_contables", "periodos_fiscales"

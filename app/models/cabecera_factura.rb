@@ -5,6 +5,8 @@ class CabeceraFactura < ApplicationRecord
 
   belongs_to :tipo_factura
   belongs_to :suplidor, optional: true
+  belongs_to :divisa, optional: true
+  belongs_to :tasa_cambio, optional: true
   belongs_to :cliente,  optional: true
   belongs_to :user
   belongs_to :vendedor, class_name: 'User', optional: true
@@ -139,6 +141,9 @@ class CabeceraFactura < ApplicationRecord
     return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
 
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
+    snapshot_divisa, error_divisa = snapshot_divisa_compra(params, nil, cabecera_factura.fecha_equivalente)
+    return set_error_response(Response.new, error_divisa) if error_divisa
+    cabecera_factura.assign_attributes(snapshot_divisa)
     pagos = nil
     if params[:condicion] == 'Crédito' || factura_sin_metodo_pago?(params[:tipo], @tipo_de_documento&.descripcion, @tipo_de_factura&.descripcion)
       cabecera_factura.forma_pago = nil
@@ -277,6 +282,74 @@ class CabeceraFactura < ApplicationRecord
     set_error_response(res, 'No se puede crear la factura en esta fecha/hora porque ya existe un cuadre realizado para esa fecha.')
   rescue ArgumentError
     set_error_response(res, 'La fecha equivalente enviada no es valida.')
+  end
+
+  private_class_method def self.snapshot_divisa_compra(params, factura = nil, fecha_efectiva = nil)
+    tipo = obtener_parametro(params, :tipo).presence || factura&.tipo
+    unless tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+      return [{}, nil] unless factura&.divisa_id.present?
+
+      return [{ divisa_id: nil, tasa_cambio_id: nil, tasa_aplicada: nil, tasa_fecha_aplicada: nil, divisa_codigo_snapshot: nil }, nil]
+    end
+
+    tiene_divisa = params.respond_to?(:key?) && (params.key?(:divisa_id) || params.key?('divisa_id'))
+    fecha = fecha_efectiva || (factura ? factura.fecha_equivalente : obtener_parametro(params, :fecha_equivalente).presence) || Time.current
+    fecha = fecha.respond_to?(:to_date) ? fecha.to_date : Date.parse(fecha.to_s)
+
+    if factura
+      return [snapshot_actual_divisa(factura), nil] unless tiene_divisa
+
+      divisa_id = obtener_parametro(params, :divisa_id)
+      return [{}, nil] if divisa_id.blank? && factura.divisa_id.nil?
+    else
+      divisa_id = obtener_parametro(params, :divisa_id) if tiene_divisa
+      divisa_id = Suplidor.find_by(id: obtener_parametro(params, :suplidor_id))&.divisa_id if divisa_id.blank?
+      divisa_id ||= Divisa.find_by(is_principal: true, estado: true)&.id
+    end
+
+    if factura && factura.divisa_id.to_s == divisa_id.to_s && factura.tasa_fecha_aplicada == fecha && factura.tasa_aplicada.present?
+      return [snapshot_actual_divisa(factura), nil]
+    end
+
+    divisa = Divisa.find_by(id: divisa_id)
+    return [nil, 'La divisa seleccionada no existe o está inactiva.'] unless divisa&.estado
+
+    if divisa.is_principal
+      tasa = BigDecimal('1')
+      tasa_cambio_id = nil
+    else
+      tasas = TasaCambio.where(divisa_id: divisa.id, fecha_equivalente: fecha).limit(2).to_a
+      return [nil, 'No existe una tasa de cambio para la divisa y fecha de la factura.'] if tasas.empty?
+      return [nil, 'Existe más de una tasa de cambio para la divisa y fecha de la factura.'] if tasas.length > 1
+
+      tasa_cambio = tasas.first
+      return [nil, 'La tasa de cambio de la factura debe ser mayor que cero.'] unless tasa_cambio.valor.to_d.positive?
+
+      tasa = BigDecimal(tasa_cambio.valor.to_s)
+      tasa_cambio_id = tasa_cambio.id
+    end
+
+    [
+      {
+        divisa_id: divisa.id,
+        tasa_cambio_id: tasa_cambio_id,
+        tasa_aplicada: tasa,
+        tasa_fecha_aplicada: fecha,
+        divisa_codigo_snapshot: divisa.code.presence || divisa.simbolo.presence || divisa.nombre
+      }, nil
+    ]
+  rescue ArgumentError, TypeError
+    [nil, 'La fecha de la factura no es válida para resolver la tasa de cambio.']
+  end
+
+  private_class_method def self.snapshot_actual_divisa(factura)
+    {
+      divisa_id: factura.divisa_id,
+      tasa_cambio_id: factura.tasa_cambio_id,
+      tasa_aplicada: factura.tasa_aplicada,
+      tasa_fecha_aplicada: factura.tasa_fecha_aplicada,
+      divisa_codigo_snapshot: factura.divisa_codigo_snapshot
+    }
   end
 
   private_class_method def self.factura_sin_metodo_pago?(*tipos)
@@ -952,6 +1025,8 @@ class CabeceraFactura < ApplicationRecord
         factura_nueva      = params
 
         factura_original   = CabeceraFactura.find_by_id(params[:id])
+        snapshot_divisa, error_divisa = snapshot_divisa_compra(params, factura_original)
+        return set_error_response(Response.new, error_divisa) if error_divisa
 
         if factura_original.condicion == 'Crédito'
           calculo_para_balancear_cliente  = factura_nueva['total_factura'] - factura_original.total_factura
@@ -974,6 +1049,7 @@ class CabeceraFactura < ApplicationRecord
           factura_original.pagada          = factura_nueva['pagada']
           factura_original.balance         = factura_nueva['balance']
           factura_original.devuelta        = factura_nueva['devuelta']
+          factura_original.assign_attributes(snapshot_divisa)
           pagos = nil
           if factura_sin_metodo_pago?(factura_nueva[:tipo], factura_original.tipo, factura_original.tipo_factura&.descripcion)
             factura_original.forma_pago = nil
