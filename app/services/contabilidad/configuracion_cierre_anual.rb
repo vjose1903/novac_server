@@ -1,13 +1,29 @@
 module Contabilidad
   class ConfiguracionCierreAnual
     SINGLETON_LOCK_KEY = 'configuracion_cierre_anual_principal'.freeze
+    POLITICAS = {
+      fecha_reverso: [
+        { value: 'periodo_original', label: 'Fechar el reverso dentro del ejercicio que se está cerrando.', example: 'Al cerrar 2025, el reverso queda fechado el 31/12/2025.' },
+        { value: 'siguiente_periodo_abierto', label: 'Fechar el reverso en el primer período abierto posterior al ejercicio.', example: 'Si enero de 2027 es el siguiente período abierto, se usa el 01/01/2027.' }
+      ],
+      tratamiento_dimensiones: [
+        { value: 'por_entidad', label: 'Conservar la entidad vinculada a cada línea (`entidad_type` e `entidad_id`).', example: 'Dos clientes que comparten una cuenta permanecen identificados por separado en las líneas del cierre.' },
+        { value: 'consolidado', label: 'Agrupar por cuenta y dejar vacíos `entidad_type` e `entidad_id`.', example: 'Los saldos de dos entidades que comparten una cuenta se presentan juntos en una línea consolidada.' }
+      ],
+      nominal_inactiva: [
+        { value: 'incluir_saldo', label: 'Incluir cuentas nominales inactivas que conserven saldo.', example: 'Una cuenta de ingreso inactiva con saldo se incluye en el asiento de cierre.' },
+        { value: 'bloquear_con_saldo', label: 'Detener el cierre si una cuenta nominal inactiva conserva saldo.', example: 'El sistema identifica la cuenta inactiva para que se resuelva su saldo antes del cierre.' }
+      ]
+    }.freeze
+    POLICY_FIELDS = %i[fecha_reverso tratamiento_dimensiones nominal_inactiva].freeze
 
     def opciones
       cuentas = CuentaContable.where(estado: true, is_control: false).order(:codigo)
       {
         cuentas_puente: serializar_cuentas(cuentas.where(tipo: TipoGrupo.real)),
         cuentas_acumulacion: serializar_cuentas(cuentas.where(tipo: TipoGrupo.real)),
-        cuentas_nominales: serializar_cuentas(cuentas.where(tipo: TipoGrupo.nominal))
+        cuentas_nominales: serializar_cuentas(cuentas.where(tipo: TipoGrupo.nominal)),
+        politicas: POLITICAS
       }
     end
 
@@ -15,7 +31,9 @@ module Contabilidad
       return ['No se ha registrado la configuración de cierre anual.'] unless configuracion
 
       configuracion.valid?
-      configuracion.errors.full_messages
+      configuracion.errors.full_messages + POLICY_FIELDS.filter_map do |field|
+        "Debe seleccionar una política para #{field.to_s.humanize.downcase}." if configuracion.public_send(field).blank?
+      end
     end
 
     def guardar!(atributos:, actor:)
@@ -33,12 +51,33 @@ module Contabilidad
       ConfiguracionCierreAnual.transaction do
         Contabilidad::AdvisoryLock.acquire!(SINGLETON_LOCK_KEY)
         configuracion = ConfiguracionCierreAnual.find_or_initialize_by(singleton_key: 'principal')
+        if configuracion.new_record?
+          missing_policies = POLICY_FIELDS.select { |field| atributos[field].blank? }
+          if missing_policies.any?
+            raise ArgumentError, "Al crear la configuración debe indicar: #{missing_policies.join(', ')}."
+          end
+        else
+          missing_policies = POLICY_FIELDS.select do |field|
+            atributos[field].blank? && configuracion.public_send(field).blank?
+          end
+          if missing_policies.any?
+            raise ArgumentError, "Debe indicar las políticas pendientes: #{missing_policies.join(', ')}."
+          end
+          blank_policy = POLICY_FIELDS.select { |field| atributos.key?(field) && atributos[field].blank? }
+          if blank_policy.any?
+            raise ArgumentError, "No se pueden quitar políticas ya configuradas: #{blank_policy.join(', ')}."
+          end
+        end
+
         configuracion.assign_attributes(
           cuenta_puente_id: cuenta_puente_id,
           cuenta_acumulacion_id: cuenta_acumulacion_id,
           alcance_cuentas_nominales: alcance,
           user_actualizacion: actor
         )
+        POLICY_FIELDS.each do |field|
+          configuracion.public_send("#{field}=", atributos[field]) if atributos.key?(field)
+        end
         if alcance != 'seleccion_manual' && ids_nominales.any?
           raise ArgumentError, 'No envíe cuentas seleccionadas cuando el alcance incluye todas las cuentas nominales.'
         end
@@ -68,6 +107,9 @@ module Contabilidad
         cuenta_puente: serializar_cuenta(configuracion.cuenta_puente),
         cuenta_acumulacion: serializar_cuenta(configuracion.cuenta_acumulacion),
         alcance_cuentas_nominales: configuracion.alcance_cuentas_nominales,
+        fecha_reverso: configuracion.fecha_reverso,
+        tratamiento_dimensiones: configuracion.tratamiento_dimensiones,
+        nominal_inactiva: configuracion.nominal_inactiva,
         cuentas_nominales: configuracion.cuentas_nominales.order(:codigo).map { |cuenta| serializar_cuenta(cuenta) },
         actualizado_por_id: configuracion.user_actualizacion_id,
         updated_at: configuracion.updated_at

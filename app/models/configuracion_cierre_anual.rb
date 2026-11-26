@@ -2,6 +2,9 @@ class ConfiguracionCierreAnual < ApplicationRecord
   self.table_name = 'configuraciones_cierres_anuales'
 
   ALCANCES_NOMINALES = %w[todas_nominales seleccion_manual].freeze
+  FECHAS_REVERSO = %w[periodo_original siguiente_periodo_abierto].freeze
+  TRATAMIENTOS_DIMENSIONES = %w[por_entidad consolidado].freeze
+  POLITICAS_NOMINALES_INACTIVAS = %w[incluir_saldo bloquear_con_saldo].freeze
 
   belongs_to :cuenta_puente, class_name: 'CuentaContable'
   belongs_to :cuenta_acumulacion, class_name: 'CuentaContable'
@@ -12,6 +15,9 @@ class ConfiguracionCierreAnual < ApplicationRecord
 
   validates :singleton_key, inclusion: { in: ['principal'] }, uniqueness: true
   validates :alcance_cuentas_nominales, inclusion: { in: ALCANCES_NOMINALES }
+  validates :fecha_reverso, inclusion: { in: FECHAS_REVERSO }, allow_nil: true
+  validates :tratamiento_dimensiones, inclusion: { in: TRATAMIENTOS_DIMENSIONES }, allow_nil: true
+  validates :nominal_inactiva, inclusion: { in: POLITICAS_NOMINALES_INACTIVAS }, allow_nil: true
   validate :cuentas_cierre_validas
   validate :cuentas_nominales_validas
 

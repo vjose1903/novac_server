@@ -54,6 +54,7 @@ class ConfiguracionesCierresAnualesController < ApplicationController
   def parametros_configuracion
     params.require(:configuracion_cierre_anual).permit(
       :cuenta_puente_id, :cuenta_acumulacion_id, :alcance_cuentas_nominales,
+      :fecha_reverso, :tratamiento_dimensiones, :nominal_inactiva,
       cuentas_nominales_ids: []
     )
   end

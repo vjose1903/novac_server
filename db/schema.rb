@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_140000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -392,6 +392,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_140000) do
     t.bigint "user_actualizacion_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "fecha_reverso"
+    t.string "tratamiento_dimensiones"
+    t.string "nominal_inactiva"
     t.index ["cuenta_acumulacion_id"], name: "index_configuraciones_cierres_anuales_on_cuenta_acumulacion_id"
     t.index ["cuenta_puente_id"], name: "index_configuraciones_cierres_anuales_on_cuenta_puente_id"
     t.index ["singleton_key"], name: "idx_config_cierre_anual_singleton", unique: true
