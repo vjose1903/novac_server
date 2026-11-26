@@ -20,9 +20,9 @@ module Contabilidad
 
       # Devuelve una propuesta ordenada; no crea ni publica el asiento.
       # `contexto` admite :entidad y metadatos de tercero/documento para trazabilidad futura.
-      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {})
+      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, previsualizacion: false)
         fecha = fecha.to_date
-        unless plantilla&.estado && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
+        unless (previsualizacion || plantilla&.estado) && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
           raise ReglaIncompletaError, ['No existe una plantilla activa vigente para la fecha del evento.']
         end
         plantilla.validar_completa!
@@ -79,10 +79,12 @@ module Contabilidad
           fecha: fecha,
           total_debito: debitos,
           total_credito: creditos,
-          idempotency_key: IdentidadEvento.clave(evento_key: evento_key, origen_type: origen_type, origen_id: origen_id, revision: revision),
           lineas: propuesta_lineas
         }
-        propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)
+        unless previsualizacion
+          propuesta[:idempotency_key] = IdentidadEvento.clave(evento_key: evento_key, origen_type: origen_type, origen_id: origen_id, revision: revision)
+          propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)
+        end
         propuesta
       end
 

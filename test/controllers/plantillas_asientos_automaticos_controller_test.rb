@@ -94,12 +94,65 @@ class PlantillasAsientosAutomaticosControllerTest < ActionDispatch::IntegrationT
     assert_not nueva.estado
   end
 
+  test 'preview exige permiso propio y solo recibe el id de la factura' do
+    sign_in @user
+    post '/plantillas_asientos_automaticos/999/preview', params: { cabecera_factura_id: 10 }, as: :json
+    assert_response :forbidden
+
+    asignar_permiso('preview', 'preview')
+    plantilla = PlantillaAsientoAutomatico.create!(
+      key: "preview_#{SecureRandom.hex(3)}", nombre: 'Preview', version: 1,
+      vigente_desde: Date.new(2026, 1, 1), estado: false
+    )
+
+    post "/plantillas_asientos_automaticos/#{plantilla.id}/preview",
+      params: { cabecera_factura_id: 10, fecha: '2026-11-26' }, as: :json
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body['msg'].join(' '), 'Solo se permite enviar cabecera_factura_id'
+  end
+
+  test 'preview también exige permiso de lectura de la factura correspondiente' do
+    asignar_permiso('preview', 'preview')
+    sign_in @user
+    plantilla = PlantillaAsientoAutomatico.create!(
+      key: "preview_read_#{SecureRandom.hex(3)}", nombre: 'Preview read', version: 1,
+      vigente_desde: Date.new(2026, 1, 1), estado: false
+    )
+    factura = CabeceraFactura.new(id: 91, estado: true, tipo: 'venta', is_nota: false, devuelta: 0)
+    factura.define_singleton_method(:persisted?) { true }
+    factura.tipo_factura = TipoFactura.new(key: 'venta_contado')
+    facturas_scope = Object.new
+    facturas_scope.define_singleton_method(:find_by) { |**_kwargs| factura }
+
+    CabeceraFactura.stub(:includes, facturas_scope) do
+      post "/plantillas_asientos_automaticos/#{plantilla.id}/preview",
+        params: { cabecera_factura_id: 91 }, as: :json
+      assert_response :not_found
+      mensaje_sin_permiso = response.body
+
+      asignar_permiso('read_one', 'show', permiso_descripcion: 'factura_venta')
+      vista = Object.new
+      vista.define_singleton_method(:evento_key_para!) { |_| 'factura_venta' }
+      vista.define_singleton_method(:previsualizar) { |**_kwargs| { puede_contabilizar: false, lineas: [] } }
+      Contabilidad::AsientosAutomaticos::Previsualizador.stub(:new, vista) do
+        post "/plantillas_asientos_automaticos/#{plantilla.id}/preview",
+          params: { cabecera_factura_id: 91 }, as: :json
+        assert_response :success
+      end
+    end
+
+    post "/plantillas_asientos_automaticos/#{plantilla.id}/preview",
+      params: { cabecera_factura_id: 999_999_999 }, as: :json
+    assert_response :not_found
+    assert_equal mensaje_sin_permiso, response.body
+  end
+
   private
 
-  def asignar_permiso(accion_descripcion, metodo)
-    permiso = Permiso.find_or_create_by!(descripcion: 'asiento_automatico') do |registro|
-      registro.nombre = 'Plantillas de asientos automáticos'
-      registro.controlador = 'PlantillasAsientosAutomaticos'
+  def asignar_permiso(accion_descripcion, metodo, permiso_descripcion: 'asiento_automatico')
+    permiso = Permiso.find_or_create_by!(descripcion: permiso_descripcion) do |registro|
+      registro.nombre = permiso_descripcion
+      registro.controlador = permiso_descripcion == 'factura_venta' ? 'CabeceraFacturas' : 'PlantillasAsientosAutomaticos'
       registro.mostrar_front = true
     end
     accion = Accion.find_or_create_by!(descripcion: accion_descripcion, metodo: metodo) do |registro|

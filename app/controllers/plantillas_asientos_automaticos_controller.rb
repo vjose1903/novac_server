@@ -1,6 +1,6 @@
 class PlantillasAsientosAutomaticosController < ApplicationController
   before_action :authorize_template_action!
-  before_action :set_plantilla, only: %i[show update publish archive new_version]
+  before_action :set_plantilla, only: %i[show update publish archive new_version preview]
 
   def index
     plantillas = PlantillaAsientoAutomatico.includes(:lineas_plantillas_asientos_automaticos)
@@ -50,12 +50,32 @@ class PlantillasAsientosAutomaticosController < ApplicationController
     render_error(error)
   end
 
+  def preview
+    body = preview_body_params
+    factura = CabeceraFactura.includes(:tipo_factura, :cliente, :suplidor, :detalle_facturas).find_by(id: body.fetch(:cabecera_factura_id))
+    return render_factura_no_disponible unless factura
+
+    permiso_factura = case factura.tipo.to_s.downcase
+    when 'venta' then 'factura_venta'
+    when 'compra' then 'factura_compra'
+    end
+    unless permiso_factura && usuario_autorizado?(permiso_factura, 'read_one')
+      return render_factura_no_disponible
+    end
+
+    previsualizador.evento_key_para!(factura)
+    render json: { data: previsualizador.previsualizar(plantilla: @plantilla, factura: factura), msg: [] }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+    Contabilidad::AsientosAutomaticos::CuentaNoResueltaError => error
+    render_error(error)
+  end
+
   private
 
   def authorize_template_action!
     accion = {
       'index' => 'read_all', 'show' => 'read_one', 'create' => 'create', 'update' => 'update',
-      'publish' => 'publish', 'archive' => 'archive', 'new_version' => 'version'
+      'publish' => 'publish', 'archive' => 'archive', 'new_version' => 'version', 'preview' => 'preview'
     }.fetch(action_name)
 
     unless current_user
@@ -63,13 +83,33 @@ class PlantillasAsientosAutomaticosController < ApplicationController
       return
     end
 
-    autorizado = current_user.roles_permisos_acciones
-      .joins(permiso_accion: %i[permiso accion])
-      .where(permisos: { descripcion: 'asiento_automatico' }, acciones: { descripcion: accion })
-      .exists?
-    return if autorizado
+    return if usuario_autorizado?('asiento_automatico', accion)
 
     render json: { data: nil, msg: ['No tiene permiso para realizar esta acción.'] }, status: :forbidden
+  end
+
+  def usuario_autorizado?(permiso, accion)
+    return false unless current_user
+
+    current_user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: permiso }, acciones: { descripcion: accion })
+      .exists?
+  end
+
+  def render_factura_no_disponible
+    render json: { data: nil, msg: ['No se encontró la factura solicitada.'] }, status: :not_found
+  end
+
+  def preview_body_params
+    body_keys = request.request_parameters.keys.map(&:to_s)
+    query_keys = request.query_parameters.keys.map(&:to_s)
+    extras = (body_keys - %w[cabecera_factura_id]) + query_keys
+    raise ActionController::ParameterMissing, 'Solo se permite enviar cabecera_factura_id.' if extras.any?
+
+    params.permit(:cabecera_factura_id).tap do |permitidos|
+      raise ActionController::ParameterMissing, :cabecera_factura_id if permitidos[:cabecera_factura_id].blank?
+    end
   end
 
   def set_plantilla
@@ -115,6 +155,10 @@ class PlantillasAsientosAutomaticosController < ApplicationController
 
   def servicio
     @servicio ||= Contabilidad::PlantillasAsientosAutomaticos.new
+  end
+
+  def previsualizador
+    @previsualizador ||= Contabilidad::AsientosAutomaticos::Previsualizador.new
   end
 
   def render_error(error)

@@ -77,6 +77,15 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
     assert_not_equal segunda[:idempotency_key], tercera[:idempotency_key]
   end
 
+  test 'la simulación de borrador no genera clave idempotente ni fingerprint' do
+    propuesta = proponer_sin_contexto_detalles(
+      @generator, @plantilla, fecha: Date.new(2026, 11, 26), previsualizacion: true, **@args
+    )
+
+    assert_not propuesta.key?(:idempotency_key)
+    assert_not propuesta.key?(:fingerprint)
+  end
+
   test 'rechaza una plantilla fuera de vigencia o inactiva' do
     @plantilla.vigente_hasta = Date.new(2026, 10, 31)
 

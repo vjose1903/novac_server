@@ -55,6 +55,7 @@ Rails.application.routes.draw do
       post :publish
       post :archive
       post :new_version
+      post :preview
     end
   end
 
