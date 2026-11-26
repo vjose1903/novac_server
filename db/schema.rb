@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_130000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -384,6 +384,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_130000) do
     t.datetime "updated_at", null: false
   end
 
+  create_table "configuraciones_cierres_anuales", force: :cascade do |t|
+    t.string "singleton_key", default: "principal", null: false
+    t.bigint "cuenta_puente_id", null: false
+    t.bigint "cuenta_acumulacion_id", null: false
+    t.string "alcance_cuentas_nominales", null: false
+    t.bigint "user_actualizacion_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_acumulacion_id"], name: "index_configuraciones_cierres_anuales_on_cuenta_acumulacion_id"
+    t.index ["cuenta_puente_id"], name: "index_configuraciones_cierres_anuales_on_cuenta_puente_id"
+    t.index ["singleton_key"], name: "idx_config_cierre_anual_singleton", unique: true
+    t.index ["user_actualizacion_id"], name: "index_configuraciones_cierres_anuales_on_user_actualizacion_id"
+  end
+
   create_table "configuraciones_entidades_cuentas", force: :cascade do |t|
     t.string "descripcion"
     t.string "entidad"
@@ -606,6 +620,16 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_130000) do
     t.bigint "cuenta_control_id"
     t.boolean "is_auto_created", default: false
     t.index ["grupo_cuenta_id"], name: "index_cuentas_contables_on_grupo_cuenta_id"
+  end
+
+  create_table "cuentas_nominales_cierre_anual", force: :cascade do |t|
+    t.bigint "configuracion_cierre_anual_id", null: false
+    t.bigint "cuenta_contable_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_cierre_anual_id", "cuenta_contable_id"], name: "idx_cuentas_nominales_cierre_anual_unique", unique: true
+    t.index ["configuracion_cierre_anual_id"], name: "index_cuentas_nominales_cierre_anual_on_configuracion_cierre_anual_id"
+    t.index ["cuenta_contable_id"], name: "index_cuentas_nominales_cierre_anual_on_cuenta_contable_id"
   end
 
   create_table "depositos", force: :cascade do |t|
@@ -1498,6 +1522,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_130000) do
   add_foreign_key "clientes", "municipios"
   add_foreign_key "commertial_approval_receptions", "cabecera_facturas"
   add_foreign_key "commertial_approval_receptions", "suplidores"
+  add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_acumulacion_id"
+  add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_puente_id"
+  add_foreign_key "configuraciones_cierres_anuales", "users", column: "user_actualizacion_id"
   add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables"
   add_foreign_key "contabilizaciones_automaticas", "cabezas_asientos_contables"
   add_foreign_key "contenido_articulos", "articulos"
@@ -1523,6 +1550,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_130000) do
   add_foreign_key "cuentas_bancarias", "tipo_cuentas_bancarias"
   add_foreign_key "cuentas_contables", "cuentas_contables", column: "cuenta_control_id"
   add_foreign_key "cuentas_contables", "grupos_de_cuentas"
+  add_foreign_key "cuentas_nominales_cierre_anual", "configuraciones_cierres_anuales", column: "configuracion_cierre_anual_id"
+  add_foreign_key "cuentas_nominales_cierre_anual", "cuentas_contables"
   add_foreign_key "depositos", "cuentas_bancarias"
   add_foreign_key "depositos", "divisas"
   add_foreign_key "depositos", "users", column: "last_user_update_id"
