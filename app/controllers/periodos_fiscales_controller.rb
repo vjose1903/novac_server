@@ -1,6 +1,7 @@
 class PeriodosFiscalesController < ApplicationController
   before_action :set_periodo_fiscal, only: [ :show, :destroy ]
   before_action :authorize_month_transition!, only: %i[openMonth closeMonth reopenMonth]
+  before_action :authorize_annual_transition!, only: %i[closeYear reopenYear reverseClose]
 
   # GET /periodos_fiscales
   def index
@@ -9,7 +10,8 @@ class PeriodosFiscalesController < ApplicationController
       resultado.send_response self
     else
 
-      return Response.new(params, nil, PeriodoFiscal.all.where({ estado: true}).order('id DESC'), nil, {all: true}).send_response self
+      periodos = PeriodoFiscal.where(estado: true).order(id: :desc).includes(PeriodoFiscal.models_includes)
+      return Response.new(params, nil, periodos, nil, {all: true}).send_response self
 
     end
   end
@@ -66,6 +68,18 @@ class PeriodosFiscalesController < ApplicationController
     transition_month('reopen_month')
   end
 
+  def closeYear
+    transition_annual('close_year')
+  end
+
+  def reopenYear
+    transition_annual('reopen_year')
+  end
+
+  def reverseClose
+    transition_annual('reverse_close')
+  end
+
 
   private
 
@@ -106,6 +120,90 @@ class PeriodosFiscalesController < ApplicationController
       resultado = Response.new
       resultado.set_status(HTTP_STATUS_CODE[:bad_request])
       resultado.add_msg(error.message)
+      resultado.send_response self
+    end
+
+    def authorize_annual_transition!
+      accion = {
+        'closeYear' => 'close_year',
+        'reopenYear' => 'reopen_year',
+        'reverseClose' => 'reverse_close'
+      }.fetch(action_name)
+
+      unless current_user
+        render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
+        return
+      end
+
+      autorizado = current_user.roles_permisos_acciones
+        .joins(permiso_accion: %i[permiso accion])
+        .where(permisos: { descripcion: 'periodo_fiscal' }, acciones: { descripcion: accion })
+        .exists?
+      return if autorizado
+
+      render json: { data: nil, msg: ['No tiene permiso para realizar esta acción.'] }, status: :forbidden
+    end
+
+    def transition_annual(accion)
+      parametros = annual_transition_params
+      return parametros.send_response(self) if parametros.is_a?(Response)
+
+      operacion = Contabilidad::CierreAnual.new.ejecutar(
+        periodo_id: params[:id],
+        accion: accion,
+        actor: current_user,
+        motivo: parametros[:motivo],
+        request_key: parametros[:request_key]
+      )
+
+      resultado = Response.new
+      resultado.set_data(annual_transition_dto(operacion))
+      resultado.add_msg('La operación de cierre anual se realizó correctamente.')
+      resultado.send_response self
+    rescue Contabilidad::CierreAnual::ErrorCierre => error
+      annual_transition_error(HTTP_STATUS_CODE[:conflict], error.message)
+    rescue ActiveRecord::RecordNotFound
+      annual_transition_error(HTTP_STATUS_CODE[:not_found], 'No se encontró el período fiscal solicitado.')
+    end
+
+    def annual_transition_params
+      body_keys = request.request_parameters.keys.map(&:to_s)
+      query_keys = request.query_parameters.keys.map(&:to_s)
+      unless (body_keys - %w[motivo request_key]).empty? && query_keys.empty?
+        resultado = Response.new
+        resultado.set_status(HTTP_STATUS_CODE[:bad_request])
+        resultado.add_msg('Solo se permiten los campos motivo y request_key en la solicitud.')
+        return resultado
+      end
+
+      permitidos = params.permit(:motivo, :request_key)
+      if permitidos[:motivo].blank? || permitidos[:request_key].blank?
+        resultado = Response.new
+        resultado.set_status(HTTP_STATUS_CODE[:bad_request])
+        resultado.add_msg('Debe indicar motivo y request_key.')
+        return resultado
+      end
+
+      permitidos
+    end
+
+    def annual_transition_dto(operacion)
+      {
+        id: operacion.id,
+        periodo_fiscal_id: operacion.periodo_fiscal_id,
+        accion: operacion.accion,
+        estado: operacion.estado,
+        generacion: operacion.generacion,
+        fecha_aplicacion: operacion.fecha_aplicacion,
+        reversa_de_id: operacion.reversa_de_id,
+        asientos: CabezaAsientoContable.where(cierre_anual_id: operacion.id).order(:id).pluck(:id)
+      }
+    end
+
+    def annual_transition_error(status, message)
+      resultado = Response.new
+      resultado.set_status(status)
+      resultado.add_msg(message)
       resultado.send_response self
     end
 

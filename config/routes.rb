@@ -268,6 +268,9 @@ Rails.application.routes.draw do
       post "open_month" => "periodos_fiscales#openMonth"
       post "close_month" => "periodos_fiscales#closeMonth"
       post "reopen_month" => "periodos_fiscales#reopenMonth"
+      post "close_year" => "periodos_fiscales#closeYear"
+      post "reopen_year" => "periodos_fiscales#reopenYear"
+      post "reverse_close" => "periodos_fiscales#reverseClose"
     end
     collection do
       scope "custom" do

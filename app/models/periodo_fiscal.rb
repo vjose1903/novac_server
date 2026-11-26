@@ -4,6 +4,9 @@ class PeriodoFiscal < ApplicationRecord
   belongs_to :usuario_cerrador,     dependent: :destroy, class_name: 'User', optional: true
   has_one    :detalle_periodo_fiscal
   has_one    :cierre_cuenta
+  has_one    :cierre_anual_vigente,
+    -> { where(accion: 'close_year', estado: 'cerrado').order(generacion: :desc) },
+    class_name: 'CierreAnual'
   has_many   :cierres_anuales, class_name: 'CierreAnual', dependent: :restrict_with_error
   has_many   :transiciones_mensuales_periodos_fiscales, class_name: 'TransicionMensualPeriodoFiscal'
 
@@ -13,7 +16,7 @@ class PeriodoFiscal < ApplicationRecord
   # ============================================================================================================================================
 
   def self.models_includes
-    includes = [ :detalle_periodo_fiscal, :usuario_cerrador ]
+    includes = [ :detalle_periodo_fiscal, :usuario_cerrador, { cierre_anual_vigente: :reversiones } ]
     return includes
   end
 
