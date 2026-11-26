@@ -32,7 +32,7 @@ class PlantillaAsientoAutomatico < ApplicationRecord
     errores << 'La plantilla debe incluir al menos una línea débito y una crédito.' unless
       lineas.any? { |linea| linea.lado == 'debito' } && lineas.any? { |linea| linea.lado == 'credito' }
     lineas.each do |linea|
-      linea.valid?
+      linea.valid?(:publicacion)
       errores.concat(linea.errors.full_messages.map { |msg| "Línea #{linea.orden}: #{msg}" })
     end
     errores.uniq
@@ -67,11 +67,20 @@ class PlantillaAsientoAutomatico < ApplicationRecord
   def version_activa_inmutable
     return unless publicada_at_in_database.present?
     cambios_protegidos = changes_to_save.keys - ['estado', 'updated_at']
+    return if cierre_de_vigencia_valido?(cambios_protegidos)
+
     errors.add(:base, 'Una versión publicada es inmutable; cree una nueva versión para cambiar la regla.') if cambios_protegidos.any?
   end
 
+  def cierre_de_vigencia_valido?(cambios_protegidos)
+    return false unless cambios_protegidos == ['vigente_hasta'] && vigente_hasta.present? && vigente_desde.present?
+    return false if vigente_hasta < vigente_desde
+
+    vigente_hasta_in_database.nil? || vigente_hasta <= vigente_hasta_in_database
+  end
+
   def proteger_version_publicada
-    return unless publicada_at.present?
+    return unless publicada_at_in_database.present?
     errors.add(:base, 'Una plantilla publicada no se puede eliminar.')
     throw :abort
   end

@@ -12,7 +12,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   validates :concepto, :importe_key, presence: true
   validates :lado, inclusion: { in: LADOS_VALIDOS }
   validates :selector_tipo, inclusion: { in: SELECTORES_VALIDOS }
-  validate :selector_completo
+  validate :selector_completo, on: :publicacion
   validate :plantilla_editable
   before_destroy :proteger_destruccion
 
@@ -33,13 +33,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   end
 
   def plantilla_editable
-    if plantilla_asiento_automatico&.publicada_at.present? && (new_record? || has_changes_to_save?)
+    if plantilla_asiento_automatico&.publicada_at_in_database.present? && (new_record? || has_changes_to_save?)
       errors.add(:base, 'No se pueden cambiar líneas de una plantilla publicada; cree una nueva versión.')
     end
   end
 
   def proteger_destruccion
-    return unless plantilla_asiento_automatico&.publicada_at.present?
+    return unless plantilla_asiento_automatico&.publicada_at_in_database.present?
     errors.add(:base, 'No se pueden eliminar líneas de una plantilla publicada.')
     throw :abort
   end

@@ -46,6 +46,13 @@ Rails.application.routes.draw do
   resources :configuraciones_entidades_cuentas, only: [:index, :show, :update]
   resources :tipo_cuentas_bancarias, only: [:index, :show, :create, :update, :destroy]
   resources :configuracion_cuadres, only: [:show, :update]
+  resources :plantillas_asientos_automaticos, only: [:index, :show, :create, :update] do
+    member do
+      post :publish
+      post :archive
+      post :new_version
+    end
+  end
 
 
 
