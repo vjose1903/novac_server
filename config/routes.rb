@@ -60,6 +60,10 @@ Rails.application.routes.draw do
   end
   get '/configuracion_cierre_anual' => 'configuraciones_cierres_anuales#show'
   put '/configuracion_cierre_anual' => 'configuraciones_cierres_anuales#update'
+  get '/apertura_inventario' => 'aperturas_inventarios#show'
+  post '/apertura_inventario' => 'aperturas_inventarios#create'
+  put '/apertura_inventario/:id' => 'aperturas_inventarios#update'
+  post '/apertura_inventario/:id/approve' => 'aperturas_inventarios#approve'
 
 
 

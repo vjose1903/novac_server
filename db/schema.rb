@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_180000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_190000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1526,8 +1526,76 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_180000) do
     t.index ["reversa_de_id"], name: "index_cierres_anuales_on_reversa_de_id"
   end
 
+  create_table "apertura_inventarios", force: :cascade do |t|
+    t.string "estado", default: "borrador", null: false
+    t.date "fecha_corte", null: false
+    t.string "request_key", null: false
+    t.string "approval_request_key"
+    t.bigint "user_creador_id", null: false
+    t.bigint "user_actualizador_id"
+    t.bigint "user_aprobador_id"
+    t.datetime "aprobada_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["approval_request_key"], name: "idx_aperturas_inventario_approval_key", unique: true
+    t.index ["estado"], name: "idx_aperturas_inventario_una_aprobada", unique: true, where: "((estado)::text = 'aprobada'::text)"
+    t.index ["request_key"], name: "idx_aperturas_inventario_request_key", unique: true
+    t.index ["user_actualizador_id"], name: "index_apertura_inventarios_on_user_actualizador_id"
+    t.index ["user_aprobador_id"], name: "index_apertura_inventarios_on_user_aprobador_id"
+    t.index ["user_creador_id"], name: "index_apertura_inventarios_on_user_creador_id"
+  end
+
+  create_table "apertura_inventario_detalles", force: :cascade do |t|
+    t.bigint "apertura_inventario_id", null: false
+    t.bigint "articulo_id", null: false
+    t.decimal "cantidad_base", precision: 20, scale: 6, null: false
+    t.decimal "costo_unitario_funcional", precision: 24, scale: 10, null: false
+    t.decimal "valor_funcional", precision: 24, scale: 8, null: false
+    t.decimal "existencia_snapshot", precision: 30, scale: 12, null: false
+    t.datetime "articulo_updated_at_snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["apertura_inventario_id", "articulo_id"], name: "idx_apertura_inventario_detalles_unique", unique: true
+    t.index ["apertura_inventario_id"], name: "index_apertura_inventario_detalles_on_apertura_inventario_id"
+    t.index ["articulo_id"], name: "index_apertura_inventario_detalles_on_articulo_id"
+  end
+
+  create_table "saldos_inventario_valorizados", force: :cascade do |t|
+    t.bigint "articulo_id", null: false
+    t.decimal "cantidad_base", precision: 20, scale: 6, default: "0.0", null: false
+    t.decimal "valor_funcional", precision: 24, scale: 8, default: "0.0", null: false
+    t.decimal "costo_promedio_funcional", precision: 26, scale: 12, default: "0.0", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["articulo_id"], name: "idx_saldos_inventario_valorizados_articulo", unique: true
+  end
+
+  create_table "movimientos_inventario_valorizados", force: :cascade do |t|
+    t.bigint "articulo_id", null: false
+    t.bigint "apertura_inventario_detalle_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.string "tipo", default: "apertura", null: false
+    t.decimal "cantidad_base", precision: 20, scale: 6, null: false
+    t.decimal "costo_unitario_funcional", precision: 24, scale: 10, null: false
+    t.decimal "valor_funcional", precision: 24, scale: 8, null: false
+    t.bigint "user_id", null: false
+    t.string "request_key", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["apertura_inventario_detalle_id"], name: "idx_movimientos_inventario_valorizados_detalle", unique: true
+    t.index ["articulo_id", "fecha_efectiva"], name: "idx_movimientos_inventario_valorizados_articulo_fecha"
+    t.index ["articulo_id"], name: "index_movimientos_inventario_valorizados_on_articulo_id"
+    t.index ["request_key"], name: "idx_movimientos_inventario_valorizados_request_key", unique: true
+    t.index ["user_id"], name: "index_movimientos_inventario_valorizados_on_user_id"
+  end
+
   add_foreign_key "articulos", "imagenes"
   add_foreign_key "articulos", "tipo_articulos"
+  add_foreign_key "apertura_inventarios", "users", column: "user_aprobador_id"
+  add_foreign_key "apertura_inventarios", "users", column: "user_actualizador_id"
+  add_foreign_key "apertura_inventarios", "users", column: "user_creador_id"
+  add_foreign_key "apertura_inventario_detalles", "apertura_inventarios"
+  add_foreign_key "apertura_inventario_detalles", "articulos"
   add_foreign_key "cabecera_conduces", "clientes"
   add_foreign_key "cabecera_conduces", "users"
   add_foreign_key "cabecera_facturas", "clientes"
@@ -1637,6 +1705,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_180000) do
   add_foreign_key "modelos", "marcas"
   add_foreign_key "movimientos_inventarios", "articulos"
   add_foreign_key "movimientos_inventarios", "users"
+  add_foreign_key "movimientos_inventario_valorizados", "apertura_inventario_detalles"
+  add_foreign_key "movimientos_inventario_valorizados", "articulos"
+  add_foreign_key "movimientos_inventario_valorizados", "users"
   add_foreign_key "movimientos_viaje", "cabecera_facturas"
   add_foreign_key "movimientos_viaje", "users"
   add_foreign_key "movimientos_viaje", "vehiculos"
@@ -1659,6 +1730,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_180000) do
   add_foreign_key "recibos_ingresos", "vehiculos"
   add_foreign_key "roles_permisos_acciones", "permisos_acciones"
   add_foreign_key "roles_permisos_acciones", "roles"
+  add_foreign_key "saldos_inventario_valorizados", "articulos"
   add_foreign_key "secuencia_comprobantes", "tipo_facturas"
   add_foreign_key "secuencia_facturas", "tipo_facturas"
   add_foreign_key "sub_tipo_articulos", "tipo_articulos"
