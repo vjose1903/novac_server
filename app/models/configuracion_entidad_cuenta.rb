@@ -3,6 +3,9 @@ class ConfiguracionEntidadCuenta < ApplicationRecord
 
   validates :key,              presence: true
   validates :entidad,          presence: true
+  validate :identidad_natural_inmutable, on: :update
+  validate :cuenta_raiz_valida_al_cambiar, on: :update
+  validate :cuenta_raiz_inmutable_si_esta_en_uso, on: :update
 
   def otras_validaciones(params)
     if self.cuenta_contable_id.nil?
@@ -19,12 +22,45 @@ class ConfiguracionEntidadCuenta < ApplicationRecord
     end
   end
 
+  def identidad_natural_inmutable
+    campos = %i[entidad key is_nacional].select { |campo| public_send("will_save_change_to_#{campo}?") }
+    return if campos.empty?
+
+    errors.add(:base, 'No se puede cambiar entidad, clave ni moneda de una configuración contable existente.')
+  end
+
+  def cuenta_raiz_inmutable_si_esta_en_uso
+    return unless will_save_change_to_cuenta_contable_id? && configuracion_en_uso?
+
+    errors.add(:cuenta_contable, 'no se puede cambiar porque la configuración ya tiene cuentas o plantillas relacionadas.')
+  end
+
+  def cuenta_raiz_valida_al_cambiar
+    return unless will_save_change_to_cuenta_contable_id?
+
+    cuenta_raiz = CuentaContable.find_by(id: cuenta_contable_id)
+    return if cuenta_raiz&.estado && cuenta_raiz.is_control && cuenta_raiz.cuenta_control_id.nil?
+
+    errors.add(:cuenta_contable, 'debe ser una cuenta raíz activa de control.')
+  end
+
   # ============================================================================================================================================
 
   def self.models_includes
     includes = [ :cuenta_contable ]
     return includes
   end
+
+  private
+
+  def configuracion_en_uso?
+    EntidadCuentaContable.exists?(configuracion_entidad_cuenta_id: id) ||
+      CategoriaEntidadContable.exists?(configuracion_entidad_cuenta_id: id) ||
+      TipoArticuloCuentaContable.exists?(configuracion_entidad_cuenta_id: id) ||
+      LineaPlantillaAsientoAutomatico.exists?(configuracion_entidad_cuenta_id: id)
+  end
+
+  public
 
   # ============================================================================================================================================
 

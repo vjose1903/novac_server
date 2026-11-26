@@ -43,7 +43,7 @@ Rails.application.routes.draw do
   resources :config_articulos, only: [:show, :update]
   resources :grupos_de_cuentas, except: [:new, :edit]
   resources :nombre_bancos, only: [:index, :show]
-  resources :configuraciones_entidades_cuentas, only: [:index, :show, :update]
+  resources :configuraciones_entidades_cuentas, only: [:index, :show, :create, :update]
   resources :tipo_cuentas_bancarias, only: [:index, :show, :create, :update, :destroy]
   resources :configuracion_cuadres, only: [:show, :update]
   resources :plantillas_asientos_automaticos, only: [:index, :show, :create, :update] do
