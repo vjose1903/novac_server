@@ -925,6 +925,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
     t.datetime "updated_at", null: false
     t.index ["configuracion_entidad_cuenta_id"], name: "index_lineas_plantillas_asientos_automaticos_on_configuracion_entidad_cuenta_id"
     t.index ["cuenta_contable_id"], name: "index_lineas_plantillas_asientos_automaticos_on_cuenta_contable_id"
+    t.index ["plantilla_asiento_automatico_id"], name: "index_lineas_plantillas_asientos_automaticos_on_plantilla_asiento_automatico_id"
     t.index ["plantilla_asiento_automatico_id", "orden"], name: "idx_lineas_plantillas_asientos_auto_orden", unique: true
   end
 
