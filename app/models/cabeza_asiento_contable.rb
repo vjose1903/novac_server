@@ -78,14 +78,21 @@ class CabezaAsientoContable < ApplicationRecord
             cabeza_asiento_contable.detalles_asientos_contables = dependencia_data if key_object == 'detalles_asientos_contables'
           }
 
-          cabeza_asiento_contable.validate_detalles_amount
+          balance_result = if res.status_valid
+            cabeza_asiento_contable.validate_detalles_amount
+          else
+            res
+          end
+          res.add_msgs(balance_result.get_msgs) unless balance_result.status_valid || balance_result.equal?(res)
 
-
-          if res.status_valid && cabeza_asiento_contable.save!
+          if res.status_valid && balance_result.status_valid && cabeza_asiento_contable.save!
             res.set_data(cabeza_asiento_contable)
 
             action = params[:id] ? 'actualizado' : 'creado'
             res.add_msg("Asiento Contable #{action} correctamente.")
+          else
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            transaction_rollback
           end
 
         else
@@ -97,6 +104,7 @@ class CabezaAsientoContable < ApplicationRecord
         res = resultado_can_make
       end
 
+      transaction_rollback unless res.status_valid
     end
     return res
 
@@ -119,15 +127,57 @@ class CabezaAsientoContable < ApplicationRecord
   end
 
   # ============================================================================================================================================
-  def validate_detalles_amount
-    detalles_debito  = self.detalles_asientos_contables.filter { | detalle | detalle.valor_credito.nil? && detalle.valor_debito.is_number? }
-    detalles_credito = self.detalles_asientos_contables.filter { | detalle | detalle.valor_debito.nil? && detalle.valor_credito.is_number? }
+  def validate_detalles_amount(detalles = detalles_asientos_contables)
+    result = Response.new
+    lines = detalles.to_a
 
-    total_debito     = detalles_debito.reduce(0) { | acu, item |  item.valor_debito + acu }
-    total_credito    = detalles_credito.reduce(0) { | acu, item |  item.valor_credito + acu }
+    if lines.empty?
+      result.add_msg('El asiento debe contener al menos una línea de débito o crédito.')
+      result.set_status(HTTP_STATUS_CODE[:conflict])
+      self.is_validated = false
+      return result
+    end
 
+    total_debito = BigDecimal('0')
+    total_credito = BigDecimal('0')
 
-    self.is_validated = total_credito == total_debito
+    lines.each_with_index do |detalle, index|
+      debit_present = !detalle.valor_debito.nil?
+      credit_present = !detalle.valor_credito.nil?
+
+      if debit_present == credit_present
+        result.add_msg("La línea #{index + 1} debe tener un importe en débito o crédito, pero no en ambos.")
+        next
+      end
+
+      value = debit_present ? detalle.valor_debito : detalle.valor_credito
+      amount = begin
+        BigDecimal(value.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+      rescue ArgumentError, TypeError, FloatDomainError
+        nil
+      end
+
+      if amount.nil? || !amount.finite? || amount <= 0 || amount > DetalleAsientoContable::MAX_VALOR_DECIMAL
+        result.add_msg("El importe de la línea #{index + 1} debe ser un número mayor que cero.")
+        next
+      end
+
+      debit_present ? total_debito += amount : total_credito += amount
+    end
+
+    if result.get_msgs.empty? && total_debito != total_credito
+      result.add_msg('El total de débitos debe ser igual al total de créditos.')
+    end
+
+    unless result.get_msgs.empty?
+      result.set_status(HTTP_STATUS_CODE[:conflict])
+      self.is_validated = false
+      return result
+    end
+
+    self.is_validated = true
+    result.set_data(true)
+    result
   end
 
   # ============================================================================================================================================

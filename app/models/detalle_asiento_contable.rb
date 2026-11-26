@@ -1,4 +1,6 @@
 class DetalleAsientoContable < ApplicationRecord
+  MAX_VALOR_DECIMAL = BigDecimal('99999999999999.999999').freeze
+
   belongs_to :cabeza_asiento_contable
 
   belongs_to :cuenta_contable_auxiliar,  class_name: 'CuentaContable'
@@ -6,15 +8,58 @@ class DetalleAsientoContable < ApplicationRecord
 
   validates :valor_debito,  numericality: true, allow_nil: true, allow_blank: true
   validates :valor_credito, numericality: true, allow_nil: true, allow_blank: true
+  before_validation :normalizar_importes
+
+  # Decimales autoritativos; floats se mantienen sincronizados para los lectores antiguos.
+  def valor_debito
+    self[:valor_debito_decimal].nil? ? self[:valor_debito] : self[:valor_debito_decimal]
+  end
+
+  def valor_debito=(value)
+    normalized = normalizar_valor_decimal(value)
+    self[:valor_debito_decimal] = normalized
+    self[:valor_debito] = normalized
+  end
+
+  def valor_credito
+    self[:valor_credito_decimal].nil? ? self[:valor_credito] : self[:valor_credito_decimal]
+  end
+
+  def valor_credito=(value)
+    normalized = normalizar_valor_decimal(value)
+    self[:valor_credito_decimal] = normalized
+    self[:valor_credito] = normalized
+  end
+
+  def normalizar_importes
+    self.valor_debito = valor_debito unless valor_debito.nil?
+    self.valor_credito = valor_credito unless valor_credito.nil?
+  end
+
+  def normalizar_valor_decimal(value)
+    return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+
+    importe = BigDecimal(value.to_s)
+    return value unless importe.finite?
+
+    # PostgreSQL round(numeric, 6) redondea los empates alejándose de cero.
+    importe.round(6, BigDecimal::ROUND_HALF_UP)
+  rescue ArgumentError, TypeError
+    value
+  end
 
   def otras_validaciones(params)
     cuenta_auxiliar = self.cuenta_contable_auxiliar
 
-    if ( self.valor_debito.present? && self.valor_credito.present? ) && ( self.valor_debito.nil? && self.valor_credito.nil? )
-      self.errors.add(:base, "Debe de especificar el monto para la cuenta: #{cuenta_auxiliar.descripcion}.")
+    if self.valor_debito.nil? == self.valor_credito.nil?
+      self.errors.add(:base, 'Debe especificar un importe en débito o crédito, pero no en ambos.')
+    else
+      importe = self.valor_debito || self.valor_credito
+      es_valido = importe.respond_to?(:finite?) && importe.finite? && importe > 0 && importe <= MAX_VALOR_DECIMAL
+      self.errors.add(:base, 'El importe debe ser mayor que cero y caber en una cuenta decimal de 14 dígitos y 6 decimales.') unless es_valido
     end
 
-    if self.cuenta_contable_auxiliar.is_control
+    if cuenta_auxiliar&.is_control
       self.errors.add(:base, "La cuenta: #{cuenta_auxiliar.descripcion}, es control, debe de seleccionar una cuenta auxiliar.")
     end
   end
@@ -32,18 +77,36 @@ class DetalleAsientoContable < ApplicationRecord
   def self.create_update(params, padre, is_save=false)
   res = Response.new
 
-  detalle_asiento_contable                                = DetalleAsientoContable.where(:id => params[:id]).first_or_create
+  cuenta_auxiliar = CuentaContable.find_by(id: params[:cuenta_contable_auxiliar_id], estado: true)
+  unless cuenta_auxiliar && !cuenta_auxiliar.is_control
+    res.add_msg('Debe seleccionar una cuenta auxiliar válida y activa.')
+    res.set_status(HTTP_STATUS_CODE[:conflict])
+    return res
+  end
 
+  if params[:id].present?
+    detalle_asiento_contable = DetalleAsientoContable.where(
+      id: params[:id],
+      cabeza_asiento_contable_id: padre.id
+    ).first
+
+    unless detalle_asiento_contable
+      res.add_msg('El detalle no existe o no pertenece a este asiento contable.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+  else
+    detalle_asiento_contable = DetalleAsientoContable.new(cabeza_asiento_contable: padre)
+  end
+
+  detalle_asiento_contable.cabeza_asiento_contable       = padre
   detalle_asiento_contable.valor_debito                   = params[:valor_debito]
   detalle_asiento_contable.valor_credito                  = params[:valor_credito]
   detalle_asiento_contable.cuenta_contable_auxiliar_id    = params[:cuenta_contable_auxiliar_id]
-  detalle_asiento_contable.cuenta_contable_control_id     = detalle_asiento_contable.cuenta_contable_auxiliar.cuenta_control.id
+  detalle_asiento_contable.cuenta_contable_control_id     = cuenta_auxiliar.cuenta_control_id
 
   detalle_asiento_contable.valid?
   detalle_asiento_contable.otras_validaciones(params)
-  detalle_asiento_contable.errors.delete(:cabeza_asiento_contable) if !is_save
-
-
   if detalle_asiento_contable.errors.empty? && (!is_save || (is_save && detalle_asiento_contable.save!))
     res.set_data(detalle_asiento_contable)
   else

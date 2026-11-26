@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_25_120000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -680,6 +680,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_25_120000) do
     t.bigint "cuenta_contable_control_id", null: false
     t.float "valor_debito"
     t.float "valor_credito"
+    t.decimal "valor_debito_decimal", precision: 20, scale: 6
+    t.decimal "valor_credito_decimal", precision: 20, scale: 6
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["cabeza_asiento_contable_id"], name: "idx_det_as_cont_cabeza_asi_cont"
@@ -908,6 +910,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_25_120000) do
     t.index ["origen_type", "origen_id"], name: "index_incidencias_on_origen"
   end
 
+  create_table "lineas_plantillas_asientos_automaticos", force: :cascade do |t|
+    t.bigint "plantilla_asiento_automatico_id", null: false
+    t.integer "orden", null: false
+    t.string "concepto", null: false
+    t.string "lado", null: false
+    t.string "importe_key", null: false
+    t.string "selector_tipo", null: false
+    t.string "selector_entidad"
+    t.string "selector_key"
+    t.bigint "cuenta_contable_id"
+    t.bigint "configuracion_entidad_cuenta_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_entidad_cuenta_id"], name: "index_lineas_plantillas_asientos_automaticos_on_configuracion_entidad_cuenta_id"
+    t.index ["cuenta_contable_id"], name: "index_lineas_plantillas_asientos_automaticos_on_cuenta_contable_id"
+    t.index ["plantilla_asiento_automatico_id", "orden"], name: "idx_lineas_plantillas_asientos_auto_orden", unique: true
+  end
+
   create_table "mantenimiento_articulos", force: :cascade do |t|
     t.bigint "articulo_id"
     t.bigint "user_id"
@@ -1095,6 +1115,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_25_120000) do
     t.datetime "fecha_cerrado"
     t.bigint "usuario_cerrador_id"
     t.index ["usuario_cerrador_id"], name: "index_periodos_fiscales_on_usuario_cerrador_id"
+  end
+
+  create_table "plantillas_asientos_automaticos", force: :cascade do |t|
+    t.string "key", null: false
+    t.string "nombre", null: false
+    t.text "descripcion"
+    t.integer "version", default: 1, null: false
+    t.date "vigente_desde", null: false
+    t.date "vigente_hasta"
+    t.boolean "estado", default: false, null: false
+    t.datetime "publicada_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["key", "estado", "vigente_desde"], name: "idx_plantillas_asientos_auto_vigencia"
+    t.index ["key", "version"], name: "idx_plantillas_asientos_auto_key_version", unique: true
   end
 
   create_table "permisos", force: :cascade do |t|
@@ -1483,6 +1518,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_25_120000) do
   add_foreign_key "pago_facturas", "tipo_facturas"
   add_foreign_key "pago_facturas", "users"
   add_foreign_key "periodos_fiscales", "users", column: "usuario_cerrador_id"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "plantillas_asientos_automaticos", column: "plantilla_asiento_automatico_id"
   add_foreign_key "permisos_acciones", "acciones"
   add_foreign_key "permisos_acciones", "permisos"
   add_foreign_key "producciones", "users"
