@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_160000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -149,6 +149,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_160000) do
     t.string "codigo"
     t.datetime "fecha_anulacion"
     t.index ["periodo_fiscal_id"], name: "index_cabezas_asientos_contables_on_periodo_fiscal_id"
+    t.bigint "cierre_anual_id"
+    t.string "operacion_cierre_anual"
+    t.index ["cierre_anual_id", "operacion_cierre_anual"], name: "idx_asientos_cierre_anual_operacion"
+    t.index ["cierre_anual_id"], name: "index_cabezas_asientos_contables_on_cierre_anual_id"
     t.index ["usuario_anulador_id"], name: "index_cabezas_asientos_contables_on_usuario_anulador_id"
     t.index ["usuario_creador_id"], name: "index_cabezas_asientos_contables_on_usuario_creador_id"
   end
@@ -1493,6 +1497,28 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_160000) do
     t.index ["user_id"], name: "index_vehiculos_on_user_id"
   end
 
+  create_table "cierres_anuales", force: :cascade do |t|
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "actor_id", null: false
+    t.bigint "reversa_de_id"
+    t.integer "generacion", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.string "accion", null: false
+    t.string "estado", null: false
+    t.text "motivo", null: false
+    t.jsonb "configuracion_snapshot", default: {}, null: false
+    t.date "fecha_aplicacion", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_cierres_anuales_on_actor_id"
+    t.index ["periodo_fiscal_id", "generacion"], name: "idx_cierres_anuales_periodo_generacion", unique: true
+    t.index ["periodo_fiscal_id", "request_key"], name: "idx_cierres_anuales_periodo_request_key", unique: true
+    t.index ["periodo_fiscal_id"], name: "index_cierres_anuales_on_periodo_fiscal_id"
+    t.index ["request_fingerprint"], name: "index_cierres_anuales_on_request_fingerprint"
+    t.index ["reversa_de_id"], name: "index_cierres_anuales_on_reversa_de_id"
+  end
+
   add_foreign_key "articulos", "imagenes"
   add_foreign_key "articulos", "tipo_articulos"
   add_foreign_key "cabecera_conduces", "clientes"
@@ -1502,6 +1528,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_160000) do
   add_foreign_key "cabecera_facturas", "tipo_facturas"
   add_foreign_key "cabecera_facturas", "users"
   add_foreign_key "cabezas_asientos_contables", "periodos_fiscales"
+  add_foreign_key "cabezas_asientos_contables", "cierres_anuales"
   add_foreign_key "cabezas_asientos_contables", "users", column: "usuario_anulador_id"
   add_foreign_key "cabezas_asientos_contables", "users", column: "usuario_creador_id"
   add_foreign_key "calendar_event_links", "calendar_events"
@@ -1517,6 +1544,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_160000) do
   add_foreign_key "cheques", "users", column: "last_user_update_id"
   add_foreign_key "cheques", "users", column: "user_anulador_id"
   add_foreign_key "cheques", "users", column: "user_creador_id"
+  add_foreign_key "cierres_anuales", "cierres_anuales", column: "reversa_de_id"
+  add_foreign_key "cierres_anuales", "periodos_fiscales"
+  add_foreign_key "cierres_anuales", "users", column: "actor_id"
   add_foreign_key "choferes_viajes", "recibos_ingresos"
   add_foreign_key "choferes_viajes", "users"
   add_foreign_key "cierre_cuentas", "cuentas_contables"

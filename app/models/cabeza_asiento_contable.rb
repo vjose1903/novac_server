@@ -6,6 +6,10 @@ class CabezaAsientoContable < ApplicationRecord
   validates :fecha_equivalente, presence: { :message => "Debe de especificar una fecha valida para la entrada de diario." }
   has_many  :detalles_asientos_contables, dependent: :destroy
   has_one   :contabilizacion_automatica, dependent: :restrict_with_error
+  belongs_to :cierre_anual, optional: true
+
+  before_update :proteger_asiento_cierre_anual
+  before_destroy :proteger_asiento_cierre_anual
 
   # ============================================================================================================================================
   def self.models_includes
@@ -155,7 +159,14 @@ class CabezaAsientoContable < ApplicationRecord
 
   def self.automatico_o_procesado?(asiento)
     evento = asiento.contabilizacion_automatica
-    asiento.tipo == AsientoContable.automatico || evento&.procesada_historicamente? || evento&.procesada?
+    asiento.tipo == AsientoContable.automatico || asiento.cierre_anual_id.present? || evento&.procesada_historicamente? || evento&.procesada?
+  end
+
+  def proteger_asiento_cierre_anual
+    return unless cierre_anual_id_in_database.present?
+
+    errors.add(:base, 'Los asientos de cierre anual no se pueden editar ni eliminar.')
+    throw(:abort)
   end
 
   # ============================================================================================================================================

@@ -11,8 +11,8 @@ module Contabilidad
         { value: 'consolidado', label: 'Agrupar por cuenta y dejar vacíos `entidad_type` e `entidad_id`.', example: 'Los saldos de dos entidades que comparten una cuenta se presentan juntos en una línea consolidada.' }
       ],
       nominal_inactiva: [
-        { value: 'incluir_saldo', label: 'Incluir cuentas nominales inactivas que conserven saldo.', example: 'Una cuenta de ingreso inactiva con saldo se incluye en el asiento de cierre.' },
-        { value: 'bloquear_con_saldo', label: 'Detener el cierre si una cuenta nominal inactiva tiene saldo distinto de cero.', example: 'El sistema identifica la cuenta inactiva con saldo para que se resuelva antes del cierre.' }
+        { value: 'incluir_saldo', label: 'Con alcance total, incluir cuentas nominales inactivas o sin estado que conserven saldo.', example: 'En Todas las cuentas nominales, una cuenta de ingreso inactiva o con estado desconocido y saldo se incluye en el cierre.' },
+        { value: 'bloquear_con_saldo', label: 'Con alcance total, detener el cierre si una cuenta nominal inactiva o sin estado tiene saldo distinto de cero.', example: 'En Todas las cuentas nominales, el sistema identifica cuentas inactivas o con estado desconocido para resolverlas antes del cierre.' }
       ]
     }.freeze
     POLICY_FIELDS = %i[fecha_reverso tratamiento_dimensiones nominal_inactiva].freeze

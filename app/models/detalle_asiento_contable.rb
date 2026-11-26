@@ -13,6 +13,8 @@ class DetalleAsientoContable < ApplicationRecord
   validates :valor_debito,  numericality: true, allow_nil: true, allow_blank: true
   validates :valor_credito, numericality: true, allow_nil: true, allow_blank: true
   before_validation :normalizar_importes
+  before_update :proteger_detalle_cierre_anual
+  before_destroy :proteger_detalle_cierre_anual
 
   # Decimales autoritativos; floats se mantienen sincronizados para los lectores antiguos.
   def valor_debito
@@ -66,6 +68,14 @@ class DetalleAsientoContable < ApplicationRecord
     if cuenta_auxiliar&.is_control
       self.errors.add(:base, "La cuenta: #{cuenta_auxiliar.descripcion}, es control, debe de seleccionar una cuenta auxiliar.")
     end
+  end
+
+  def proteger_detalle_cierre_anual
+    asiento_persistido = CabezaAsientoContable.find_by(id: cabeza_asiento_contable_id_in_database)
+    return unless asiento_persistido&.cierre_anual_id_in_database.present?
+
+    errors.add(:base, 'Los detalles de asientos de cierre anual no se pueden editar ni eliminar.')
+    throw(:abort)
   end
   # ===================================================================================================================================================
 

@@ -1,0 +1,297 @@
+require 'test_helper'
+
+class ContabilidadCierreAnualTest < ActiveSupport::TestCase
+  def setup
+    ahora = Time.current
+    token = SecureRandom.hex(6)
+    @usuario_id = crear_usuario(ahora, token)
+    grupo_id = GrupoCuenta.insert_all!([{
+      descripcion: "Grupo cierre #{token}", grupo: 9, origen: 'test', tipo: 'test', estado: true,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+
+    @control_real_id = crear_cuenta(grupo_id, "Control real #{token}", "CR-#{token}", 'R', true, nil, ahora)
+    @control_nominal_id = crear_cuenta(grupo_id, "Control nominal #{token}", "CN-#{token}", 'N', true, nil, ahora)
+    @puente_id = crear_cuenta(grupo_id, "Puente #{token}", "P-#{token}", 'R', false, @control_real_id, ahora)
+    @acumulacion_id = crear_cuenta(grupo_id, "Acumulación #{token}", "A-#{token}", 'R', false, @control_real_id, ahora)
+    @efectivo_id = crear_cuenta(grupo_id, "Efectivo #{token}", "E-#{token}", 'R', false, @control_real_id, ahora)
+    @ingreso_id = crear_cuenta(grupo_id, "Ingreso #{token}", "I-#{token}", 'N', false, @control_nominal_id, ahora)
+    @gasto_id = crear_cuenta(grupo_id, "Gasto #{token}", "G-#{token}", 'N', false, @control_nominal_id, ahora)
+
+    @periodo_id = PeriodoFiscal.insert_all!([{
+      fecha_inicio: Date.new(2026, 1, 1), fecha_cierre: Date.new(2026, 12, 31), estado: true, is_open: true,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    meses_cerrados = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with { false }
+    DetallePeriodoFiscal.insert_all!([meses_cerrados.merge(periodo_fiscal_id: @periodo_id, created_at: ahora, updated_at: ahora)])
+    crear_asiento_origen(ahora)
+    ConfiguracionCierreAnual.create!(
+      singleton_key: 'principal', cuenta_puente_id: @puente_id, cuenta_acumulacion_id: @acumulacion_id,
+      alcance_cuentas_nominales: 'todas_nominales', fecha_reverso: 'periodo_original',
+      tratamiento_dimensiones: 'por_entidad', nominal_inactiva: 'incluir_saldo', user_actualizacion_id: @usuario_id
+    )
+  end
+
+  test 'cierra nominales con puente y acumulación, replay es idempotente y reabrir crea el inverso exacto' do
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre validado', request_key: 'close-2026-001')
+    replay = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre validado', request_key: 'close-2026-001')
+    periodo = PeriodoFiscal.find(@periodo_id)
+    asientos_cierre = cierre.asientos_cierre.includes(:detalles_asientos_contables).order(:id).to_a
+    detalles_cierre = asientos_cierre.flat_map { |asiento| asiento.detalles_asientos_contables.to_a }
+
+    assert_equal cierre.id, replay.id
+    assert_equal false, periodo.is_open
+    assert_equal 2, asientos_cierre.length
+    assert_equal 4, asientos_cierre.first.detalles_asientos_contables.count
+    assert_equal 2, asientos_cierre.last.detalles_asientos_contables.count
+    asientos_cierre.each do |asiento|
+      assert_equal asiento.detalles_asientos_contables.sum { |linea| linea.valor_debito || 0 },
+        asiento.detalles_asientos_contables.sum { |linea| linea.valor_credito || 0 }
+    end
+    assert_equal @acumulacion_id, asientos_cierre.last.detalles_asientos_contables.find_by!(valor_credito_decimal: BigDecimal('40')).cuenta_contable_auxiliar_id
+
+    reabierto = servicio.ejecutar(periodo_id: @periodo_id, accion: 'reopen_year', actor: User.find(@usuario_id), motivo: 'Corrección aprobada', request_key: 'reopen-2026-001')
+    asientos_reverso = reabierto.asientos_reverso.includes(:detalles_asientos_contables).to_a
+    assert_equal 2, asientos_reverso.length
+    detalles_cierre.each do |original|
+      inverso = DetalleAsientoContable.find_by!(
+        cabeza_asiento_contable_id: asientos_reverso.map(&:id),
+        origen_detalle_type: 'DetalleAsientoContable',
+        origen_detalle_id: original.id
+      )
+      assert_equal original.valor_debito, inverso.valor_credito
+      assert_equal original.valor_credito, inverso.valor_debito
+      assert_equal [original.entidad_type, original.entidad_id, original.cuenta_comun], [inverso.entidad_type, inverso.entidad_id, inverso.cuenta_comun]
+    end
+    assert_equal true, PeriodoFiscal.find(@periodo_id).is_open
+    assert_equal true, DetallePeriodoFiscal.find_by!(periodo_fiscal_id: @periodo_id).diciembre
+    assert_equal true, CabezaAsientoContable.find(asientos_cierre.first.id).persisted?
+    assert_raises(ActiveRecord::RecordNotSaved) { asientos_cierre.first.update!(comentario: 'alterado') }
+    assert_raises(ActiveRecord::RecordNotSaved) { asientos_cierre.first.update!(cierre_anual_id: nil, comentario: 'bypass') }
+    assert_raises(ActiveRecord::RecordNotDestroyed) { asientos_cierre.first.destroy! }
+    detalle_cierre = asientos_cierre.first.detalles_asientos_contables.first
+    assert_raises(ActiveRecord::RecordNotSaved) { detalle_cierre.update!(valor_debito: BigDecimal('1')) }
+    asiento_regular_id = CabezaAsientoContable.where(periodo_fiscal_id: @periodo_id).where.not(id: asientos_cierre.map(&:id)).first.id
+    assert_raises(ActiveRecord::RecordNotSaved) do
+      detalle_cierre.update!(cabeza_asiento_contable_id: asiento_regular_id, valor_debito: BigDecimal('1'))
+    end
+    assert_raises(ActiveRecord::RecordNotDestroyed) { detalle_cierre.destroy! }
+  end
+
+  test 'el reverso conserva la cuenta control original aunque la auxiliar cambie de padre' do
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-historical-control')
+    control_nuevo_id = crear_cuenta(GrupoCuenta.first.id, 'Control nominal nuevo', 'CN-NUEVO', 'N', true, nil, Time.current)
+    CuentaContable.where(id: @ingreso_id).update_all(cuenta_control_id: control_nuevo_id)
+
+    reverso = servicio.ejecutar(periodo_id: @periodo_id, accion: 'reopen_year', actor: User.find(@usuario_id), motivo: 'Reverso', request_key: 'reopen-historical-control')
+    detalle_original = cierre.asientos_cierre.flat_map(&:detalles_asientos_contables).find do |detalle|
+      detalle.cuenta_contable_auxiliar_id == @ingreso_id
+    end
+    detalle_reverso = reverso.asientos_reverso.flat_map(&:detalles_asientos_contables).find do |detalle|
+      detalle.origen_detalle_id == detalle_original.id
+    end
+
+    assert_equal @control_nominal_id, detalle_reverso.cuenta_contable_control_id
+    refute_equal control_nuevo_id, detalle_reverso.cuenta_contable_control_id
+  end
+
+  test 'siguiente período abierto registra ajuste reverso sin reabrir el ejercicio histórico' do
+    configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
+    configuracion.update!(fecha_reverso: 'siguiente_periodo_abierto')
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-next-001')
+    ahora = Time.current
+    periodo_siguiente_id = PeriodoFiscal.insert_all!([{
+      fecha_inicio: Date.new(2027, 1, 1), fecha_cierre: Date.new(2027, 12, 31), estado: true, is_open: true,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    detalle = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with { |mes| mes == 'enero' }
+    DetallePeriodoFiscal.insert_all!([detalle.merge(periodo_fiscal_id: periodo_siguiente_id, created_at: ahora, updated_at: ahora)])
+
+    ajuste = servicio.ejecutar(periodo_id: @periodo_id, accion: 'reverse_close', actor: User.find(@usuario_id), motivo: 'Ajuste autorizado', request_key: 'reverse-next-001')
+    asiento_original = cierre.asientos_cierre.first
+    asiento_ajuste = ajuste.asientos_reverso.first
+
+    assert_equal 'ajuste_registrado', ajuste.estado
+    assert_equal Date.new(2027, 1, 1), ajuste.fecha_aplicacion
+    assert_equal Date.new(2027, 1, 1), asiento_ajuste.fecha_equivalente
+    assert_equal false, PeriodoFiscal.find(@periodo_id).is_open
+    assert_equal true, CabezaAsientoContable.exists?(asiento_original.id)
+  end
+
+  test 'bloquea asiento activo con is_validated null' do
+    CabezaAsientoContable.where(periodo_fiscal_id: @periodo_id).update_all(is_validated: nil)
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-null-001')
+    end
+
+    assert_includes error.message, 'sin validar'
+    assert_equal 0, CierreAnual.count
+  end
+
+  test 'rechaza un mes pendiente y una configuración incompleta' do
+    DetallePeriodoFiscal.where(periodo_fiscal_id: @periodo_id).update_all(noviembre: nil)
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-month-pending')
+    end
+    assert_includes error.message, '12 meses'
+
+    DetallePeriodoFiscal.where(periodo_fiscal_id: @periodo_id).update_all(noviembre: false)
+    ConfiguracionCierreAnual.find_by!(singleton_key: 'principal').update!(fecha_reverso: nil)
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-config-incomplete')
+    end
+    assert_includes error.message, 'incompleta'
+  end
+
+  test 'bloquea contabilizaciones automáticas pendientes' do
+    ahora = Time.current
+    ContabilizacionAutomatica.insert_all!([{
+      idempotency_key: 'cierre-pendiente-test', evento_key: 'factura_venta', origen_type: 'CabeceraFactura', origen_id: 999,
+      revision: 1, fingerprint: 'fingerprint', plantilla_key: 'factura_venta', plantilla_version: 1,
+      fecha: Date.new(2026, 12, 20), estado: 'pendiente', intentos: 0, created_at: ahora, updated_at: ahora
+    }])
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-pending-auto')
+    end
+    assert_includes error.message, 'contabilizaciones automáticas pendientes'
+  end
+
+  test 'alcance manual no inspecciona ni incluye cuentas inactivas ajenas a la selección' do
+    inactiva_id = crear_cuenta(GrupoCuenta.first.id, 'Inactiva fuera de selección', 'INACTIVA-MANUAL', 'N', false, @control_nominal_id, Time.current, estado: false)
+    crear_asiento_inactivo(inactiva_id, Time.current)
+    configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
+    configuracion.alcance_cuentas_nominales = 'seleccion_manual'
+    configuracion.nominal_inactiva = 'bloquear_con_saldo'
+    configuracion.cuentas_nominales_cierre_anual = [@ingreso_id, @gasto_id].map do |id|
+      CuentaNominalCierreAnual.new(cuenta_contable_id: id)
+    end
+    configuracion.save!
+
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre manual', request_key: 'close-manual-scope')
+
+    refute_includes cierre.configuracion_snapshot['cuentas_nominales_procesadas'].map { |cuenta| cuenta['id'] }, inactiva_id
+  end
+
+  test 'incluye saldo nominal inactivo si la política lo permite y bloquea si se selecciona el control' do
+    inactiva_id = crear_cuenta(GrupoCuenta.first.id, 'Ingreso inactivo', 'INACTIVA-ALL', 'N', false, @control_nominal_id, Time.current, estado: false)
+    estado_nulo_id = crear_cuenta(GrupoCuenta.first.id, 'Ingreso sin estado', 'ESTADO-NULL', 'N', false, @control_nominal_id, Time.current, estado: nil)
+    crear_asiento_inactivo(inactiva_id, Time.current)
+    crear_asiento_inactivo(estado_nulo_id, Time.current)
+    configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
+    configuracion.update!(nominal_inactiva: 'bloquear_con_saldo')
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-block-inactive')
+    end
+    assert_includes error.message, 'INACTIVA-ALL'
+    assert_includes error.message, 'ESTADO-NULL'
+    assert_equal 0, CierreAnual.count
+
+    configuracion.update!(nominal_inactiva: 'incluir_saldo')
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-include-inactive')
+    assert_includes cierre.configuracion_snapshot['cuentas_nominales_procesadas'].map { |cuenta| cuenta['id'] }, inactiva_id
+    assert_includes cierre.configuracion_snapshot['cuentas_nominales_procesadas'].map { |cuenta| cuenta['id'] }, estado_nulo_id
+  end
+
+  test 'consolidado agrupa la entidad y por_entidad conserva la entidad y cuenta común' do
+    crear_asiento_con_entidad(Time.current)
+    configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
+    configuracion.update!(tratamiento_dimensiones: 'consolidado')
+    consolidado = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre consolidado', request_key: 'close-consolidated')
+    detalles_consolidados = consolidado.asientos_cierre.flat_map { |asiento| asiento.detalles_asientos_contables.to_a }
+    assert detalles_consolidados.all? { |detalle| detalle.entidad_type.nil? && detalle.entidad_id.nil? }
+
+    # Se crea otro ejercicio aislado para comprobar la política por entidad.
+    periodo_id = crear_periodo_fiscal_abierto(2027, Time.current)
+    crear_asiento_origen_en_periodo(periodo_id, Date.new(2027, 12, 31), Time.current, entidad: ['Cliente', 771], cuenta_comun: true)
+    configuracion.update!(tratamiento_dimensiones: 'por_entidad')
+    cierre_por_entidad = servicio.ejecutar(periodo_id: periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre por entidad', request_key: 'close-by-entity')
+    detalle_atribuido = cierre_por_entidad.asientos_cierre.flat_map { |asiento| asiento.detalles_asientos_contables.to_a }
+      .find { |detalle| detalle.entidad_type == 'Cliente' && detalle.entidad_id == 771 }
+    assert_equal true, detalle_atribuido&.cuenta_comun
+  end
+
+  test 'revierte asiento y auditoría juntos aunque un caller rescate la excepción' do
+    contabilizador = servicio
+    contabilizador.stub(:crear_asiento!, ->(*) { raise Contabilidad::CierreAnual::ErrorCierre, 'fallo simulado' }) do
+      ActiveRecord::Base.transaction do
+        assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+          contabilizador.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: 'close-failure-atomic')
+        end
+        assert_equal 0, CierreAnual.count
+        assert_equal true, PeriodoFiscal.find(@periodo_id).is_open
+      end
+    end
+    assert_equal 0, CabezaAsientoContable.where(cierre_anual_id: CierreAnual.select(:id)).count
+  end
+
+  private
+
+  def servicio
+    Contabilidad::CierreAnual.new
+  end
+
+  def crear_usuario(ahora, token)
+    User.insert_all!([{
+      uid: SecureRandom.uuid, provider: 'email', email: "cierre-#{token}@example.test", usuario: "cierre-#{token}",
+      nombre: 'Test', apellido: 'Cierre', sexo: 'M', telefono: '0000000000', fecha_nacimiento: Date.new(1990, 1, 1),
+      estado: true, created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+  end
+
+  def crear_cuenta(grupo_id, descripcion, codigo, tipo, control, control_id, ahora, estado: true)
+    CuentaContable.insert_all!([{
+      grupo_cuenta_id: grupo_id, descripcion: descripcion, codigo: codigo, nivel: control ? 1 : 2,
+      origen: 'test', tipo: tipo, is_control: control, estado: estado, cuenta_control_id: control_id,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+  end
+
+  def crear_asiento_origen(ahora)
+    crear_asiento_origen_en_periodo(@periodo_id, Date.new(2026, 12, 31), ahora)
+  end
+
+  def crear_asiento_origen_en_periodo(periodo_id, fecha, ahora, entidad: nil, cuenta_comun: false)
+    asiento_id = CabezaAsientoContable.insert_all!([{
+      usuario_creador_id: @usuario_id, periodo_fiscal_id: periodo_id, tipo: AsientoContable.manual,
+      fecha_equivalente: fecha, estado: true, is_validated: true, codigo: "TEST-CIERRE-ORIGEN-#{fecha.year}-#{SecureRandom.hex(3)}",
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    entidad_type, entidad_id = entidad
+    DetalleAsientoContable.insert_all!([
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @gasto_id, cuenta_contable_control_id: @control_nominal_id,
+        valor_debito: 60.0, valor_debito_decimal: BigDecimal('60'), entidad_type: entidad_type, entidad_id: entidad_id,
+        cuenta_comun: cuenta_comun, created_at: ahora, updated_at: ahora },
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @efectivo_id, cuenta_contable_control_id: @control_real_id,
+        valor_debito: 40.0, valor_debito_decimal: BigDecimal('40'), created_at: ahora, updated_at: ahora },
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @ingreso_id, cuenta_contable_control_id: @control_nominal_id,
+        valor_credito: 100.0, valor_credito_decimal: BigDecimal('100'), entidad_type: entidad_type, entidad_id: entidad_id,
+        cuenta_comun: cuenta_comun, created_at: ahora, updated_at: ahora }
+    ])
+  end
+
+  def crear_asiento_inactivo(cuenta_id, ahora)
+    asiento_id = CabezaAsientoContable.insert_all!([{
+      usuario_creador_id: @usuario_id, periodo_fiscal_id: @periodo_id, tipo: AsientoContable.manual,
+      fecha_equivalente: Date.new(2026, 11, 30), estado: true, is_validated: true, codigo: "TEST-INACTIVA-#{SecureRandom.hex(3)}",
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    DetalleAsientoContable.insert_all!([
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: cuenta_id, cuenta_contable_control_id: @control_nominal_id,
+        valor_debito: 10.0, valor_debito_decimal: BigDecimal('10'), created_at: ahora, updated_at: ahora },
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @efectivo_id, cuenta_contable_control_id: @control_real_id,
+        valor_credito: 10.0, valor_credito_decimal: BigDecimal('10'), created_at: ahora, updated_at: ahora }
+    ])
+  end
+
+  def crear_periodo_fiscal_abierto(anio, ahora)
+    periodo_id = PeriodoFiscal.insert_all!([{
+      fecha_inicio: Date.new(anio, 1, 1), fecha_cierre: Date.new(anio, 12, 31), estado: true, is_open: true,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    meses = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with { false }
+    DetallePeriodoFiscal.insert_all!([meses.merge(periodo_fiscal_id: periodo_id, created_at: ahora, updated_at: ahora)])
+    periodo_id
+  end
+end
