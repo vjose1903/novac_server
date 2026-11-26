@@ -262,6 +262,11 @@ Rails.application.routes.draw do
   end
 
   resources :periodos_fiscales, except: [:new, :edit] do
+    member do
+      post "open_month" => "periodos_fiscales#openMonth"
+      post "close_month" => "periodos_fiscales#closeMonth"
+      post "reopen_month" => "periodos_fiscales#reopenMonth"
+    end
     collection do
       scope "custom" do
         post "open_new_periodo" => "periodos_fiscales#openNewPeriodo"

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_120200) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -768,7 +768,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_120200) do
     t.boolean "diciembre"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["periodo_fiscal_id"], name: "index_detalles_periodos_fiscales_on_periodo_fiscal_id"
+    t.index ["periodo_fiscal_id"], name: "index_detalles_periodos_fiscales_on_periodo_fiscal_id", unique: true
+  end
+
+  create_table "transiciones_mensuales_periodos_fiscales", force: :cascade do |t|
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "detalle_periodo_fiscal_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "accion", null: false
+    t.boolean "estado_anterior"
+    t.boolean "estado_nuevo", null: false
+    t.text "motivo"
+    t.datetime "fecha", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_transiciones_mensuales_periodos_fiscales_on_actor_id"
+    t.index ["detalle_periodo_fiscal_id"], name: "index_transiciones_mensuales_periodos_fiscales_on_detalle_periodo_fiscal_id"
+    t.index ["periodo_fiscal_id", "fecha"], name: "idx_transiciones_mensuales_periodo_fecha"
+    t.index ["periodo_fiscal_id"], name: "index_transiciones_mensuales_periodos_fiscales_on_periodo_fiscal_id"
   end
 
   create_table "detalles_produccion", force: :cascade do |t|
@@ -1577,6 +1594,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_120200) do
   add_foreign_key "tasas_de_cambio", "divisas"
   add_foreign_key "tasas_de_cambio", "users"
   add_foreign_key "tasas_de_cambio", "users", column: "last_user_update_id"
+  add_foreign_key "transiciones_mensuales_periodos_fiscales", "detalles_periodos_fiscales"
+  add_foreign_key "transiciones_mensuales_periodos_fiscales", "periodos_fiscales"
+  add_foreign_key "transiciones_mensuales_periodos_fiscales", "users", column: "actor_id"
   add_foreign_key "tipo_articulo_cuentas_contables", "configuraciones_entidades_cuentas"
   add_foreign_key "tipo_articulo_cuentas_contables", "cuentas_contables", column: "cuenta_contable_auxiliar_id"
   add_foreign_key "tipo_articulo_cuentas_contables", "cuentas_contables", column: "cuenta_contable_control_id"

@@ -4,6 +4,7 @@ class PeriodoFiscal < ApplicationRecord
   belongs_to :usuario_cerrador,     dependent: :destroy, class_name: 'User', optional: true
   has_one    :detalle_periodo_fiscal
   has_one    :cierre_cuenta
+  has_many   :transiciones_mensuales_periodos_fiscales, class_name: 'TransicionMensualPeriodoFiscal'
 
   validates :fecha_inicio, presence: { :message => "Debe de especificar una fecha de inicio para el periodo fiscal." }
   validates :fecha_cierre, presence: { :message => "Debe de especificar una fecha de cierre para el periodo fiscal." }

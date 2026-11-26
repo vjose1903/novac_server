@@ -1,5 +1,6 @@
 class DetallePeriodoFiscal < ApplicationRecord
   belongs_to :periodo_fiscal
+  has_many :transiciones_mensuales_periodos_fiscales, class_name: 'TransicionMensualPeriodoFiscal'
 
   # ============================================================================================================================================
 
