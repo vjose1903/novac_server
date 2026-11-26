@@ -1,4 +1,8 @@
+require 'bigdecimal'
+
 class CabeceraFactura < ApplicationRecord
+  TOLERANCIA_IMPORTES_FACTURA = BigDecimal('0.01').freeze
+
   belongs_to :tipo_factura
   belongs_to :suplidor, optional: true
   belongs_to :cliente,  optional: true
@@ -118,6 +122,9 @@ class CabeceraFactura < ApplicationRecord
   
 
   def self.validar_y_crear_factura(params, is_save)
+    res_importes = validar_consistencia_importes(params)
+    return res_importes unless res_importes.status_valid
+
     res_cuadre = validar_fecha_equivalente_sin_cuadre(params)
     return res_cuadre unless res_cuadre.status_valid
 
@@ -169,6 +176,86 @@ class CabeceraFactura < ApplicationRecord
       condicion: params[:condicion],
       serie: params[:serie]
     )
+  end
+
+  private_class_method def self.validar_consistencia_importes(params)
+    errores = []
+    detalles = obtener_parametro(params, :detalle_facturas)
+    unless detalles.is_a?(Array) && detalles.any?
+      return set_error_response(Response.new, 'La factura debe incluir al menos un detalle para validar sus importes.')
+    end
+
+    detalle_total = BigDecimal('0')
+    detalle_itbis = BigDecimal('0')
+    detalle_descuento = BigDecimal('0')
+    detalle_invalido = false
+
+    # Coincide con el filtrado del frontend al reconstruir/preparar los detalles.
+    detalles.each_with_index do |detalle, index|
+      next if booleano?(obtener_parametro(detalle, :is_devuelto)) && !booleano?(obtener_parametro(detalle, :is_defectuoso))
+
+      total = importe_decimal(obtener_parametro(detalle, :total), "detalle #{index + 1}: total", errores)
+      itbis = importe_decimal(obtener_parametro(detalle, :itbis), "detalle #{index + 1}: itbis", errores)
+      # El formulario envía descuento_valor como null cuando no hay descuento.
+      descuento = importe_decimal(obtener_parametro(detalle, :descuento_valor), "detalle #{index + 1}: descuento_valor", errores, nil_como_cero: true)
+      detalle_invalido ||= total.nil? || itbis.nil? || descuento.nil?
+      next if total.nil? || itbis.nil? || descuento.nil?
+
+      detalle_total += total
+      detalle_itbis += itbis
+      detalle_descuento += descuento
+    end
+
+    cabecera = {}
+    { total_factura: 'total_factura', itbis: 'itbis', descuento: 'descuento', Bruto: 'Bruto' }.each do |campo, label|
+      cabecera[campo] = importe_decimal(obtener_parametro(params, campo), label, errores)
+    end
+
+    unless detalle_invalido || cabecera.values.any?(&:nil?)
+      validar_diferencia_importe(errores, 'La suma de los totales de líneas no coincide con total_factura.', detalle_total, cabecera[:total_factura])
+      validar_diferencia_importe(errores, 'La suma del ITBIS de líneas no coincide con el ITBIS de cabecera.', detalle_itbis, cabecera[:itbis])
+      validar_diferencia_importe(errores, 'La suma de descuentos de líneas no coincide con el descuento de cabecera.', detalle_descuento, cabecera[:descuento])
+      bruto_esperado = cabecera[:total_factura] + cabecera[:descuento] - cabecera[:itbis]
+      validar_diferencia_importe(errores, 'Bruto debe ser igual a total_factura + descuento - itbis.', bruto_esperado, cabecera[:Bruto])
+    end
+
+    errores.empty? ? Response.new : set_error_response(Response.new, errores)
+  end
+
+  private_class_method def self.obtener_parametro(hash, key)
+    return nil unless hash.respond_to?(:key?)
+    return hash[key] if hash.key?(key)
+    return hash[key.to_s] if hash.key?(key.to_s)
+
+    nil
+  end
+
+  private_class_method def self.booleano?(valor)
+    ActiveModel::Type::Boolean.new.cast(valor)
+  end
+
+  private_class_method def self.importe_decimal(valor, etiqueta, errores, nil_como_cero: false)
+    return BigDecimal('0') if valor.nil? && nil_como_cero
+    if valor.nil?
+      errores << "Falta el importe #{etiqueta}."
+      return nil
+    end
+
+    decimal = BigDecimal(valor.to_s)
+    unless decimal.finite?
+      errores << "El importe #{etiqueta} debe ser un número finito."
+      return nil
+    end
+    decimal
+  rescue ArgumentError, TypeError, FloatDomainError
+    errores << "El importe #{etiqueta} no es numérico."
+    nil
+  end
+
+  private_class_method def self.validar_diferencia_importe(errores, mensaje, esperado, recibido)
+    return if (esperado - recibido).abs <= TOLERANCIA_IMPORTES_FACTURA
+
+    errores << mensaje
   end
 
   private_class_method def self.validar_balance_credito(params)
@@ -858,6 +945,9 @@ class CabeceraFactura < ApplicationRecord
       res_validado         = verificate_can_update_factura(params[:id])
 
       if res_validado.status_valid
+
+        res_importes = validar_consistencia_importes(params)
+        return res_importes unless res_importes.status_valid
 
         factura_nueva      = params
 
