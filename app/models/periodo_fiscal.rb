@@ -1,4 +1,6 @@
 class PeriodoFiscal < ApplicationRecord
+  class PeriodoCerradoError < StandardError; end
+
   belongs_to :usuario_cerrador,     dependent: :destroy, class_name: 'User', optional: true
   has_one    :detalle_periodo_fiscal
   has_one    :cierre_cuenta
@@ -11,6 +13,35 @@ class PeriodoFiscal < ApplicationRecord
   def self.models_includes
     includes = [ :detalle_periodo_fiscal, :usuario_cerrador ]
     return includes
+  end
+
+  # Debe invocarse dentro de una transacción. Bloquea el periodo y su detalle
+  # para que apertura/cierre mensual no corra entre la validación y el asiento.
+  def self.with_open_period_for!(fecha)
+    unless connection.transaction_open?
+      raise PeriodoCerradoError, 'La validación del período fiscal requiere una transacción activa.'
+    end
+
+    fecha = Date.parse(fecha.to_s)
+    periodos = where(estado: true, is_open: true)
+      .where('fecha_inicio <= ? AND fecha_cierre >= ?', fecha, fecha)
+      .order(:id)
+      .lock('FOR UPDATE')
+      .to_a
+
+    raise PeriodoCerradoError, 'No hay un período fiscal abierto para la fecha del asiento.' if periodos.empty?
+    raise PeriodoCerradoError, 'Hay más de un período fiscal abierto para la fecha del asiento.' if periodos.length > 1
+
+    periodo = periodos.first
+    detalle = DetallePeriodoFiscal.where(periodo_fiscal_id: periodo.id).lock('FOR UPDATE').first
+    mes = Mes::Label.byNumber(fecha.month)
+    unless periodo.fecha_inicio.year == fecha.year && detalle && detalle[mes] == true
+      raise PeriodoCerradoError, "El mes #{mes} está cerrado para la fecha del asiento."
+    end
+
+    periodo
+  rescue ArgumentError, TypeError, Date::Error
+    raise PeriodoCerradoError, 'La fecha del asiento no tiene un formato válido.'
   end
 
   # ============================================================================================================================================

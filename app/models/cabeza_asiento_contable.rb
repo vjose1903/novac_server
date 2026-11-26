@@ -8,38 +8,6 @@ class CabezaAsientoContable < ApplicationRecord
   has_one   :contabilizacion_automatica, dependent: :restrict_with_error
 
   # ============================================================================================================================================
-  def self.validate_params(params)
-
-    begin
-      res               = Response.new
-      current_periodo   = PeriodoFiscal.get_open_period
-      fecha_equivalente = Date.parse(params[:fecha_equivalente])
-
-      unless current_periodo.nil?
-        is_open_month   = PeriodoFiscal.is_open_month(params[:fecha_equivalente])
-
-        if is_open_month
-          res.set_data(current_periodo)
-        else
-          action = params[:id] ? 'actualizar' : 'realizar'
-          res.add_msg("El mes: #{Mes::Label.byNumber(fecha_equivalente.month)}, está cerrado, para #{action} esta entrada de diario debe de abrirlo.")
-        end
-
-      else
-        res.add_msg("Para realizar una entrada de diario, debe de existir un periodo fiscal abierto")
-      end
-
-    rescue
-      res.add_msg("La fecha introducida, no es valida.")
-    end
-
-    res.set_status(HTTP_STATUS_CODE[:conflict]) unless res.get_msgs.empty?
-
-    return res
-  end
-
-  # ===================================================================================================================================================
-
   def self.models_includes
     user_includes   = [:documentos_de_identidad ]
     includes = [
@@ -55,60 +23,139 @@ class CabezaAsientoContable < ApplicationRecord
   def self.create_update_asiento_contable(params)
     res = Response.new
     CabezaAsientoContable.transaction do
+      existing = if params[:id].present?
+        CabezaAsientoContable.lock.find_by(id: params[:id])
+      end
 
-      resultado_can_make        = CabezaAsientoContable.validate_params(params)
-      current_periodo_fiscal    = resultado_can_make.get_data
+      if params[:id].present? && existing.nil?
+        res.add_msg('No se encontró el asiento contable que desea actualizar.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
 
-      if resultado_can_make.status_valid
-        cabeza_asiento_contable = CabezaAsientoContable.where(id: params[:id]).first_or_create
+      if existing && automatico_o_procesado?(existing)
+        res.add_msg('Los asientos automáticos no se pueden editar manualmente.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
 
-        cabeza_asiento_contable.usuario_creador_id     = get_current_user[:id]
-        cabeza_asiento_contable.periodo_fiscal_id      = current_periodo_fiscal.id
-        cabeza_asiento_contable.comentario             = params[:comentario]
-        cabeza_asiento_contable.tipo                   = params.has_key?(:tipo) && !params[:tipo].nil? ? params[:tipo] : AsientoContable.manual
-        cabeza_asiento_contable.fecha_equivalente      = params[:fecha_equivalente]
-        cabeza_asiento_contable.get_sequence
+      tipo_solicitado = params[:tipo].presence || AsientoContable.manual
+      unless tipo_solicitado == AsientoContable.manual
+        res.add_msg('Este flujo solo permite crear o actualizar asientos manuales.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
 
-        cabeza_asiento_contable.valid?
+      begin
+        fecha_destino = Date.parse(params[:fecha_equivalente].to_s)
+        fechas_origen_destino = [existing&.fecha_equivalente, fecha_destino].compact
+          .map { |fecha| Date.parse(fecha.to_s) }.uniq.sort
+        periodos_origen_destino = fechas_origen_destino.map do |fecha|
+          PeriodoFiscal.with_open_period_for!(fecha)
+        end
+        current_periodo_fiscal = periodos_origen_destino[fechas_origen_destino.index(fecha_destino)]
+      rescue PeriodoFiscal::PeriodoCerradoError, ArgumentError, TypeError, Date::Error => error
+        res.add_msg(error.message)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
 
-        if cabeza_asiento_contable.errors.empty?
+      cabeza_asiento_contable = existing || CabezaAsientoContable.new
+      cabeza_asiento_contable.usuario_creador_id = get_current_user[:id]
+      cabeza_asiento_contable.periodo_fiscal_id = current_periodo_fiscal.id
+      cabeza_asiento_contable.comentario = params[:comentario]
+      cabeza_asiento_contable.tipo = tipo_solicitado
+      mes_origen = existing&.fecha_equivalente&.to_date&.beginning_of_month
+      mes_destino = fecha_destino.beginning_of_month
+      cabeza_asiento_contable.codigo = nil if mes_origen && mes_origen != mes_destino
+      cabeza_asiento_contable.fecha_equivalente = params[:fecha_equivalente]
+      cabeza_asiento_contable.get_sequence
+      cabeza_asiento_contable.valid?
 
-          dependencias = [{modelo: DetalleAsientoContable, key_object: "detalles_asientos_contables", padre: cabeza_asiento_contable }]
-
-          res = crear_actualizar_dependencias(dependencias, params) { | key_object, dependencia_data |
-            cabeza_asiento_contable.detalles_asientos_contables = dependencia_data if key_object == 'detalles_asientos_contables'
-          }
-
-          balance_result = if res.status_valid
-            cabeza_asiento_contable.validate_detalles_amount
-          else
-            res
-          end
-          res.add_msgs(balance_result.get_msgs) unless balance_result.status_valid || balance_result.equal?(res)
-
-          if res.status_valid && balance_result.status_valid && cabeza_asiento_contable.save!
-            res.set_data(cabeza_asiento_contable)
-
-            action = params[:id] ? 'actualizado' : 'creado'
-            res.add_msg("Asiento Contable #{action} correctamente.")
-          else
-            res.set_status(HTTP_STATUS_CODE[:conflict])
-            transaction_rollback
-          end
-
-        else
-          res.add_msgs(cabeza_asiento_contable.errors.to_a)
-          res.set_status(HTTP_STATUS_CODE[:conflict])
+      if cabeza_asiento_contable.errors.empty?
+        dependencias = [{modelo: DetalleAsientoContable, key_object: 'detalles_asientos_contables', padre: cabeza_asiento_contable}]
+        res = crear_actualizar_dependencias(dependencias, params) do |key_object, dependencia_data|
+          cabeza_asiento_contable.detalles_asientos_contables = dependencia_data if key_object == 'detalles_asientos_contables'
         end
 
+        balance_result = res.status_valid ? cabeza_asiento_contable.validate_detalles_amount : res
+        res.add_msgs(balance_result.get_msgs) unless balance_result.status_valid || balance_result.equal?(res)
+
+        if res.status_valid && balance_result.status_valid && cabeza_asiento_contable.save!
+          res.set_data(cabeza_asiento_contable)
+          action = params[:id] ? 'actualizado' : 'creado'
+          res.add_msg("Asiento Contable #{action} correctamente.")
+        else
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
       else
-        res = resultado_can_make
+        res.add_msgs(cabeza_asiento_contable.errors.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
       end
 
       transaction_rollback unless res.status_valid
     end
     return res
 
+  end
+
+  def self.destroy_safely(asiento)
+    res = Response.new
+    data = { deleted: false, disabled: false }.with_indifferent_access
+
+    transaction do
+      locked = CabezaAsientoContable.lock.find_by(id: asiento.id)
+      unless locked
+        res.add_msg('No se encontró el asiento contable solicitado.')
+        res.set_status(HTTP_STATUS_CODE[:not_found])
+        transaction_rollback
+      end
+
+      if automatico_o_procesado?(locked)
+        res.add_msg('Los asientos automáticos no se pueden eliminar ni desactivar.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
+
+      begin
+        PeriodoFiscal.with_open_period_for!(locked.fecha_equivalente)
+      rescue PeriodoFiscal::PeriodoCerradoError => error
+        res.add_msg(error.message)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
+
+      begin
+        transaction(requires_new: true) { locked.destroy! }
+        data[:deleted] = true
+      rescue ActiveRecord::RecordNotDestroyed, ActiveRecord::DeleteRestrictionError
+        locked = CabezaAsientoContable.lock.find_by!(id: asiento.id)
+        locked.estado = false
+        if locked.save
+          data[:disabled] = true
+        else
+          res.add_msgs(locked.errors.full_messages)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
+      end
+
+      res.set_data(data)
+      res.add_msg(traducir(:borrar_un, entidad: 'modelo.cabeza_asiento_contable'))
+    end
+
+    res
+  rescue StandardError => error
+    res ||= Response.new
+    res.add_msg(error.message.presence || 'No se pudo eliminar el asiento contable.')
+    res.set_status(HTTP_STATUS_CODE[:conflict])
+    res
+  end
+
+  def self.automatico_o_procesado?(asiento)
+    evento = asiento.contabilizacion_automatica
+    asiento.tipo == AsientoContable.automatico || evento&.procesada_historicamente? || evento&.procesada?
   end
 
   # ============================================================================================================================================

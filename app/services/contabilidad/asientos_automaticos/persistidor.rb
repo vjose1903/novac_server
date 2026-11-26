@@ -77,21 +77,9 @@ module Contabilidad
       end
 
       def obtener_periodo_abierto!(fecha)
-        fecha = fecha.to_date
-        periodos = PeriodoFiscal.where(estado: true, is_open: true)
-          .where('fecha_inicio <= ? AND fecha_cierre >= ?', fecha, fecha)
-          .lock('FOR UPDATE').to_a
-
-        raise PeriodoCerradoError, 'No hay un periodo fiscal abierto para la fecha del asiento.' if periodos.empty?
-        raise PeriodoCerradoError, 'Hay más de un periodo fiscal abierto para la fecha del asiento.' if periodos.length > 1
-
-        periodo = periodos.first
-        detalle = DetallePeriodoFiscal.where(periodo_fiscal_id: periodo.id).lock('FOR UPDATE').first
-        mes = Mes::Label.byNumber(fecha.month)
-        unless periodo.fecha_inicio.year == fecha.year && detalle && detalle[mes] == true
-          raise PeriodoCerradoError, "El mes #{mes} está cerrado para la fecha del asiento."
-        end
-        periodo
+        PeriodoFiscal.with_open_period_for!(fecha)
+      rescue PeriodoFiscal::PeriodoCerradoError => error
+        raise PeriodoCerradoError, error.message
       end
 
       def construir_asiento!(propuesta, periodo, usuario_creador_id, comentario)

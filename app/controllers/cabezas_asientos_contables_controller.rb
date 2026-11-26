@@ -35,7 +35,7 @@ class CabezasAsientosContablesController < ApplicationController
 
   # DELETE /cabezas_asientos_contables/1
   def destroy
-    resultado = borrar_entidad(@cabeza_asiento_contable)
+    resultado = CabezaAsientoContable.destroy_safely(@cabeza_asiento_contable)
     resultado.send_response self
   end
 
