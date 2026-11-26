@@ -3,6 +3,8 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
 
   SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
+  AMBITOS_VALIDOS = %w[documento detalle].freeze
+  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta].freeze
 
   belongs_to :plantilla_asiento_automatico, inverse_of: :lineas_plantillas_asientos_automaticos
   belongs_to :cuenta_contable, optional: true
@@ -12,13 +14,26 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   validates :concepto, :importe_key, presence: true
   validates :lado, inclusion: { in: LADOS_VALIDOS }
   validates :selector_tipo, inclusion: { in: SELECTORES_VALIDOS }
+  validates :ambito, inclusion: { in: AMBITOS_VALIDOS }
+  validates :omitir_si_cero, inclusion: { in: [true, false] }
+  validate :importe_key_permitido, on: :publicacion
   validate :selector_completo, on: :publicacion
   validate :plantilla_editable
   before_destroy :proteger_destruccion
 
   private
 
+  def importe_key_permitido
+    return if FUENTES_IMPORTE_VALIDAS.include?(importe_key)
+
+    errors.add(:importe_key, 'no es una fuente de importe permitida.')
+  end
+
   def selector_completo
+    if ambito == 'detalle' && selector_tipo == 'entidad_configurada' && selector_entidad != 'articulo'
+      errors.add(:selector_entidad, 'debe ser artículo para líneas por detalle.')
+    end
+
     case selector_tipo
     when 'cuenta_fija'
       errors.add(:cuenta_contable, 'debe ser una cuenta activa y auxiliar.') unless cuenta_contable&.estado && !cuenta_contable.is_control

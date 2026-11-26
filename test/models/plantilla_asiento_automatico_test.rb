@@ -31,6 +31,24 @@ class PlantillaAsientoAutomaticoTest < ActiveSupport::TestCase
     assert_not borrador.reload.estado
   end
 
+  test 'rechaza publicar una plantilla con una fuente de importe fuera de whitelist' do
+    lineas = %w[debito credito].each_with_index.map do |lado, indice|
+      { orden: indice + 1, concepto: "Línea #{indice + 1}", lado: lado,
+        importe_key: indice.zero? ? 'costo' : 'total', selector_tipo: 'cuenta_fija',
+        cuenta_contable_id: @cuentas[indice].id }
+    end
+    borrador = @servicio.crear!(atributos: {
+      key: "importe_invalido_#{SecureRandom.hex(4)}", nombre: 'Importe inválido', vigente_desde: Date.new(2026, 1, 1)
+    }, lineas: lineas)
+
+    error = assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
+      @servicio.publicar!(plantilla: borrador)
+    end
+
+    assert_includes error.errores.join(' '), 'fuente de importe permitida'
+    assert_not borrador.reload.estado
+  end
+
   test 'publicar una nueva versión cierra la vigencia anterior y copia sus líneas' do
     publicada = crear_y_publicar_plantilla
     publicada.update_columns(vigente_hasta: Date.new(2026, 12, 31))

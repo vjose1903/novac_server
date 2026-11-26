@@ -5,6 +5,7 @@ module Contabilidad
     class Generador
       def initialize(cuenta_resolver: CuentaResolver.new)
         @cuenta_resolver = cuenta_resolver
+        @importe_resolver = ImporteResolver.new
       end
 
       def proponer_vigente(key:, fecha:, **args)
@@ -28,35 +29,34 @@ module Contabilidad
         validar_identidad_evento!(evento_key, origen_type, origen_id, revision)
 
         lineas = plantilla.lineas_plantillas_asientos_automaticos.to_a.sort_by(&:orden)
-        propuesta_lineas = lineas.map do |linea|
-          monto = monto_positivo!(importes, linea.importe_key, linea.orden)
-          resultado = @cuenta_resolver.resolver(linea, contexto)
-          cuenta = resultado.fetch(:cuenta)
-          registro_entidad = resultado[:entidad_cuenta]
-          tercero = contexto[:tercero] || contexto['tercero'] || {}
-          origen_detalle = contexto[:origen_detalle] || contexto['origen_detalle'] || {}
-          entidad = contexto[:entidad] || contexto['entidad']
-          tercero_type, tercero_id = identity(tercero)
-          origen_detalle_type, origen_detalle_id = identity(origen_detalle)
-          entidad_type, entidad_id = identity(entidad)
-          {
-            orden: linea.orden,
-            concepto: linea.concepto,
-            cuenta_contable_auxiliar_id: cuenta.id,
-            cuenta_contable_control_id: cuenta.cuenta_control_id,
-            valor_debito: linea.lado == 'debito' ? monto : nil,
-            valor_credito: linea.lado == 'credito' ? monto : nil,
-            cuenta_comun: !!registro_entidad&.is_comun,
-            tercero_type: tercero_type,
-            tercero_id: tercero_id,
-            origen_type: origen_type,
-            origen_id: origen_id,
-            origen_detalle_type: origen_detalle_type,
-            origen_detalle_id: origen_detalle_id,
-            entidad_type: entidad_type,
-            entidad_id: entidad_id
-          }
+        lineas.each do |linea|
+          unless LineaPlantillaAsientoAutomatico::AMBITOS_VALIDOS.include?(ambito(linea))
+            raise ReglaIncompletaError, ["La línea #{value(linea, :orden)} tiene un ámbito desconocido."]
+          end
         end
+        detalles_contexto = if lineas.any? { |linea| ambito(linea) == 'detalle' }
+          validar_detalles_persistidos!(contexto, origen_type, origen_id)
+        end
+        propuesta_lineas = lineas.flat_map do |linea|
+          if ambito(linea) == 'detalle'
+            detalles_contexto.filter_map do |detalle|
+              articulo = detalle.articulo
+              monto = resolver_importe!(linea, importes, detalle)
+              next if omitir_linea?(linea, monto)
+
+              contexto_linea = contexto.merge(entidad: articulo, origen_detalle: detalle)
+              crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)
+            end
+          else
+            monto = resolver_importe!(linea, importes)
+            next [] if omitir_linea?(linea, monto)
+
+            [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id)]
+          end
+        end
+
+        raise ReglaIncompletaError, ['La expansión de reglas no produjo líneas de asiento.'] if propuesta_lineas.empty?
+        propuesta_lineas.each_with_index { |linea, indice| linea[:orden] = indice + 1 }
 
         debitos = propuesta_lineas.sum { |linea| linea[:valor_debito] || BigDecimal('0') }
         creditos = propuesta_lineas.sum { |linea| linea[:valor_credito] || BigDecimal('0') }
@@ -87,14 +87,97 @@ module Contabilidad
         IdentidadEvento.revision_entero!(revision)
       end
 
-      def monto_positivo!(importes, key, orden)
-        raw = importes[key.to_sym] || importes[key.to_s]
-        raise ReglaIncompletaError, ["Falta el importe '#{key}' requerido por la línea #{orden}."] if raw.nil?
-        monto = BigDecimal(raw.to_s)
-        raise ReglaIncompletaError, ["El importe '#{key}' debe ser finito y mayor que cero."] unless monto.finite? && monto.positive?
+      def ambito(linea)
+        value(linea, :ambito).presence || 'documento'
+      end
+
+      def resolver_importe!(linea, importes, detalle = nil)
+        monto = @importe_resolver.resolver(
+          key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle
+        )
+        if monto.zero? && value(linea, :omitir_si_cero) == true
+          return BigDecimal('0')
+        end
+        raise ReglaIncompletaError, ["El importe de la línea #{value(linea, :orden)} debe ser mayor que cero."] unless monto.positive?
+
         monto
-      rescue ArgumentError
-        raise ReglaIncompletaError, ["El importe '#{key}' no es numérico."]
+      end
+
+      def omitir_linea?(linea, monto)
+        monto.zero? && value(linea, :omitir_si_cero) == true
+      end
+
+      def validar_detalles_persistidos!(contexto, origen_type, origen_id)
+        unless origen_type.to_s == 'CabeceraFactura'
+          raise ReglaIncompletaError, ['Las reglas por detalle requieren que el origen sea una factura persistida.']
+        end
+
+        detalles = Array(value(contexto, :detalles))
+        raise ReglaIncompletaError, ['Las reglas por detalle requieren al menos un detalle de factura persistido.'] if detalles.empty?
+
+        detalles.each do |detalle|
+          unless detalle.is_a?(DetalleFactura) && detalle.persisted? && detalle.id.present? && !detalle.has_changes_to_save?
+            raise ReglaIncompletaError, ['Las reglas por detalle requieren detalles de factura persistidos en el servidor.']
+          end
+          if detalle.cabecera_factura_id.to_s != origen_id.to_s
+            raise ReglaIncompletaError, "El detalle #{detalle.id} no pertenece a la factura de origen #{origen_id}."
+          end
+        end
+
+        ids_provistos = detalles.map { |detalle| detalle.id.to_s }
+        if ids_provistos.uniq.length != ids_provistos.length
+          raise ReglaIncompletaError, ['La lista de detalles de factura contiene IDs duplicados.']
+        end
+
+        factura = CabeceraFactura.find_by(id: origen_id)
+        raise ReglaIncompletaError, ['La factura de origen no existe o no está persistida.'] unless factura&.persisted?
+
+        detalles_persistidos = factura.detalle_facturas.includes(:articulo).to_a
+        ids_persistidos = detalles_persistidos.map { |detalle| detalle.id.to_s }
+        unless ids_provistos.sort == ids_persistidos.sort
+          raise ReglaIncompletaError, ['La lista de detalles debe incluir exactamente todos los detalles actuales de la factura.']
+        end
+
+        detalles_persistidos.each do |detalle|
+          unless detalle.cabecera_factura_id.to_s == factura.id.to_s && detalle.persisted? && !detalle.has_changes_to_save?
+            raise ReglaIncompletaError, ["El detalle #{detalle.id} no pertenece a la factura persistida de origen."]
+          end
+
+          articulo = detalle.articulo
+          unless articulo.is_a?(Articulo) && articulo.persisted? && articulo.id.present? && !articulo.has_changes_to_save?
+            raise ReglaIncompletaError, ["El detalle #{detalle.id} no tiene un artículo persistido válido."]
+          end
+        end
+        detalles_persistidos
+      end
+
+      def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)
+        resultado = @cuenta_resolver.resolver(linea, contexto_linea)
+        cuenta = resultado.fetch(:cuenta)
+        registro_entidad = resultado[:entidad_cuenta]
+        tercero = value(contexto_linea, :tercero) || {}
+        origen_detalle = value(contexto_linea, :origen_detalle) || {}
+        entidad = value(contexto_linea, :entidad)
+        tercero_type, tercero_id = identity(tercero)
+        origen_detalle_type, origen_detalle_id = identity(origen_detalle)
+        entidad_type, entidad_id = identity(entidad)
+        {
+          orden: value(linea, :orden),
+          concepto: value(linea, :concepto),
+          cuenta_contable_auxiliar_id: cuenta.id,
+          cuenta_contable_control_id: cuenta.cuenta_control_id,
+          valor_debito: value(linea, :lado) == 'debito' ? monto : nil,
+          valor_credito: value(linea, :lado) == 'credito' ? monto : nil,
+          cuenta_comun: !!registro_entidad&.is_comun,
+          tercero_type: tercero_type,
+          tercero_id: tercero_id,
+          origen_type: origen_type,
+          origen_id: origen_id,
+          origen_detalle_type: origen_detalle_type,
+          origen_detalle_id: origen_detalle_id,
+          entidad_type: entidad_type,
+          entidad_id: entidad_id
+        }
       end
 
       def value(hash, key)

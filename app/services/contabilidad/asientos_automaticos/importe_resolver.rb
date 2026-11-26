@@ -1,0 +1,58 @@
+module Contabilidad
+  module AsientosAutomaticos
+    class ImporteResolver
+      FUENTES_DIRECTAS = %w[total itbis descuento_valor].freeze
+      FUENTES_DERIVADAS = %w[base_neta base_bruta].freeze
+      FUENTES_VALIDAS = LineaPlantillaAsientoAutomatico::FUENTES_IMPORTE_VALIDAS
+
+      def resolver(key:, importes:, orden:, detalle: nil)
+        fuente = key.to_s
+        unless FUENTES_VALIDAS.include?(fuente)
+          raise ReglaIncompletaError, ["La línea #{orden} usa una fuente de importe desconocida: #{fuente}."]
+        end
+
+        valores = FUENTES_DIRECTAS.index_with do |nombre|
+          detalle ? detalle.read_attribute(nombre) : valor_hash(importes, nombre)
+        end
+
+        bruto = case fuente
+        when *FUENTES_DIRECTAS
+          valores[fuente]
+        when 'base_neta'
+          calcular_derivado(valores, %w[total itbis], orden) { |total, itbis| total - itbis }
+        when 'base_bruta'
+          calcular_derivado(valores, %w[total itbis descuento_valor], orden) do |total, itbis, descuento|
+            total - itbis + descuento
+          end
+        end
+        raise ReglaIncompletaError, ["Falta el importe '#{fuente}' requerido por la línea #{orden}."] if bruto.nil?
+
+        importe = BigDecimal(bruto.to_s)
+        raise ReglaIncompletaError, ["El importe '#{fuente}' de la línea #{orden} debe ser finito."] unless importe.finite?
+        importe
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ["El importe '#{fuente}' de la línea #{orden} no es numérico."]
+      end
+
+      private
+
+      def calcular_derivado(valores, fuentes, orden)
+        crudos = fuentes.map { |fuente| valores[fuente] }
+        if crudos.any?(&:nil?)
+          faltante = fuentes[crudos.index(nil)]
+          raise ReglaIncompletaError, ["Falta el importe '#{faltante}' necesario para calcular la línea #{orden}."]
+        end
+
+        yield(*crudos.map { |valor| BigDecimal(valor.to_s) })
+      end
+
+      def valor_hash(hash, key)
+        return nil unless hash.respond_to?(:key?)
+        return hash[key.to_sym] if hash.key?(key.to_sym)
+        return hash[key] if hash.key?(key)
+
+        nil
+      end
+    end
+  end
+end

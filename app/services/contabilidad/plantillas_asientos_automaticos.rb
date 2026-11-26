@@ -3,7 +3,7 @@ module Contabilidad
     class ErrorOperacion < StandardError; end
 
     ATRIBUTOS_LINEA = %i[
-      orden concepto lado importe_key selector_tipo selector_entidad selector_key
+      orden concepto lado importe_key ambito omitir_si_cero selector_tipo selector_entidad selector_key
       cuenta_contable_id configuracion_entidad_cuenta_id
     ].freeze
 

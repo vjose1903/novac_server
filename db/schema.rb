@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_120100) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_120200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -953,6 +953,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_120100) do
     t.string "concepto", null: false
     t.string "lado", null: false
     t.string "importe_key", null: false
+    t.string "ambito", default: "documento", null: false
+    t.boolean "omitir_si_cero", default: false, null: false
     t.string "selector_tipo", null: false
     t.string "selector_entidad"
     t.string "selector_key"

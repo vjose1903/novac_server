@@ -89,7 +89,7 @@ class PlantillasAsientosAutomaticosController < ApplicationController
   def plantilla_params
     params.require(:plantilla_asiento_automatico).permit(
       :key, :nombre, :descripcion, :vigente_desde, :vigente_hasta,
-      lineas: %i[orden concepto lado importe_key selector_tipo selector_entidad selector_key cuenta_contable_id configuracion_entidad_cuenta_id]
+      lineas: %i[orden concepto lado importe_key ambito omitir_si_cero selector_tipo selector_entidad selector_key cuenta_contable_id configuracion_entidad_cuenta_id]
     )
   end
 
@@ -106,7 +106,7 @@ class PlantillasAsientosAutomaticosController < ApplicationController
       publicada_at: plantilla.publicada_at,
       lineas: plantilla.lineas_plantillas_asientos_automaticos.map do |linea|
         linea.attributes.slice(
-          'id', 'orden', 'concepto', 'lado', 'importe_key', 'selector_tipo', 'selector_entidad',
+          'id', 'orden', 'concepto', 'lado', 'importe_key', 'ambito', 'omitir_si_cero', 'selector_tipo', 'selector_entidad',
           'selector_key', 'cuenta_contable_id', 'configuracion_entidad_cuenta_id'
         )
       end
