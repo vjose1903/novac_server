@@ -247,6 +247,7 @@ module Contabilidad
         CuentaContable.where(tipo: TipoGrupo.nominal, is_control: false, estado: true).order(:id).to_a
       end
       cuentas_nominales = cuentas_nominales.reject { |cuenta| [configuracion.cuenta_puente_id, configuracion.cuenta_acumulacion_id].include?(cuenta.id) }
+      validar_saldos_fuera_de_seleccion_manual!(periodo, configuracion, cuentas_nominales) if alcance_manual
       saldos = saldos_por_cuenta(periodo, cuentas_nominales, configuracion.tratamiento_dimensiones)
 
       inactivas = if alcance_manual
@@ -303,6 +304,24 @@ module Contabilidad
       end
 
       [cuentas_procesadas.values, lineas_nominales, lineas_acumulacion]
+    end
+
+    def validar_saldos_fuera_de_seleccion_manual!(periodo, configuracion, cuentas_seleccionadas)
+      ids_excluidos = cuentas_seleccionadas.map(&:id) + [configuracion.cuenta_puente_id, configuracion.cuenta_acumulacion_id]
+      cuentas_fuera = CuentaContable.where(tipo: TipoGrupo.nominal, is_control: false)
+        .where.not(id: ids_excluidos).order(:codigo, :id).to_a
+      saldos_fuera = saldos_por_cuenta(periodo, cuentas_fuera, configuracion.tratamiento_dimensiones)
+      cuentas_con_saldo_ids = saldos_fuera.select { |_clave, saldo| !saldo[:neto].zero? }.keys.map(&:first).uniq
+      return if cuentas_con_saldo_ids.empty?
+
+      cuentas = cuentas_fuera.index_by(&:id)
+      descripciones = cuentas_con_saldo_ids.filter_map do |id|
+        cuenta = cuentas[id]
+        "#{cuenta.codigo} - #{cuenta.descripcion}" if cuenta
+      end
+      resumen = descripciones.first(8).join('; ')
+      resumen += "; y #{descripciones.length - 8} más" if descripciones.length > 8
+      raise ErrorCierre, "No se puede cerrar con selección manual: hay saldos en cuentas nominales fuera de la selección (#{resumen}). Amplíe la selección o regularice esos saldos."
     end
 
     def saldos_por_cuenta(periodo, cuentas, politica_dimensiones)

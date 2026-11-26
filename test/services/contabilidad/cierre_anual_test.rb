@@ -260,20 +260,42 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
     assert_includes error.message, 'contabilizaciones automáticas pendientes'
   end
 
-  test 'alcance manual no inspecciona ni incluye cuentas inactivas ajenas a la selección' do
+  test 'alcance manual bloquea saldo inactivo fuera de selección incluso si se cancela entre entidades' do
     inactiva_id = crear_cuenta(GrupoCuenta.first.id, 'Inactiva fuera de selección', 'INACTIVA-MANUAL', 'N', false, @control_nominal_id, Time.current, estado: false)
-    crear_asiento_inactivo(inactiva_id, Time.current)
-    configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
-    configuracion.alcance_cuentas_nominales = 'seleccion_manual'
-    configuracion.nominal_inactiva = 'bloquear_con_saldo'
-    configuracion.cuentas_nominales_cierre_anual = [@ingreso_id, @gasto_id].map do |id|
-      CuentaNominalCierreAnual.new(cuenta_contable_id: id)
+    crear_asiento_nominal_dimensional(inactiva_id, 'debito', 'Cliente', 101, 10)
+    crear_asiento_nominal_dimensional(inactiva_id, 'credito', 'Cliente', 202, 10)
+    configurar_alcance_manual([@ingreso_id, @gasto_id])
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre manual', request_key: 'close-manual-inactive-outside')
     end
-    configuracion.save!
+    assert_includes error.message, 'INACTIVA-MANUAL'
+    assert_includes error.message, 'Amplíe la selección o regularice'
+    assert_equal 0, CierreAnual.count
+    assert_equal 0, CabezaAsientoContable.where(periodo_fiscal_id: @periodo_id, tipo: AsientoContable.cierre_anual).count
 
-    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre manual', request_key: 'close-manual-scope')
-
+    crear_asiento_nominal_dimensional(inactiva_id, 'credito', 'Cliente', 101, 10)
+    crear_asiento_nominal_dimensional(inactiva_id, 'debito', 'Cliente', 202, 10)
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre manual regularizado', request_key: 'close-manual-inactive-regularized')
     refute_includes cierre.configuracion_snapshot['cuentas_nominales_procesadas'].map { |cuenta| cuenta['id'] }, inactiva_id
+  end
+
+  test 'alcance manual bloquea saldos activos fuera de selección por dimensión y permite cerrar al seleccionarlas' do
+    activa_id = crear_cuenta(GrupoCuenta.first.id, 'Activa fuera de selección', 'ACTIVA-MANUAL', 'N', false, @control_nominal_id, Time.current)
+    crear_asiento_nominal_dimensional(activa_id, 'debito', 'Cliente', 101, 10)
+    crear_asiento_nominal_dimensional(activa_id, 'credito', 'Cliente', 202, 10)
+    configurar_alcance_manual([@ingreso_id, @gasto_id])
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre manual', request_key: 'close-manual-active-outside')
+    end
+    assert_includes error.message, 'ACTIVA-MANUAL'
+    assert_equal 0, CierreAnual.count
+    assert_equal 0, CabezaAsientoContable.where(periodo_fiscal_id: @periodo_id, tipo: AsientoContable.cierre_anual).count
+
+    configurar_alcance_manual([@ingreso_id, @gasto_id, activa_id])
+    cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre manual ampliado', request_key: 'close-manual-active-selected')
+    assert_includes cierre.configuracion_snapshot['cuentas_nominales_procesadas'].map { |cuenta| cuenta['id'] }, activa_id
   end
 
   test 'incluye saldo nominal inactivo si la política lo permite y bloquea si se selecciona el control' do
@@ -356,6 +378,38 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
       [mes, indice == indice_abierto ? true : (indice < indice_abierto ? false : nil)]
     end
     DetallePeriodoFiscal.where(periodo_fiscal_id: periodo_id).update_all(valores.merge(cambios.transform_keys(&:to_s)))
+  end
+
+  def configurar_alcance_manual(cuenta_ids)
+    configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
+    configuracion.alcance_cuentas_nominales = 'seleccion_manual'
+    configuracion.tratamiento_dimensiones = 'por_entidad'
+    configuracion.cuentas_nominales_cierre_anual = cuenta_ids.map do |id|
+      CuentaNominalCierreAnual.new(cuenta_contable_id: id)
+    end
+    configuracion.save!
+  end
+
+  def crear_asiento_nominal_dimensional(cuenta_id, lado, entidad_type, entidad_id, monto)
+    ahora = Time.current
+    cuenta = CuentaContable.find(cuenta_id)
+    asiento_id = CabezaAsientoContable.insert_all!([{
+      usuario_creador_id: @usuario_id, periodo_fiscal_id: @periodo_id, tipo: AsientoContable.manual,
+      fecha_equivalente: Date.new(2026, 11, 30), estado: true, is_validated: true, codigo: "TEST-MANUAL-DIM-#{SecureRandom.hex(4)}",
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    valor_debito = lado == 'debito' ? monto : nil
+    valor_credito = lado == 'credito' ? monto : nil
+    efectivo_debito = lado == 'credito' ? monto : nil
+    efectivo_credito = lado == 'debito' ? monto : nil
+    DetalleAsientoContable.insert_all!([
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: cuenta_id, cuenta_contable_control_id: cuenta.cuenta_control_id,
+        valor_debito: valor_debito, valor_credito: valor_credito, valor_debito_decimal: valor_debito, valor_credito_decimal: valor_credito,
+        entidad_type: entidad_type, entidad_id: entidad_id, cuenta_comun: true, created_at: ahora, updated_at: ahora },
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @efectivo_id, cuenta_contable_control_id: @control_real_id,
+        valor_debito: efectivo_debito, valor_credito: efectivo_credito, valor_debito_decimal: efectivo_debito, valor_credito_decimal: efectivo_credito,
+        created_at: ahora, updated_at: ahora }
+    ])
   end
 
   def crear_usuario(ahora, token)
