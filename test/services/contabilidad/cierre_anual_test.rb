@@ -95,6 +95,42 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
     refute_equal control_nuevo_id, detalle_reverso.cuenta_contable_control_id
   end
 
+  test 'no permite reabrir con política de período original si un período posterior cerrado tiene actividad' do
+    cerrar_periodo_original('reopen-activity-guard')
+    posterior_id = crear_periodo_fiscal_cerrado(2027, Time.current)
+    crear_asiento_origen_en_periodo(posterior_id, Date.new(2027, 12, 31), Time.current)
+    periodo = PeriodoFiscal.find(@periodo_id)
+
+    error_guard = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.send(:validar_ultimo_ejercicio!, periodo)
+    end
+    assert_includes error_guard.message, 'actividad contable'
+
+    error_operacion = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'reopen_year', actor: User.find(@usuario_id), motivo: 'Reapertura', request_key: 'reopen-after-activity')
+    end
+    assert_includes error_operacion.message, 'Revierta o regularice'
+    assert_equal false, periodo.reload.is_open
+  end
+
+  test 'no permite reabrir con política de período original si existe cierre anual posterior cerrado' do
+    cerrar_periodo_original('reopen-later-close-guard')
+    posterior_id = crear_periodo_fiscal_cerrado(2027, Time.current)
+    CierreAnual.create!(
+      periodo_fiscal_id: posterior_id, actor_id: @usuario_id, generacion: 1,
+      request_key: 'posterior-cierre', request_fingerprint: 'posterior-cierre-fingerprint',
+      accion: 'close_year', estado: 'cerrado', motivo: 'Cierre posterior',
+      configuracion_snapshot: {}, fecha_aplicacion: Date.new(2027, 12, 31)
+    )
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'reopen_year', actor: User.find(@usuario_id), motivo: 'Reapertura', request_key: 'reopen-after-later-close')
+    end
+
+    assert_includes error.message, 'cierre anual'
+    assert_equal false, PeriodoFiscal.find(@periodo_id).is_open
+  end
+
   test 'siguiente período abierto registra ajuste reverso sin reabrir el ejercicio histórico' do
     configuracion = ConfiguracionCierreAnual.find_by!(singleton_key: 'principal')
     configuracion.update!(fecha_reverso: 'siguiente_periodo_abierto')
@@ -104,7 +140,9 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
       fecha_inicio: Date.new(2027, 1, 1), fecha_cierre: Date.new(2027, 12, 31), estado: true, is_open: true,
       created_at: ahora, updated_at: ahora
     }], returning: %w[id]).rows.first.first
-    detalle = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with { |mes| mes == 'enero' }
+    detalle = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with do |mes|
+      mes == 'enero' ? true : nil
+    end
     DetallePeriodoFiscal.insert_all!([detalle.merge(periodo_fiscal_id: periodo_siguiente_id, created_at: ahora, updated_at: ahora)])
 
     ajuste = servicio.ejecutar(periodo_id: @periodo_id, accion: 'reverse_close', actor: User.find(@usuario_id), motivo: 'Ajuste autorizado', request_key: 'reverse-next-001')
@@ -116,6 +154,71 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
     assert_equal Date.new(2027, 1, 1), asiento_ajuste.fecha_equivalente
     assert_equal false, PeriodoFiscal.find(@periodo_id).is_open
     assert_equal true, CabezaAsientoContable.exists?(asiento_original.id)
+  end
+
+  test 'el destino del ajuste exige meses cerrados previos, un solo mes abierto y meses posteriores pendientes' do
+    cerrar_con_reverso_posterior
+    posterior_id = crear_periodo_fiscal_abierto(2027, Time.current)
+    configurar_mes_abierto(posterior_id, 'febrero', enero: false, marzo: nil)
+
+    ajuste = servicio.ejecutar(periodo_id: @periodo_id, accion: 'reverse_close', actor: User.find(@usuario_id), motivo: 'Ajuste', request_key: 'reverse-sequential-month')
+
+    assert_equal Date.new(2027, 2, 1), ajuste.fecha_aplicacion
+    assert_equal Date.new(2027, 2, 1), ajuste.asientos_reverso.first.fecha_equivalente
+  end
+
+  test 'el destino del ajuste bloquea estados mensuales múltiples o fuera de secuencia' do
+    cerrar_con_reverso_posterior
+    posterior_id = crear_periodo_fiscal_abierto(2027, Time.current)
+    detalle = DetallePeriodoFiscal.find_by!(periodo_fiscal_id: posterior_id)
+    casos_invalidos = [
+      { enero: true, febrero: true },
+      { enero: nil, febrero: true },
+      { enero: false, febrero: true, marzo: false }
+    ]
+
+    casos_invalidos.each_with_index do |cambios, indice|
+      configurar_mes_abierto(posterior_id, 'febrero', **cambios)
+      error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+        servicio.ejecutar(periodo_id: @periodo_id, accion: 'reverse_close', actor: User.find(@usuario_id), motivo: 'Ajuste', request_key: "reverse-invalid-sequence-#{indice}")
+      end
+      assert_includes error.message, 'secuencia'
+    end
+    assert_equal true, PeriodoFiscal.find(posterior_id).is_open
+    assert_equal true, DetallePeriodoFiscal.find(detalle.id).febrero
+  end
+
+  test 'el destino del ajuste bloquea varios ejercicios posteriores abiertos' do
+    cerrar_con_reverso_posterior
+    posterior_id = crear_periodo_fiscal_abierto(2027, Time.current)
+    configurar_mes_abierto(posterior_id, 'enero')
+    crear_periodo_fiscal_abierto(2028, Time.current)
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'reverse_close', actor: User.find(@usuario_id), motivo: 'Ajuste', request_key: 'reverse-multiple-destinations')
+    end
+
+    assert_includes error.message, 'exactamente un ejercicio posterior abierto'
+    assert_equal 0, CierreAnual.where(periodo_fiscal_id: @periodo_id, accion: 'reverse_close').count
+  end
+
+  test 'el mes de destino debe estar completo dentro del rango fiscal' do
+    cerrar_con_reverso_posterior
+    ahora = Time.current
+    periodo_id = PeriodoFiscal.insert_all!([{
+      fecha_inicio: Date.new(2027, 1, 15), fecha_cierre: Date.new(2027, 12, 31), estado: true, is_open: true,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    meses = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with do |mes|
+      mes == 'enero' ? true : nil
+    end
+    DetallePeriodoFiscal.insert_all!([meses.merge(periodo_fiscal_id: periodo_id, created_at: ahora, updated_at: ahora)])
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      servicio.ejecutar(periodo_id: @periodo_id, accion: 'reverse_close', actor: User.find(@usuario_id), motivo: 'Ajuste', request_key: 'reverse-incomplete-month')
+    end
+
+    assert_includes error.message, 'debe estar completo'
   end
 
   test 'bloquea asiento activo con is_validated null' do
@@ -230,6 +333,29 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
 
   def servicio
     Contabilidad::CierreAnual.new
+  end
+
+  def cerrar_periodo_original(request_key)
+    servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Cierre', request_key: request_key)
+  end
+
+  def cerrar_con_reverso_posterior
+    ConfiguracionCierreAnual.find_by!(singleton_key: 'principal').update!(fecha_reverso: 'siguiente_periodo_abierto')
+    cerrar_periodo_original('close-before-reverse-destination')
+  end
+
+  def crear_periodo_fiscal_cerrado(anio, ahora)
+    periodo_id = crear_periodo_fiscal_abierto(anio, ahora)
+    PeriodoFiscal.where(id: periodo_id).update_all(is_open: false)
+    periodo_id
+  end
+
+  def configurar_mes_abierto(periodo_id, mes_abierto, **cambios)
+    indice_abierto = Contabilidad::TransicionMensualPeriodoFiscal::MESES.index(mes_abierto)
+    valores = Contabilidad::TransicionMensualPeriodoFiscal::MESES.each_with_index.to_h do |mes, indice|
+      [mes, indice == indice_abierto ? true : (indice < indice_abierto ? false : nil)]
+    end
+    DetallePeriodoFiscal.where(periodo_fiscal_id: periodo_id).update_all(valores.merge(cambios.transform_keys(&:to_s)))
   end
 
   def crear_usuario(ahora, token)

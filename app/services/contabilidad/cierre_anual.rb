@@ -80,6 +80,7 @@ module Contabilidad
         unless politica == 'periodo_original'
           raise ErrorCierre, 'Esta configuración mantiene cerrado el ejercicio original. Use la acción reversar cierre y registrar ajuste.'
         end
+        validar_actividad_posterior!(periodo)
         reabrir_ejercicio!(periodo, detalle, cierre)
         fecha = periodo.fecha_cierre
         destino = periodo
@@ -177,29 +178,65 @@ module Contabilidad
       raise ErrorCierre, 'No se puede reabrir un ejercicio mientras otro ejercicio esté abierto.' if otro_abierto
       posterior_abierto = PeriodoFiscal.where(estado: true, is_open: true).where('fecha_inicio > ?', periodo.fecha_inicio).exists?
       raise ErrorCierre, 'No se puede reabrir un ejercicio anterior mientras exista un período posterior activo.' if posterior_abierto
+      validar_actividad_posterior!(periodo)
     end
 
     def primer_mes_abierto_posterior!(periodo, periodos, detalles)
       candidatos = periodos.select do |item|
-        item.id != periodo.id && item.estado == true && item.is_open == true && item.fecha_inicio > periodo.fecha_cierre
-      end.sort_by(&:fecha_inicio)
-
-      candidatos.each do |destino|
-        detalle = detalles[destino.id]
-        next unless detalle
-        mes = MESES.find { |label| detalle[label] == true }
-        next unless mes
-
-        numero = Mes::Number.byLabel(mes)
-        inicio = Date.new(destino.fecha_inicio.year, numero, 1)
-        fin = inicio.end_of_month
-        fecha = [inicio, destino.fecha_inicio].max
-        next unless destino.fecha_inicio <= inicio && destino.fecha_cierre >= fin
-        next if fecha > fin || fecha > destino.fecha_cierre
-
-        return [destino, detalle, fecha]
+        item.id != periodo.id && item.estado == true && item.is_open == true &&
+          periodo.fecha_cierre && item.fecha_inicio && item.fecha_inicio > periodo.fecha_cierre
       end
-      [nil, nil, nil]
+      unless candidatos.one?
+        raise ErrorCierre, 'Debe existir exactamente un ejercicio posterior abierto para registrar el ajuste inverso.'
+      end
+
+      destino = candidatos.first
+      detalle = detalles[destino.id]
+      raise ErrorCierre, 'El ejercicio posterior abierto no tiene detalle mensual.' unless detalle
+
+      meses_abiertos = MESES.select { |mes| detalle[mes] == true }
+      unless meses_abiertos.one?
+        raise ErrorCierre, 'El ejercicio destino debe tener exactamente un mes abierto y una secuencia mensual válida.'
+      end
+
+      indice_abierto = MESES.index(meses_abiertos.first)
+      meses_previos = MESES[0...indice_abierto]
+      meses_posteriores = MESES[(indice_abierto + 1)..]
+      unless meses_previos.all? { |mes| detalle[mes] == false } && meses_posteriores.all? { |mes| detalle[mes].nil? }
+        raise ErrorCierre, 'La secuencia de meses del ejercicio destino es inconsistente; cierre los meses previos en orden y deje los posteriores pendientes.'
+      end
+
+      numero = Mes::Number.byLabel(meses_abiertos.first)
+      fechas_inicio_mes = inicios_de_mes_completo(destino).select { |fecha| fecha.month == numero }
+      unless fechas_inicio_mes.one?
+        raise ErrorCierre, 'El mes abierto del ejercicio destino debe estar completo dentro del rango del período fiscal.'
+      end
+
+      [destino, detalle, fechas_inicio_mes.first]
+    end
+
+    def validar_actividad_posterior!(periodo)
+      posteriores = PeriodoFiscal.where('fecha_inicio > ?', periodo.fecha_inicio).select(:id)
+      ids = posteriores.map(&:id)
+      return if ids.empty?
+
+      hay_asientos = CabezaAsientoContable.where(periodo_fiscal_id: ids).exists?
+      hay_cierres = CierreAnual.where(periodo_fiscal_id: ids).exists?
+      return unless hay_asientos || hay_cierres
+
+      raise ErrorCierre, 'No se puede reabrir este ejercicio: existe actividad contable o un cierre anual en un período posterior. Revierta o regularice primero el período posterior.'
+    end
+
+    def inicios_de_mes_completo(periodo)
+      return [] unless periodo.fecha_inicio && periodo.fecha_cierre && periodo.fecha_inicio <= periodo.fecha_cierre
+
+      fechas = []
+      cursor = Date.new(periodo.fecha_inicio.year, periodo.fecha_inicio.month, 1)
+      while cursor <= periodo.fecha_cierre
+        fechas << cursor if cursor >= periodo.fecha_inicio && cursor.end_of_month <= periodo.fecha_cierre
+        cursor = cursor.next_month
+      end
+      fechas
     end
 
     def generar_lineas_cierre(periodo, configuracion)
