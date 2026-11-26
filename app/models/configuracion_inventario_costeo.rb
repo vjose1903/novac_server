@@ -1,0 +1,31 @@
+class ConfiguracionInventarioCosteo < ApplicationRecord
+  self.table_name = 'configuraciones_inventario_costeo'
+
+  ITBIS_RECUPERABLE = %w[separar_credito_fiscal incluir_en_costo].freeze
+  CARGOS_INDIRECTOS = %w[capitalizar_prorrateados registrar_como_gasto].freeze
+  BASES_PRORRATEO = %w[valor_compra cantidad_base asignacion_manual].freeze
+  DEVOLUCIONES_COMPRA = %w[revertir_costo_origen promedio_vigente].freeze
+  COMPRAS_RETROACTIVAS = %w[bloquear_si_hay_movimientos_posteriores reprocesar_ledger ajuste_periodo_abierto].freeze
+  INVENTARIO_NEGATIVO = %w[bloquear permitir_con_ultimo_costo permitir_costo_provisional_cero].freeze
+  CAMPOS_POLITICA = %i[
+    itbis_recuperable cargos_indirectos base_prorrateo devoluciones_compra
+    compras_retroactivas inventario_negativo
+  ].freeze
+
+  belongs_to :user_actualizacion, class_name: 'User', optional: true
+
+  validates :singleton_key, inclusion: { in: ['principal'] }, uniqueness: true
+  validates :itbis_recuperable, inclusion: { in: ITBIS_RECUPERABLE }, allow_nil: true
+  validates :cargos_indirectos, inclusion: { in: CARGOS_INDIRECTOS }, allow_nil: true
+  validates :base_prorrateo, inclusion: { in: BASES_PRORRATEO }, allow_nil: true
+  validates :devoluciones_compra, inclusion: { in: DEVOLUCIONES_COMPRA }, allow_nil: true
+  validates :compras_retroactivas, inclusion: { in: COMPRAS_RETROACTIVAS }, allow_nil: true
+  validates :inventario_negativo, inclusion: { in: INVENTARIO_NEGATIVO }, allow_nil: true
+  validates :revision, numericality: { only_integer: true, greater_than: 0 }
+
+  def configurada?
+    required = %i[itbis_recuperable cargos_indirectos devoluciones_compra compras_retroactivas inventario_negativo]
+    required.all? { |campo| public_send(campo).present? } &&
+      (cargos_indirectos != 'capitalizar_prorrateados' || base_prorrateo.present?)
+  end
+end

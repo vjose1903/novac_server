@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_190000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -426,6 +426,22 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_190000) do
     t.boolean "has_sub_categoria"
     t.string "agrupacion_default"
     t.index ["cuenta_contable_id"], name: "index_configuraciones_entidades_cuentas_on_cuenta_contable_id"
+  end
+
+  create_table "configuraciones_inventario_costeo", force: :cascade do |t|
+    t.string "singleton_key", default: "principal", null: false
+    t.string "itbis_recuperable"
+    t.string "cargos_indirectos"
+    t.string "base_prorrateo"
+    t.string "devoluciones_compra"
+    t.string "compras_retroactivas"
+    t.string "inventario_negativo"
+    t.bigint "user_actualizacion_id"
+    t.integer "revision", default: 1, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["singleton_key"], name: "idx_config_inventario_costeo_singleton", unique: true
+    t.index ["user_actualizacion_id"], name: "index_configuraciones_inventario_costeo_on_user_actualizacion_id"
   end
 
   create_table "contabilizaciones_automaticas", force: :cascade do |t|
@@ -1635,6 +1651,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_190000) do
   add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_acumulacion_id"
   add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_puente_id"
   add_foreign_key "configuraciones_cierres_anuales", "users", column: "user_actualizacion_id"
+  add_foreign_key "configuraciones_inventario_costeo", "users", column: "user_actualizacion_id"
   add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables"
   add_foreign_key "contabilizaciones_automaticas", "cabezas_asientos_contables"
   add_foreign_key "contenido_articulos", "articulos"
