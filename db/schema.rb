@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_200000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -440,6 +440,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_200000) do
     t.integer "revision", default: 1, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "evento_salida_factura_adelantada"
     t.index ["singleton_key"], name: "idx_config_inventario_costeo_singleton", unique: true
     t.index ["user_actualizacion_id"], name: "index_configuraciones_inventario_costeo_on_user_actualizacion_id"
   end

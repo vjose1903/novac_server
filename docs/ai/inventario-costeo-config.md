@@ -25,6 +25,9 @@ Todos los campos de política son nullable y sus valores se verifican con allowl
 | `devoluciones_compra` | `revertir_costo_origen`, `promedio_vigente` | Ninguna |
 | `compras_retroactivas` | `bloquear_si_hay_movimientos_posteriores`, `reprocesar_ledger`, `ajuste_periodo_abierto` | Ninguna |
 | `inventario_negativo` | `bloquear`, `permitir_con_ultimo_costo`, `permitir_costo_provisional_cero` | Ninguna |
+| `evento_salida_factura_adelantada` | `al_facturar`, `al_conducir` | Ninguna |
+
+En una factura adelantada vinculada a un conduce, esta política registra la decisión futura sobre cuándo afectar existencias. Se detectó riesgo de doble descuento cuando factura adelantada y conduce vinculado actualizan existencia. `al_facturar` significa que la factura descuenta y el conduce relacionado solo documenta la entrega; `al_conducir` significa que la factura no descuenta y el conduce hace la salida física. El valor permanece nullable y sin default, y es requerido para considerar completa la configuración. No se aplica a los flujos legacy ni habilita el costeo hasta integrar y probar esos movimientos.
 
 `metodo_costeo` se devuelve como `promedio_ponderado_movil`, pero no es editable. La moneda y la tasa de cambio se conservan por factura según la decisión del usuario; no se configura aquí.
 

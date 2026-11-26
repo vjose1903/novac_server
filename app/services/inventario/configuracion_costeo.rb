@@ -31,6 +31,10 @@ module Inventario
         { value: 'bloquear', label: 'Bloquear el movimiento', example: 'Una venta que supere las existencias disponibles no se registra.' },
         { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido', example: 'La salida deja existencias negativas temporalmente y usa el último costo registrado.' },
         { value: 'permitir_costo_provisional_cero', label: 'Permitir con costo provisional cero', example: 'La salida se registra con costo cero y queda pendiente de regularización.' }
+      ],
+      evento_salida_factura_adelantada: [
+        { value: 'al_facturar', label: 'Descontar al facturar', example: 'La factura adelanta la salida y el conduce vinculado solo documenta la entrega; no vuelve a descontar existencia.' },
+        { value: 'al_conducir', label: 'Descontar al conducir', example: 'La factura adelantada no mueve existencia; el conduce descuenta cuando el artículo sale físicamente.' }
       ]
     }.freeze
 
@@ -40,7 +44,8 @@ module Inventario
       cargos_indirectos: 'el tratamiento de fletes y cargos indirectos',
       devoluciones_compra: 'el tratamiento de devoluciones de compra',
       compras_retroactivas: 'el tratamiento de compras retroactivas',
-      inventario_negativo: 'la política de inventario negativo'
+      inventario_negativo: 'la política de inventario negativo',
+      evento_salida_factura_adelantada: 'el momento de descontar existencia en una factura adelantada'
     }.freeze
 
     class Error < StandardError; end
@@ -63,7 +68,7 @@ module Inventario
       revision_esperada = parsear_revision(atributos[:expected_revision])
       desconocidos = atributos.keys.map(&:to_sym) - %i[
         expected_revision itbis_recuperable cargos_indirectos base_prorrateo
-        devoluciones_compra compras_retroactivas inventario_negativo
+        devoluciones_compra compras_retroactivas inventario_negativo evento_salida_factura_adelantada
       ]
       raise Error, "Campos de configuración desconocidos: #{desconocidos.join(', ')}." if desconocidos.any?
 
@@ -103,6 +108,7 @@ module Inventario
       end
       faltantes << 'Las políticas están guardadas como configuración, pero aún no se aplican a compras ni movimientos de inventario.'
       faltantes << 'Si se mezclan impuestos recuperables y no recuperables por factura o línea, habrá que clasificar cada importe antes de habilitar el costeo.'
+      faltantes << 'Debe escoger el momento de descontar existencias para evitar descontar dos veces una factura adelantada y su conduce vinculado.' if configuracion.nil? || configuracion.evento_salida_factura_adelantada.blank?
       faltantes
     end
 
@@ -117,6 +123,7 @@ module Inventario
         devoluciones_compra: configuracion&.devoluciones_compra,
         compras_retroactivas: configuracion&.compras_retroactivas,
         inventario_negativo: configuracion&.inventario_negativo,
+        evento_salida_factura_adelantada: configuracion&.evento_salida_factura_adelantada,
         revision: configuracion&.revision || 0,
         actualizado_por_id: configuracion&.user_actualizacion_id,
         updated_at: configuracion&.updated_at

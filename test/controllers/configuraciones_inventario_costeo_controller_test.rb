@@ -34,6 +34,9 @@ class ConfiguracionesInventarioCosteoControllerTest < ActionDispatch::Integratio
     assert_equal 'no_disponible', data.fetch('estado_calculo')
     assert_equal false, data.dig('capacidades', 'costeo_compras_habilitado')
     assert_nil data.dig('configuracion', 'itbis_recuperable')
+    assert_nil data.dig('configuracion', 'evento_salida_factura_adelantada')
+    assert_equal %w[al_facturar al_conducir], data.dig('opciones', 'evento_salida_factura_adelantada').map { |opcion| opcion.fetch('value') }
+    assert_includes data.fetch('diagnosticos').join(' '), 'factura adelantada'
     assert_includes data.fetch('diagnosticos').join(' '), 'no se aplican'
   end
 
@@ -46,7 +49,8 @@ class ConfiguracionesInventarioCosteoControllerTest < ActionDispatch::Integratio
         expected_revision: 0,
         itbis_recuperable: 'separar_credito_fiscal',
         cargos_indirectos: 'capitalizar_prorrateados',
-        base_prorrateo: 'valor_compra'
+        base_prorrateo: 'valor_compra',
+        evento_salida_factura_adelantada: 'al_conducir'
       }
     }, as: :json
 
@@ -56,6 +60,7 @@ class ConfiguracionesInventarioCosteoControllerTest < ActionDispatch::Integratio
     assert_equal 1, data.dig('configuracion', 'revision')
     assert_equal @user.id, data.dig('configuracion', 'actualizado_por_id')
     assert_equal 'valor_compra', data.dig('configuracion', 'base_prorrateo')
+    assert_equal 'al_conducir', data.dig('configuracion', 'evento_salida_factura_adelantada')
     assert_equal false, data.dig('capacidades', 'costeo_compras_habilitado')
 
     get '/configuracion_inventario_costeo', headers: { 'X-Empresa-Id' => 'externa' }, as: :json
@@ -68,6 +73,33 @@ class ConfiguracionesInventarioCosteoControllerTest < ActionDispatch::Integratio
     }, as: :json
     assert_response :unprocessable_entity
     assert_equal 1, ConfiguracionInventarioCosteo.count
+  end
+
+  test 'la política de factura adelantada admite solo opciones previstas y es necesaria para completar' do
+    sign_in @user
+    asignar_permiso('read_one', 'update')
+    base = {
+      expected_revision: 0,
+      itbis_recuperable: 'separar_credito_fiscal',
+      cargos_indirectos: 'registrar_como_gasto',
+      devoluciones_compra: 'revertir_costo_origen',
+      compras_retroactivas: 'bloquear_si_hay_movimientos_posteriores',
+      inventario_negativo: 'bloquear'
+    }
+
+    put '/configuracion_inventario_costeo', params: {
+      configuracion_inventario_costeo: base.merge(evento_salida_factura_adelantada: 'al_facturar')
+    }, as: :json
+
+    assert_response :success
+    data = response.parsed_body.fetch('data')
+    assert_equal true, data.fetch('configuracion_completa')
+    assert_equal 'al_facturar', data.dig('configuracion', 'evento_salida_factura_adelantada')
+
+    put '/configuracion_inventario_costeo', params: {
+      configuracion_inventario_costeo: { expected_revision: 1, evento_salida_factura_adelantada: 'doble_descuento' }
+    }, as: :json
+    assert_response :unprocessable_entity
   end
 
   test 'rechaza enums no permitidos, campos desconocidos y revisión obsoleta' do

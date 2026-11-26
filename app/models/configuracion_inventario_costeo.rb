@@ -7,9 +7,10 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
   DEVOLUCIONES_COMPRA = %w[revertir_costo_origen promedio_vigente].freeze
   COMPRAS_RETROACTIVAS = %w[bloquear_si_hay_movimientos_posteriores reprocesar_ledger ajuste_periodo_abierto].freeze
   INVENTARIO_NEGATIVO = %w[bloquear permitir_con_ultimo_costo permitir_costo_provisional_cero].freeze
+  EVENTO_SALIDA_FACTURA_ADELANTADA = %w[al_facturar al_conducir].freeze
   CAMPOS_POLITICA = %i[
     itbis_recuperable cargos_indirectos base_prorrateo devoluciones_compra
-    compras_retroactivas inventario_negativo
+    compras_retroactivas inventario_negativo evento_salida_factura_adelantada
   ].freeze
 
   belongs_to :user_actualizacion, class_name: 'User', optional: true
@@ -21,10 +22,14 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
   validates :devoluciones_compra, inclusion: { in: DEVOLUCIONES_COMPRA }, allow_nil: true
   validates :compras_retroactivas, inclusion: { in: COMPRAS_RETROACTIVAS }, allow_nil: true
   validates :inventario_negativo, inclusion: { in: INVENTARIO_NEGATIVO }, allow_nil: true
+  validates :evento_salida_factura_adelantada, inclusion: { in: EVENTO_SALIDA_FACTURA_ADELANTADA }, allow_nil: true
   validates :revision, numericality: { only_integer: true, greater_than: 0 }
 
   def configurada?
-    required = %i[itbis_recuperable cargos_indirectos devoluciones_compra compras_retroactivas inventario_negativo]
+    required = %i[
+      itbis_recuperable cargos_indirectos devoluciones_compra compras_retroactivas
+      inventario_negativo evento_salida_factura_adelantada
+    ]
     required.all? { |campo| public_send(campo).present? } &&
       (cargos_indirectos != 'capitalizar_prorrateados' || base_prorrateo.present?)
   end
