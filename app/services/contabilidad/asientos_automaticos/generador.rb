@@ -34,8 +34,15 @@ module Contabilidad
             raise ReglaIncompletaError, ["La línea #{value(linea, :orden)} tiene un ámbito desconocido."]
           end
         end
-        detalles_contexto = if lineas.any? { |linea| ambito(linea) == 'detalle' }
-          validar_detalles_persistidos!(contexto, origen_type, origen_id)
+        requiere_detalles = lineas.any? { |linea| ambito(linea) == 'detalle' }
+        es_factura = origen_type.to_s == 'CabeceraFactura'
+        detalles_contexto = if requiere_detalles || es_factura
+          detalles_persistidos = validar_detalles_persistidos!(contexto, origen_type, origen_id)
+          elegibles = detalles_persistidos.select { |detalle| detalle_contabilizable?(detalle) }
+          if elegibles.empty?
+            raise ReglaIncompletaError, ['La factura solo contiene líneas devueltas no defectuosas; el reverso debe registrarse mediante su flujo de nota de crédito.']
+          end
+          elegibles
         end
         propuesta_lineas = lineas.flat_map do |linea|
           if ambito(linea) == 'detalle'
@@ -93,7 +100,8 @@ module Contabilidad
 
       def resolver_importe!(linea, importes, detalle = nil)
         monto = @importe_resolver.resolver(
-          key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle
+          key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle,
+          omitir_si_cero: value(linea, :omitir_si_cero) == true
         )
         if monto.zero? && value(linea, :omitir_si_cero) == true
           return BigDecimal('0')
@@ -112,30 +120,32 @@ module Contabilidad
           raise ReglaIncompletaError, ['Las reglas por detalle requieren que el origen sea una factura persistida.']
         end
 
-        detalles = Array(value(contexto, :detalles))
-        raise ReglaIncompletaError, ['Las reglas por detalle requieren al menos un detalle de factura persistido.'] if detalles.empty?
-
-        detalles.each do |detalle|
-          unless detalle.is_a?(DetalleFactura) && detalle.persisted? && detalle.id.present? && !detalle.has_changes_to_save?
-            raise ReglaIncompletaError, ['Las reglas por detalle requieren detalles de factura persistidos en el servidor.']
-          end
-          if detalle.cabecera_factura_id.to_s != origen_id.to_s
-            raise ReglaIncompletaError, "El detalle #{detalle.id} no pertenece a la factura de origen #{origen_id}."
-          end
-        end
-
-        ids_provistos = detalles.map { |detalle| detalle.id.to_s }
-        if ids_provistos.uniq.length != ids_provistos.length
-          raise ReglaIncompletaError, ['La lista de detalles de factura contiene IDs duplicados.']
-        end
-
         factura = CabeceraFactura.find_by(id: origen_id)
         raise ReglaIncompletaError, ['La factura de origen no existe o no está persistida.'] unless factura&.persisted?
 
         detalles_persistidos = factura.detalle_facturas.includes(:articulo).to_a
-        ids_persistidos = detalles_persistidos.map { |detalle| detalle.id.to_s }
-        unless ids_provistos.sort == ids_persistidos.sort
-          raise ReglaIncompletaError, ['La lista de detalles debe incluir exactamente todos los detalles actuales de la factura.']
+        raise ReglaIncompletaError, ['La factura de origen no tiene detalles persistidos.'] if detalles_persistidos.empty?
+
+        if contexto_detalles_proporcionado?(contexto)
+          detalles = Array(value(contexto, :detalles))
+          detalles.each do |detalle|
+            unless detalle.is_a?(DetalleFactura) && detalle.persisted? && detalle.id.present? && !detalle.has_changes_to_save?
+              raise ReglaIncompletaError, ['Las reglas por detalle requieren detalles de factura persistidos en el servidor.']
+            end
+            if detalle.cabecera_factura_id.to_s != origen_id.to_s
+              raise ReglaIncompletaError, "El detalle #{detalle.id} no pertenece a la factura de origen #{origen_id}."
+            end
+          end
+
+          ids_provistos = detalles.map { |detalle| detalle.id.to_s }
+          if ids_provistos.uniq.length != ids_provistos.length
+            raise ReglaIncompletaError, ['La lista de detalles de factura contiene IDs duplicados.']
+          end
+
+          ids_persistidos = detalles_persistidos.map { |detalle| detalle.id.to_s }
+          unless ids_provistos.sort == ids_persistidos.sort
+            raise ReglaIncompletaError, ['La lista de detalles debe incluir exactamente todos los detalles actuales de la factura.']
+          end
         end
 
         detalles_persistidos.each do |detalle|
@@ -149,6 +159,15 @@ module Contabilidad
           end
         end
         detalles_persistidos
+      end
+
+      def contexto_detalles_proporcionado?(contexto)
+        (contexto.is_a?(Hash) || contexto.respond_to?(:key?)) &&
+          (contexto.key?(:detalles) || contexto.key?('detalles'))
+      end
+
+      def detalle_contabilizable?(detalle)
+        !(value(detalle, :is_devuelto) == true && value(detalle, :is_defectuoso) != true)
       end
 
       def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)

@@ -5,14 +5,16 @@ module Contabilidad
       FUENTES_DERIVADAS = %w[base_neta base_bruta].freeze
       FUENTES_VALIDAS = LineaPlantillaAsientoAutomatico::FUENTES_IMPORTE_VALIDAS
 
-      def resolver(key:, importes:, orden:, detalle: nil)
+      def resolver(key:, importes:, orden:, detalle: nil, omitir_si_cero: false)
         fuente = key.to_s
         unless FUENTES_VALIDAS.include?(fuente)
           raise ReglaIncompletaError, ["La línea #{orden} usa una fuente de importe desconocida: #{fuente}."]
         end
 
         valores = FUENTES_DIRECTAS.index_with do |nombre|
-          detalle ? detalle.read_attribute(nombre) : valor_hash(importes, nombre)
+          valor = detalle ? detalle.read_attribute(nombre) : valor_hash(importes, nombre)
+          nil_como_cero = detalle && omitir_si_cero && %w[itbis descuento_valor].include?(nombre)
+          valor.nil? && nil_como_cero ? BigDecimal('0') : valor
         end
 
         bruto = case fuente

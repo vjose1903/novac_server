@@ -52,8 +52,8 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
   end
 
   test 'genera una propuesta balanceada y una clave idempotente determinística' do
-    primera = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args)
-    segunda = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args)
+    primera = proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 26), **@args)
+    segunda = proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 26), **@args)
 
     assert_equal BigDecimal('125.40'), primera[:total_debito]
     assert_equal primera[:total_debito], primera[:total_credito]
@@ -67,10 +67,10 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
   end
 
   test 'la clave idempotente ignora fecha y versión, pero el fingerprint detecta el cambio' do
-    primera = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args)
+    primera = proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 26), **@args)
     @plantilla.version = 3
-    segunda = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 12, 1), **@args)
-    tercera = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 12, 1), **@args.merge(revision: 2))
+    segunda = proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 12, 1), **@args)
+    tercera = proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 12, 1), **@args.merge(revision: 2))
 
     assert_equal primera[:idempotency_key], segunda[:idempotency_key]
     assert_not_equal primera[:fingerprint], segunda[:fingerprint]
@@ -81,22 +81,22 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
     @plantilla.vigente_hasta = Date.new(2026, 10, 31)
 
     assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
-      @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 1), **@args)
+      proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 1), **@args)
     end
   end
 
   test 'rechaza importes ausentes, inválidos o una propuesta desbalanceada' do
     assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
-      @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args.merge(importes: {}))
+      proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 26), **@args.merge(importes: {}))
     end
 
     assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
-      @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args.merge(importes: { total: 'abc' }))
+      proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 26), **@args.merge(importes: { total: 'abc' }))
     end
 
     @plantilla.lineas_plantillas_asientos_automaticos.last.importe_key = 'otro_total'
     assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
-      @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args.merge(importes: { total: '125.40', otro_total: '120' }))
+      proponer_sin_contexto_detalles(@generator, @plantilla, fecha: Date.new(2026, 11, 26), **@args.merge(importes: { total: '125.40', otro_total: '120' }))
     end
   end
 
@@ -125,6 +125,51 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
       propuesta[:lineas].map { |linea| linea.values_at(:tercero_type, :tercero_id) }
     assert_equal [BigDecimal('10'), BigDecimal('20')], propuesta[:lineas].first(2).map { |linea| linea[:valor_debito] }
     assert_equal BigDecimal('30'), propuesta[:total_debito]
+  end
+
+  test 'excluye devoluciones no defectuosas en detalle y conserva líneas regulares y defectuosas' do
+    regular = detalle_persistido(301, 11, '10.00')
+    devuelto = detalle_persistido(302, 22, '7.00', is_devuelto: true, is_defectuoso: false)
+    devuelto_defectuoso = detalle_persistido(303, 33, '5.00', is_devuelto: true, is_defectuoso: true)
+    plantilla = plantilla_con_lineas(
+      Linea.new(1, 'Inventario', 'total', 'debito', 'entidad_configurada', 'detalle', false),
+      Linea.new(2, 'Ingreso', 'total', 'credito', 'cuenta_fija', 'documento', false)
+    )
+    generator = Contabilidad::AsientosAutomaticos::Generador.new(
+      cuenta_resolver: ResolutorPorArticulo.new({
+        11 => Cuenta.new(110, 10), 22 => Cuenta.new(220, 20), 33 => Cuenta.new(330, 30), documento: Cuenta.new(400, 40)
+      })
+    )
+
+    propuesta = proponer_con_factura(generator, plantilla, [regular, devuelto, devuelto_defectuoso], **@args.merge(
+        importes: { total: '15.00' },
+        contexto: { tercero: { type: 'Cliente', id: 9 }, detalles: [regular, devuelto, devuelto_defectuoso] }
+      ))
+
+    assert_equal [301, 303, nil], propuesta[:lineas].map { |linea| linea[:origen_detalle_id] }
+    assert_equal [BigDecimal('10'), BigDecimal('5')], propuesta[:lineas].first(2).map { |linea| linea[:valor_debito] }
+    assert_equal BigDecimal('15'), propuesta[:total_debito]
+    assert_equal propuesta[:total_debito], propuesta[:total_credito]
+  end
+
+  test 'rechaza una factura compuesta solo por devoluciones no defectuosas antes de generar líneas de documento' do
+    primero = detalle_persistido(304, 11, '10.00', is_devuelto: true, is_defectuoso: false)
+    segundo = detalle_persistido(305, 22, '5.00', is_devuelto: true, is_defectuoso: false)
+    plantilla = plantilla_con_lineas(
+      Linea.new(1, 'Débito de venta', 'total', 'debito', 'cuenta_fija', 'documento', false),
+      Linea.new(2, 'Crédito de venta', 'total', 'credito', 'cuenta_fija', 'documento', false)
+    )
+    generator = Contabilidad::AsientosAutomaticos::Generador.new(
+      cuenta_resolver: Resolutor.new({ 1 => Cuenta.new(10, 1), 2 => Cuenta.new(20, 2) })
+    )
+
+    error = assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
+      proponer_con_factura(generator, plantilla, [primero, segundo], **@args.merge(
+          importes: { total: '15.00' }
+        ))
+    end
+
+    assert_includes error.message, 'nota de crédito'
   end
 
   test 'omite descuentos por detalle con importe cero cuando la regla es opcional' do
@@ -237,6 +282,84 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
     )
   end
 
+  test 'detalle opcional interpreta ITBIS y descuento nulos como cero y omite sus líneas' do
+    detalle = detalle_persistido(306, 11, '10.00', descuento: nil, itbis: nil)
+    plantilla = plantilla_con_lineas(
+      Linea.new(1, 'Venta', 'total', 'debito', 'entidad_configurada', 'detalle', false),
+      Linea.new(2, 'ITBIS', 'itbis', 'debito', 'entidad_configurada', 'detalle', true),
+      Linea.new(3, 'Descuento', 'descuento_valor', 'debito', 'entidad_configurada', 'detalle', true),
+      Linea.new(4, 'Ingreso', 'total', 'credito', 'cuenta_fija', 'documento', false)
+    )
+    generator = Contabilidad::AsientosAutomaticos::Generador.new(
+      cuenta_resolver: ResolutorPorArticulo.new({ 11 => Cuenta.new(110, 10), documento: Cuenta.new(300, 30) })
+    )
+
+    propuesta = proponer_con_factura(generator, plantilla, [detalle], **@args.merge(
+        importes: { total: '10.00' }, contexto: { detalles: [detalle] }
+      ))
+
+    assert_equal ['Venta', 'Ingreso'], propuesta[:lineas].map { |linea| linea[:concepto] }
+    assert_equal BigDecimal('10'), propuesta[:total_debito]
+    assert_equal propuesta[:total_debito], propuesta[:total_credito]
+  end
+
+  test 'bases derivadas de detalle tratan ITBIS y descuento nulos como cero solo si la línea es opcional' do
+    detalle = detalle_persistido(307, 11, '10.00', descuento: nil, itbis: nil)
+    generator = Contabilidad::AsientosAutomaticos::Generador.new(
+      cuenta_resolver: ResolutorPorArticulo.new({ 11 => Cuenta.new(110, 10), documento: Cuenta.new(300, 30) })
+    )
+
+    %w[base_neta base_bruta].each do |fuente|
+      plantilla = plantilla_con_lineas(
+        Linea.new(1, fuente, fuente, 'debito', 'entidad_configurada', 'detalle', true),
+        Linea.new(2, 'Ingreso', 'total', 'credito', 'cuenta_fija', 'documento', false)
+      )
+      propuesta = proponer_con_factura(generator, plantilla, [detalle], **@args.merge(
+          importes: { total: '10.00' }, contexto: { detalles: [detalle] }
+        ))
+
+      assert_equal BigDecimal('10'), propuesta[:lineas].first[:valor_debito], "#{fuente} opcional"
+      assert_equal propuesta[:total_debito], propuesta[:total_credito]
+    end
+
+    plantilla_obligatoria = plantilla_con_lineas(
+      Linea.new(1, 'Base neta', 'base_neta', 'debito', 'entidad_configurada', 'detalle', false),
+      Linea.new(2, 'Ingreso', 'total', 'credito', 'cuenta_fija', 'documento', false)
+    )
+    assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
+      proponer_con_factura(generator, plantilla_obligatoria, [detalle], **@args.merge(
+          importes: { total: '10.00' }, contexto: { detalles: [detalle] }
+        ))
+    end
+  end
+
+  test 'nil de total en detalle y nil de importe de documento nunca se convierten en cero' do
+    detalle = detalle_persistido(308, 11, nil, descuento: nil, itbis: nil)
+    plantilla_detalle = plantilla_con_lineas(
+      Linea.new(1, 'Total detalle', 'total', 'debito', 'entidad_configurada', 'detalle', true),
+      Linea.new(2, 'Ingreso', 'total', 'credito', 'cuenta_fija', 'documento', false)
+    )
+    generator = Contabilidad::AsientosAutomaticos::Generador.new(
+      cuenta_resolver: ResolutorPorArticulo.new({ 11 => Cuenta.new(110, 10), documento: Cuenta.new(300, 30) })
+    )
+
+    assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
+      proponer_con_factura(generator, plantilla_detalle, [detalle], **@args.merge(
+          importes: { total: '10.00' }, contexto: { detalles: [detalle] }
+        ))
+    end
+
+    plantilla_documento = plantilla_con_lineas(
+      Linea.new(1, 'ITBIS documento', 'itbis', 'debito', 'cuenta_fija', 'documento', true),
+      Linea.new(2, 'Ingreso', 'total', 'credito', 'cuenta_fija', 'documento', false)
+    )
+    assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
+      proponer_sin_contexto_detalles(generator, plantilla_documento, fecha: Date.new(2026, 11, 26), **@args.merge(
+          importes: { total: '10.00', itbis: nil }
+        ))
+    end
+  end
+
   private
 
   def plantilla_con_lineas(*lineas)
@@ -251,17 +374,28 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
     end
   end
 
-  def detalle_persistido(id, articulo_id, total, descuento: '0', itbis: '0', factura_id: 91)
+  def proponer_sin_contexto_detalles(generator, plantilla, **args)
+    factura_id = args[:origen_id] || @args[:origen_id]
+    detalle = detalle_persistido(999, 7, '125.40', factura_id: factura_id)
+    proponer_con_factura(generator, plantilla, [detalle], **args)
+  end
+
+  def detalle_persistido(id, articulo_id, total, descuento: '0', itbis: '0', factura_id: 91, is_devuelto: false, is_defectuoso: false)
     articulo = Articulo.new(id: articulo_id)
     articulo.define_singleton_method(:persisted?) { true }
     articulo.define_singleton_method(:has_changes_to_save?) { false }
     detalle = DetalleFactura.new(
-      id: id, cabecera_factura_id: factura_id, total: BigDecimal(total),
-      descuento_valor: BigDecimal(descuento), itbis: BigDecimal(itbis)
+      id: id, cabecera_factura_id: factura_id, total: decimal_nulo(total),
+      descuento_valor: decimal_nulo(descuento), itbis: decimal_nulo(itbis),
+      is_devuelto: is_devuelto, is_defectuoso: is_defectuoso
     )
     detalle.articulo = articulo
     detalle.define_singleton_method(:persisted?) { true }
     detalle.define_singleton_method(:has_changes_to_save?) { false }
     detalle
+  end
+
+  def decimal_nulo(valor)
+    valor.nil? ? nil : BigDecimal(valor.to_s)
   end
 end
