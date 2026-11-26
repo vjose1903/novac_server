@@ -1,6 +1,4 @@
 require 'bigdecimal'
-require 'digest'
-require 'json'
 
 module Contabilidad
   module AsientosAutomaticos
@@ -21,13 +19,13 @@ module Contabilidad
 
       # Devuelve una propuesta ordenada; no crea ni publica el asiento.
       # `contexto` admite :entidad y metadatos de tercero/documento para trazabilidad futura.
-      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, importes:, contexto: {})
+      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {})
         fecha = fecha.to_date
         unless plantilla&.estado && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
           raise ReglaIncompletaError, ['No existe una plantilla activa vigente para la fecha del evento.']
         end
         plantilla.validar_completa!
-        validar_identidad_evento!(evento_key, origen_type, origen_id)
+        validar_identidad_evento!(evento_key, origen_type, origen_id, revision)
 
         lineas = plantilla.lineas_plantillas_asientos_automaticos.to_a.sort_by(&:orden)
         propuesta_lineas = lineas.map do |linea|
@@ -37,6 +35,10 @@ module Contabilidad
           registro_entidad = resultado[:entidad_cuenta]
           tercero = contexto[:tercero] || contexto['tercero'] || {}
           origen_detalle = contexto[:origen_detalle] || contexto['origen_detalle'] || {}
+          entidad = contexto[:entidad] || contexto['entidad']
+          tercero_type, tercero_id = identity(tercero)
+          origen_detalle_type, origen_detalle_id = identity(origen_detalle)
+          entidad_type, entidad_id = identity(entidad)
           {
             orden: linea.orden,
             concepto: linea.concepto,
@@ -45,12 +47,14 @@ module Contabilidad
             valor_debito: linea.lado == 'debito' ? monto : nil,
             valor_credito: linea.lado == 'credito' ? monto : nil,
             cuenta_comun: !!registro_entidad&.is_comun,
-            tercero_type: value(tercero, :type),
-            tercero_id: value(tercero, :id),
+            tercero_type: tercero_type,
+            tercero_id: tercero_id,
             origen_type: origen_type,
             origen_id: origen_id,
-            origen_detalle_type: value(origen_detalle, :type),
-            origen_detalle_id: value(origen_detalle, :id)
+            origen_detalle_type: origen_detalle_type,
+            origen_detalle_id: origen_detalle_id,
+            entidad_type: entidad_type,
+            entidad_id: entidad_id
           }
         end
 
@@ -58,24 +62,29 @@ module Contabilidad
         creditos = propuesta_lineas.sum { |linea| linea[:valor_credito] || BigDecimal('0') }
         raise AsientoDesbalanceadoError, "La propuesta no está balanceada (débito #{debitos.to_s('F')}, crédito #{creditos.to_s('F')})." unless debitos == creditos
 
-        identidad = [evento_key, origen_type, origen_id, plantilla.key, plantilla.version, fecha.iso8601].join('|')
-        {
+        propuesta = {
+          evento_key: evento_key,
+          origen_type: origen_type,
+          origen_id: origen_id,
+          revision: Integer(revision),
           plantilla_key: plantilla.key,
           plantilla_version: plantilla.version,
           fecha: fecha,
           total_debito: debitos,
           total_credito: creditos,
-          idempotency_key: Digest::SHA256.hexdigest(identidad),
-          fingerprint: Digest::SHA256.hexdigest(JSON.generate(propuesta_lineas.map { |linea| linea.transform_values { |v| v.is_a?(BigDecimal) ? v.to_s('F') : v } })),
+          idempotency_key: IdentidadEvento.clave(evento_key: evento_key, origen_type: origen_type, origen_id: origen_id, revision: revision),
           lineas: propuesta_lineas
         }
+        propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)
+        propuesta
       end
 
       private
 
-      def validar_identidad_evento!(evento_key, origen_type, origen_id)
+      def validar_identidad_evento!(evento_key, origen_type, origen_id, revision)
         raise ArgumentError, 'evento_key es obligatorio.' if evento_key.blank?
         raise ArgumentError, 'origen_type y origen_id son obligatorios para la idempotencia.' if origen_type.blank? || origen_id.blank?
+        IdentidadEvento.revision_entero!(revision)
       end
 
       def monto_positivo!(importes, key, orden)
@@ -95,6 +104,19 @@ module Contabilidad
 
         nil
       end
+
+      def identity(value)
+        return [nil, nil] if value.nil?
+        if value.is_a?(Hash) || value.respond_to?(:to_unsafe_h)
+          [self.value(value, :type), self.value(value, :id)]
+        elsif value.respond_to?(:id)
+          model = value.class.respond_to?(:base_class) ? value.class.base_class : value.class
+          [model.name, value.id]
+        else
+          [nil, nil]
+        end
+      end
+
     end
   end
 end

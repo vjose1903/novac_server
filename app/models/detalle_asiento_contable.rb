@@ -5,6 +5,10 @@ class DetalleAsientoContable < ApplicationRecord
 
   belongs_to :cuenta_contable_auxiliar,  class_name: 'CuentaContable'
   belongs_to :cuenta_contable_control,   class_name: 'CuentaContable'
+  belongs_to :tercero, polymorphic: true, optional: true
+  belongs_to :origen, polymorphic: true, optional: true
+  belongs_to :origen_detalle, polymorphic: true, optional: true
+  belongs_to :entidad, polymorphic: true, optional: true
 
   validates :valor_debito,  numericality: true, allow_nil: true, allow_blank: true
   validates :valor_credito, numericality: true, allow_nil: true, allow_blank: true

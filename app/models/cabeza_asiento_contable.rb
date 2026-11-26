@@ -5,6 +5,7 @@ class CabezaAsientoContable < ApplicationRecord
 
   validates :fecha_equivalente, presence: { :message => "Debe de especificar una fecha valida para la entrada de diario." }
   has_many  :detalles_asientos_contables, dependent: :destroy
+  has_one   :contabilizacion_automatica, dependent: :restrict_with_error
 
   # ============================================================================================================================================
   def self.validate_params(params)
@@ -112,9 +113,14 @@ class CabezaAsientoContable < ApplicationRecord
 
   # ============================================================================================================================================
   def get_sequence
+    return codigo if codigo.present?
+    raise 'get_sequence debe ejecutarse dentro de una transacción.' unless self.class.connection.transaction_open?
+
     fecha_equivalente = self.fecha_equivalente
     start_date = fecha_equivalente.beginning_of_month
     end_date   = fecha_equivalente.end_of_month
+
+    Contabilidad::AdvisoryLock.acquire!("asiento-contable-secuencia:#{fecha_equivalente.year}-#{fecha_equivalente.month}")
 
     next_secuence = CabezaAsientoContable.where(fecha_equivalente: start_date..end_date).count + 1
 

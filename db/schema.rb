@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_120100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -400,6 +400,30 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
     t.index ["cuenta_contable_id"], name: "index_configuraciones_entidades_cuentas_on_cuenta_contable_id"
   end
 
+  create_table "contabilizaciones_automaticas", force: :cascade do |t|
+    t.string "idempotency_key", null: false
+    t.string "evento_key", null: false
+    t.string "origen_type", null: false
+    t.bigint "origen_id", null: false
+    t.integer "revision", null: false
+    t.string "fingerprint", null: false
+    t.string "plantilla_key", null: false
+    t.integer "plantilla_version", null: false
+    t.date "fecha", null: false
+    t.string "estado", default: "pendiente", null: false
+    t.integer "intentos", default: 0, null: false
+    t.text "ultimo_error"
+    t.datetime "ultimo_intento_at"
+    t.datetime "procesado_at"
+    t.bigint "cabeza_asiento_contable_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabeza_asiento_contable_id"], name: "idx_contabilizaciones_automaticas_asiento", unique: true
+    t.index ["estado"], name: "idx_contabilizaciones_automaticas_estado"
+    t.index ["evento_key", "origen_type", "origen_id", "revision"], name: "idx_contabilizaciones_automaticas_evento_origen_revision", unique: true
+    t.index ["idempotency_key"], name: "idx_contabilizaciones_automaticas_idempotencia", unique: true
+  end
+
   create_table "contenido_articulos", force: :cascade do |t|
     t.bigint "articulo_id"
     t.integer "referencia"
@@ -682,11 +706,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
     t.float "valor_credito"
     t.decimal "valor_debito_decimal", precision: 20, scale: 6
     t.decimal "valor_credito_decimal", precision: 20, scale: 6
+    t.string "tercero_type"
+    t.bigint "tercero_id"
+    t.string "origen_type"
+    t.bigint "origen_id"
+    t.string "origen_detalle_type"
+    t.bigint "origen_detalle_id"
+    t.string "entidad_type"
+    t.bigint "entidad_id"
+    t.boolean "cuenta_comun", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["cabeza_asiento_contable_id"], name: "idx_det_as_cont_cabeza_asi_cont"
     t.index ["cuenta_contable_auxiliar_id"], name: "idx_det_as_cont_cuenta_cont_aux"
     t.index ["cuenta_contable_control_id"], name: "idx_det_as_cont_cuenta_cont_cont"
+    t.index ["entidad_type", "entidad_id"], name: "idx_detalles_asientos_entidad"
+    t.index ["origen_type", "origen_id"], name: "idx_detalles_asientos_origen"
+    t.index ["origen_detalle_type", "origen_detalle_id"], name: "idx_detalles_asientos_origen_detalle"
+    t.index ["tercero_type", "tercero_id"], name: "idx_detalles_asientos_tercero"
   end
 
   create_table "detalles_facturas_notas", force: :cascade do |t|
@@ -1443,6 +1480,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
   add_foreign_key "commertial_approval_receptions", "cabecera_facturas"
   add_foreign_key "commertial_approval_receptions", "suplidores"
   add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables"
+  add_foreign_key "contabilizaciones_automaticas", "cabezas_asientos_contables"
   add_foreign_key "contenido_articulos", "articulos"
   add_foreign_key "costo_fletes", "municipios"
   add_foreign_key "costos_fletes_historiales", "costo_fletes"
@@ -1501,6 +1539,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
   add_foreign_key "formulas_productos_terminados", "articulos", column: "articulo_combo_id"
   add_foreign_key "historico_producciones", "articulos"
   add_foreign_key "historico_producciones", "users"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "plantillas_asientos_automaticos", column: "plantilla_asiento_automatico_id"
   add_foreign_key "mantenimiento_articulos", "articulos"
   add_foreign_key "mantenimiento_articulos", "users"
   add_foreign_key "modelos", "marcas"
@@ -1519,9 +1560,6 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_110000) do
   add_foreign_key "pago_facturas", "tipo_facturas"
   add_foreign_key "pago_facturas", "users"
   add_foreign_key "periodos_fiscales", "users", column: "usuario_cerrador_id"
-  add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas"
-  add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables"
-  add_foreign_key "lineas_plantillas_asientos_automaticos", "plantillas_asientos_automaticos", column: "plantilla_asiento_automatico_id"
   add_foreign_key "permisos_acciones", "acciones"
   add_foreign_key "permisos_acciones", "permisos"
   add_foreign_key "producciones", "users"

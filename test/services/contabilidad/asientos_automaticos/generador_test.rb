@@ -28,9 +28,12 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
       cuenta_resolver: Resolutor.new({ 1 => Cuenta.new(10, 1), 2 => Cuenta.new(20, 2) })
     )
     @args = {
-      evento_key: 'factura_emitida', origen_type: 'CabeceraFactura', origen_id: 91,
+      evento_key: 'factura_emitida', origen_type: 'CabeceraFactura', origen_id: 91, revision: 1,
       importes: { total: '125.40' },
-      contexto: { tercero: { type: 'Cliente', id: 9 }, origen_detalle: { type: 'DetalleFactura', id: 15 } }
+      contexto: {
+        tercero: { type: 'Cliente', id: 9 }, origen_detalle: { type: 'DetalleFactura', id: 15 },
+        entidad: { type: 'Articulo', id: 7 }
+      }
     }
   end
 
@@ -46,6 +49,18 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
     assert_equal 91, primera[:lineas].first[:origen_id]
     assert_equal true, primera[:lineas].first[:cuenta_comun]
     assert_equal ['Cliente', 9, 'DetalleFactura', 15], primera[:lineas].first.values_at(:tercero_type, :tercero_id, :origen_detalle_type, :origen_detalle_id)
+    assert_equal ['Articulo', 7], primera[:lineas].first.values_at(:entidad_type, :entidad_id)
+  end
+
+  test 'la clave idempotente ignora fecha y versión, pero el fingerprint detecta el cambio' do
+    primera = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 11, 26), **@args)
+    @plantilla.version = 3
+    segunda = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 12, 1), **@args)
+    tercera = @generator.proponer(plantilla: @plantilla, fecha: Date.new(2026, 12, 1), **@args.merge(revision: 2))
+
+    assert_equal primera[:idempotency_key], segunda[:idempotency_key]
+    assert_not_equal primera[:fingerprint], segunda[:fingerprint]
+    assert_not_equal segunda[:idempotency_key], tercera[:idempotency_key]
   end
 
   test 'rechaza una plantilla fuera de vigencia o inactiva' do
