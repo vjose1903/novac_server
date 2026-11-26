@@ -106,7 +106,7 @@ module Inventario
       if configuracion&.cargos_indirectos == 'capitalizar_prorrateados' && configuracion.base_prorrateo.blank?
         faltantes << 'Debe escoger la base para prorratear fletes y cargos.'
       end
-      faltantes << 'Las políticas están guardadas como configuración, pero aún no se aplican a compras ni movimientos de inventario.'
+      faltantes << 'Las políticas de costeo están guardadas, pero el costo promedio y el ledger valorizado todavía no se aplican a compras ni movimientos.'
       faltantes << 'Si se mezclan impuestos recuperables y no recuperables por factura o línea, habrá que clasificar cada importe antes de habilitar el costeo.'
       faltantes << 'Debe escoger el momento de descontar existencias para evitar descontar dos veces una factura adelantada y su conduce vinculado.' if configuracion.nil? || configuracion.evento_salida_factura_adelantada.blank?
       faltantes
@@ -136,13 +136,14 @@ module Inventario
         politicas_capturadas_sin_aplicar: true,
         flujos_integrados: {
           apertura_inicial: true,
+          salida_fisica_factura_adelantada: true,
           ledger_compras: false,
           salidas_ventas: false,
           devoluciones: false,
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'Las políticas se guardan, pero todavía no se aplican. Falta integrar y validar el ledger de compras, salidas, devoluciones y controles de inventario.'
+        motivo: 'La política de salida física de facturas adelantadas ya rige el inventario legacy. Falta integrar y validar su valoración y el ledger de compras, ventas, devoluciones y controles de inventario.'
       }
     end
 

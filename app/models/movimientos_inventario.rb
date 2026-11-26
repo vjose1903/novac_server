@@ -8,7 +8,8 @@ class MovimientosInventario < ApplicationRecord
     res = Response.new
 		MovimientosInventario.transaction do
 
-			articulo        = Articulo.find_by_id(movimiento["articulo_id"])
+			articulo        = Articulo.lock.find_by(id: movimiento["articulo_id"])
+			return res unless articulo
 			tipo_articulo   = articulo.tipo_articulo
       return res unless registra_movimiento_inventario?(articulo, tipo_articulo)
 

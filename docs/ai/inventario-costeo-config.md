@@ -27,7 +27,9 @@ Todos los campos de política son nullable y sus valores se verifican con allowl
 | `inventario_negativo` | `bloquear`, `permitir_con_ultimo_costo`, `permitir_costo_provisional_cero` | Ninguna |
 | `evento_salida_factura_adelantada` | `al_facturar`, `al_conducir` | Ninguna |
 
-En una factura adelantada vinculada a un conduce, esta política registra la decisión futura sobre cuándo afectar existencias. Se detectó riesgo de doble descuento cuando factura adelantada y conduce vinculado actualizan existencia. `al_facturar` significa que la factura descuenta y el conduce relacionado solo documenta la entrega; `al_conducir` significa que la factura no descuenta y el conduce hace la salida física. El valor permanece nullable y sin default, y es requerido para considerar completa la configuración. No se aplica a los flujos legacy ni habilita el costeo hasta integrar y probar esos movimientos.
+En una factura adelantada vinculada a un conduce, esta política determina cuándo afectar la existencia física y evita el doble descuento. `al_facturar` significa que la factura descuenta y el conduce relacionado solo documenta la entrega; `al_conducir` significa que la factura no descuenta y el conduce hace la salida física. El valor permanece nullable y sin default en la configuración, y es requerido para considerar completa la configuración. Una nueva factura adelantada captura una copia de la decisión; cada detalle de conduce vinculado captura también la regla que aplicó. Cambios posteriores en la configuración no alteran los documentos ya creados. Las facturas históricas se inicializan con `al_facturar` y los conduces históricos vinculados se inicializan con `al_conducir`, para preservar por separado las salidas legacy que ya registraron. El valor histórico `retirado` de las facturas adelantadas se recalcula desde las líneas de conduces activos, ya que el flujo anterior no lo reducía al anular un conduce. Esta política solo gobierna cantidades legacy: no habilita costo promedio ni un ledger valorizado.
+
+Las cantidades despachadas vinculadas a una factura adelantada no pueden superar las unidades facturadas. Las facturas con conduces activos no se pueden editar, anular ni eliminar; primero deben anularse los conduces. Los conduces vinculados a facturas adelantadas no se editan: se anulan y se registran de nuevo para conservar las reversiones y el saldo `retirado`. Si una factura tiene historial de conduce, se puede anular conservando sus detalles relacionados; el borrado físico y la edición quedan bloqueados para preservar las claves foráneas y el historial.
 
 `metodo_costeo` se devuelve como `promedio_ponderado_movil`, pero no es editable. La moneda y la tasa de cambio se conservan por factura según la decisión del usuario; no se configura aquí.
 
@@ -38,7 +40,7 @@ GET y PUT mantienen `{ data, msg }`. `data` contiene:
 - `configuracion`: valores guardados, `singleton_key`, `revision`, `actualizado_por_id`, `updated_at` y el método fijo.
 - `configuracion_completa`: indica si se escogieron las políticas requeridas y, si se capitalizan cargos, la base de prorrateo.
 - `estado_calculo: "no_disponible"`.
-- `diagnosticos`: decisiones pendientes y el aviso de que estas opciones aún no se aplican.
+- `diagnosticos`: decisiones pendientes y el aviso de que las opciones de costeo aún no se aplican.
 - `opciones`: valores permitidos con etiqueta y ejemplo para cada opción.
 - `capacidades`: `costeo_compras_habilitado: false`, `politicas_capturadas_sin_aplicar: true` y el estado de integración de cada flujo.
 

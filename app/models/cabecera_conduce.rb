@@ -26,6 +26,15 @@ class CabeceraConduce < ApplicationRecord
 
   def self.create_update_conduce(params, is_save=false)
     res = Response.new
+    if params["id"].present?
+      conduce_existente = CabeceraConduce.includes(detalle_conduces: { detalle_factura: :cabecera_factura }).find_by(id: params["id"])
+      if conduce_existente&.detalle_conduces&.any? { |detalle| detalle.detalle_factura&.cabecera_factura&.is_adelantada? }
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        res.add_msg('Un conduce vinculado a facturas adelantadas no se puede editar porque cambiaría el despacho registrado. Anúlelo y registre uno nuevo.')
+        return res
+      end
+    end
+
     tipo_factura_id = TipoFacturaManagement.get_by_key(TiposFacturasKey.conduce)&.id
     unless tipo_factura_id
       res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -102,6 +111,13 @@ class CabeceraConduce < ApplicationRecord
 	def self.revertir(conduce_a_anular)
 		res                 = Response.new
 		CabeceraConduce.transaction do
+			conduce_a_anular.lock!
+			unless conduce_a_anular.estado?
+				res.set_status(HTTP_STATUS_CODE[:conflict])
+				res.add_msg('El conduce ya fue anulado.')
+				return res
+			end
+
 			res_valid         = conduce_a_anular.procesoRevertirConduce
 
 			if res_valid.status_valid
@@ -116,7 +132,7 @@ class CabeceraConduce < ApplicationRecord
 				end
 			else
 				res.add_msgs(res_valid.get_msgs.to_a)
-				res.set_status(HTTP_STATUS.conflict)
+				res.set_status(HTTP_STATUS_CODE[:conflict])
 			end
 
 			transaction_rollback unless res.status_valid

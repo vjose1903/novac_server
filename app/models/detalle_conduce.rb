@@ -1,3 +1,5 @@
+require 'bigdecimal'
+
 class DetalleConduce < ApplicationRecord
   belongs_to :cabecera_conduce
   belongs_to :detalle_factura, optional: true
@@ -6,6 +8,7 @@ class DetalleConduce < ApplicationRecord
 
   validates :articulo,    presence: { :message => "Articulo no puede estar vacío." }
   validates :cantidad,    presence: { :message => "Cantidad no puede estar vacío." }, numericality: { greater_than: 0, :message => "La cantidad debe de ser mayor a 0." }
+  validates :cantidad_en_unidades, presence: { message: "Cantidad en unidades no puede estar vacía." }, numericality: { greater_than: 0, message: "La cantidad en unidades debe ser mayor a 0." }
   validates :unidad,      presence: { :message => "Medida no puede estar vacío." }
 
 
@@ -62,32 +65,62 @@ class DetalleConduce < ApplicationRecord
     res = Response.new
 
     if self.detalle_factura_id
-      detalleFactura              = self.detalle_factura
-      cabeceraFactura             = detalleFactura.cabecera_factura
+      detalle_factura = self.detalle_factura
+      factura = detalle_factura.cabecera_factura
+      if factura.is_adelantada?
+        factura.lock!
+        detalle_factura.with_lock do
+          unless factura.estado?
+            res.add_msg('No se puede despachar una factura adelantada anulada.')
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            return res
+          end
+          unless articulo_id == detalle_factura.articulo_id
+            res.add_msg('El artículo del conduce debe coincidir con el artículo de la factura adelantada.')
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            return res
+          end
 
-      if cabeceraFactura.is_adelantada
-        detalleFactura.retirado   = detalleFactura.retirado + self.cantidad_en_unidades
+          begin
+            evento = Inventario::EventoSalidaFacturaAdelantada.evento_de(factura)
+          rescue Inventario::EventoSalidaFacturaAdelantada::Error => error
+            res.add_msg(error.message)
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            return res
+          end
 
-        unless detalleFactura.save!
-          res.add_msgs(detalleFactura.errors.to_a)
-          res.set_status(HTTP_STATUS_CODE[:conflict])
+          self.evento_salida_factura_adelantada = evento
+
+          begin
+            retirado_despues = Inventario::EventoSalidaFacturaAdelantada.retirado_despues_de_despacho!(detalle_factura, cantidad_en_unidades)
+          rescue Inventario::EventoSalidaFacturaAdelantada::Error => error
+            res.add_msg(error.message)
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            return res
+          end
+
+          detalle_factura.retirado = retirado_despues.to_f
+          detalle_factura.save!
+
+          if evento == 'al_conducir'
+            res_movimiento = MovimientosInventario.movimientos_de_inventario(params, "-", padre.fecha_equivalente.strftime("%d/%m/%Y"), 'conduce', padre)
+            unless res_movimiento.status_valid
+              res.add_msgs(res_movimiento.get_msgs.to_a)
+              res.set_status(HTTP_STATUS_CODE[:conflict])
+            end
+          end
         end
-
+        return res
       end
     end
 
-    if res.status_valid
-      res_movimiento = MovimientosInventario.movimientos_de_inventario(params, "-", padre.fecha_equivalente.strftime("%d/%m/%Y"), 'conduce', padre)
-
-      unless res_movimiento.status_valid
-        res.add_msgs(res_movimiento.get_msgs.to_a)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-      end
-
-      return res
-    else
-      return res
+    res_movimiento = MovimientosInventario.movimientos_de_inventario(params, "-", padre.fecha_equivalente.strftime("%d/%m/%Y"), 'conduce', padre)
+    unless res_movimiento.status_valid
+      res.add_msgs(res_movimiento.get_msgs.to_a)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
     end
+
+    res
   end
 
     # ===================================================================================================================================================
@@ -95,12 +128,38 @@ class DetalleConduce < ApplicationRecord
   def procesoAnularConduceDetalle(conduce)
     res             = Response.new
 
-		res_movimiento  = MovimientosInventario.movimientos_de_inventario(self, "+", DateTime.now.strftime("%d/%m/%Y"), 'conduce', conduce)
+    detalle_factura = self.detalle_factura
+    if detalle_factura&.cabecera_factura&.is_adelantada?
+      factura = detalle_factura.cabecera_factura
+      factura.lock!
+      detalle_factura.with_lock do
+        begin
+          retirado_despues = Inventario::EventoSalidaFacturaAdelantada.retirado_despues_de_anulacion!(detalle_factura, cantidad_en_unidades)
+          evento = Inventario::EventoSalidaFacturaAdelantada.validar_evento!(evento_salida_factura_adelantada)
+        rescue Inventario::EventoSalidaFacturaAdelantada::Error => error
+          res.add_msg(error.message)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
 
-		unless res_movimiento.status_valid
-			res.add_msgs(res_movimiento.get_msgs.to_a)
-			res.set_status(HTTP_STATUS_CODE[:conflict])
-		end
+        detalle_factura.retirado = retirado_despues.to_f
+        detalle_factura.save!
+
+        if evento == 'al_conducir'
+          res_movimiento = MovimientosInventario.movimientos_de_inventario(self, "+", DateTime.now.strftime("%d/%m/%Y"), 'conduce', conduce)
+          unless res_movimiento.status_valid
+            res.add_msgs(res_movimiento.get_msgs.to_a)
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+          end
+        end
+      end
+    else
+      res_movimiento = MovimientosInventario.movimientos_de_inventario(self, "+", DateTime.now.strftime("%d/%m/%Y"), 'conduce', conduce)
+      unless res_movimiento.status_valid
+        res.add_msgs(res_movimiento.get_msgs.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      end
+    end
 
     return res
   end

@@ -141,6 +141,13 @@ class CabeceraFactura < ApplicationRecord
     return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
 
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
+    if cabecera_factura.is_adelantada?
+      begin
+        cabecera_factura.evento_salida_factura_adelantada = Inventario::EventoSalidaFacturaAdelantada.capturar_para_factura!
+      rescue Inventario::EventoSalidaFacturaAdelantada::Error => error
+        return set_error_response(Response.new, error.message)
+      end
+    end
     snapshot_divisa, error_divisa = snapshot_divisa_compra(params, nil, cabecera_factura.fecha_equivalente)
     return set_error_response(Response.new, error_divisa) if error_divisa
     cabecera_factura.assign_attributes(snapshot_divisa)
@@ -962,14 +969,39 @@ class CabeceraFactura < ApplicationRecord
     return res
   end
 
+  def tiene_conduces_activos?
+    detalle_ids = detalle_facturas.pluck(:id)
+    return false if detalle_ids.empty?
+
+    DetalleConduce.joins(:cabecera_conduce)
+      .where(detalle_factura_id: detalle_ids, cabecera_conduces: { estado: true })
+      .exists?
+  end
+
+  def tiene_conduces_relacionados?
+    detalle_ids = detalle_facturas.pluck(:id)
+    return false if detalle_ids.empty?
+
+    DetalleConduce.where(detalle_factura_id: detalle_ids).exists?
+  end
+
     # ====================================================================================================
   def self.verificate_can_update_factura(id)
     res            = Response.new
-    factura        = CabeceraFactura.find_by_id(id)
+    factura        = CabeceraFactura.lock.find_by_id(id)
     last_cuadre    = CuadreCaja.all.last
 
     if factura
       msg_             = nil
+
+      if factura.tiene_conduces_relacionados?
+        mensaje = factura.tiene_conduces_activos? ?
+          'La factura no se puede editar mientras tenga conduces activos. Anule primero los conduces relacionados.' :
+          'La factura no se puede editar porque sus detalles conservan historial de conduces.'
+        res.add_msg(mensaje)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
 
       if last_cuadre.nil? || comparar_fecha(calculateDateUTC(factura[:fecha_equivalente]).to_s, calculateDateUTC(last_cuadre[:fecha_equivalente]).to_s, ">=")
 
@@ -1731,7 +1763,6 @@ class CabeceraFactura < ApplicationRecord
   # =====================================================================================================================
   def self.delete_documentos(params)
     res                 = Response.new
-    res_valid           = Response.new
 
     ids                 = params[:ids].split(',').map(&:to_i)
     documentos          = CabeceraFactura.where(id: ids).includes(CabeceraFactura.models_includes)
@@ -1739,40 +1770,52 @@ class CabeceraFactura < ApplicationRecord
 
     documentos.each do | documento |
       success_deleted   = true
+      res_valid = Response.new
 
-      if documento.tipo != TiposFacturasDescripcion.cotizacion && documento.tipo != TiposFacturasDescripcion.compra.downcase && documento.condicion == 'Crédito' || documento.is_viaje
-        res_valid       = Cliente.calculate_balance_cliente(documento.cliente_id, documento.total_factura, "-")
+      CabeceraFactura.transaction do
+        documento.lock!
+
+        if documento.tiene_conduces_activos?
+          documento.errors.add(:base, 'La factura no se puede anular ni eliminar mientras tenga conduces activos. Anule primero los conduces relacionados.')
+          success_deleted = false
+        elsif params[:tipo] == 'delete' && documento.tiene_conduces_relacionados?
+          documento.errors.add(:base, 'La factura no se puede eliminar físicamente porque sus detalles conservan historial de conduces. Anúlela para preservar el historial.')
+          success_deleted = false
+        end
+
+        if success_deleted && ((documento.tipo != TiposFacturasDescripcion.cotizacion && documento.tipo != TiposFacturasDescripcion.compra.downcase && documento.condicion == 'Crédito') || documento.is_viaje)
+          res_valid = Cliente.calculate_balance_cliente(documento.cliente_id, documento.total_factura, "-")
+          success_deleted = false unless res_valid.status_valid
+        end
+
+        if success_deleted && documento.tipo != TiposFacturasDescripcion.cotizacion
+          preservar_detalles = params[:tipo] == 'anular' && documento.tiene_conduces_relacionados?
+          res_valid = DetalleFactura.proceso_borrar_detalles(documento, preservar_detalles: preservar_detalles)
+          success_deleted = false unless res_valid.status_valid
+        end
+
+        if success_deleted && params[:tipo] == 'anular'
+          if documento.is_viaje
+            documento.movimientos_viaje.to_a.each(&:destroy!)
+            documento.is_viaje = false
+            documento.fecha_viaje = nil
+          end
+          documento.estado = false
+          documento.save!
+          success_deleted = false unless documento.persisted? && !documento.estado
+        elsif success_deleted && params[:tipo] == 'delete'
+          success_deleted = false unless documento.destroy
+        else
+          success_deleted = false
+        end
+
+        raise ActiveRecord::Rollback unless success_deleted
       end
 
-      if res_valid.status_valid
-
-        if documento.tipo != TiposFacturasDescripcion.cotizacion
-          res_valid     = DetalleFactura.proceso_borrar_detalles(documento)
-        end
-
-        if params[:tipo] == 'anular'
-          CabeceraFactura.transaction do
-            if documento.is_viaje
-              documento.movimientos_viaje.to_a.each(&:destroy!)
-              documento.is_viaje = false
-              documento.fecha_viaje = nil
-            end
-            documento.estado = false
-            documento.save!
-          end
-          success_deleted = false unless documento.persisted? && !documento.estado
-
-        elsif params[:tipo] == 'delete'
-          success_deleted   = false unless documento.destroy
-        end
-
-        if success_deleted
-        else
-        end
-        type                = success_deleted ? 'success' : 'error'
-        obj_deleted[type].push(documento)
-
+      if success_deleted
+        obj_deleted[:success].push(documento)
       else
+        res_valid.get_msgs.to_a.each { |message| documento.errors.add(:base, message) }
         obj_deleted[:error].push(documento)
       end
 

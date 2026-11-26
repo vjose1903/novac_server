@@ -89,6 +89,10 @@ class DetalleFactura < ApplicationRecord
   def procesos_detalle(params, cabecera)
     return Response.new if cabecera["tipo"] == TiposFacturasDescripcion.cotizacion
     return Response.new if cabecera["pre_factura"].present? && (!params['is_devuelto'] || params['is_defectuoso'])
+    if ActiveModel::Type::Boolean.new.cast(cabecera["is_adelantada"]) &&
+       !Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(cabecera)
+      return Response.new
+    end
 
     operador = cabecera["pre_factura"].present? ? "+" : operador_inventario(cabecera)
     MovimientosInventario.movimientos_de_inventario(params, operador, cabecera["fecha_equivalente"], "factura", cabecera)
@@ -99,15 +103,23 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.anular_detalles(detalle, documento)
+  def self.anular_detalles(detalle, documento, destruir: true)
     res              = Response.new
     articulo         = detalle.articulo
     operacion        = documento.tipo == TiposFacturasDescripcion.compra.downcase ? '-' : '+'
 
-    mov              = eval "#{articulo.existencia} #{operacion} #{detalle.cantidad_en_unidades.to_f}"
+    reversar_existencia = !documento.is_adelantada? || Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(documento)
 
-    if articulo.update({ existencia: mov }) && !detalle.destroy
-      res.add_msgs(articulo.errors.to_a)
+    if reversar_existencia
+      mov = eval "#{articulo.existencia} #{operacion} #{detalle.cantidad_en_unidades.to_f}"
+      unless articulo.update({ existencia: mov })
+        res.add_msgs(articulo.errors.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+    end
+
+    if destruir && !detalle.destroy
       res.add_msgs(detalle.errors.to_a)
       res.set_status(HTTP_STATUS_CODE[:conflict])
     end
@@ -118,6 +130,8 @@ class DetalleFactura < ApplicationRecord
   # ===================================================================================================================================================
   def self.proceso_editar_detalles(factura_nueva, factura_original)
     res                = Response.new
+    factura_nueva['is_adelantada'] = factura_original.is_adelantada
+    factura_nueva['evento_salida_factura_adelantada'] = factura_original.evento_salida_factura_adelantada
 
     factura_original.detalle_facturas.each do |detalle|
       res_anular       = DetalleFactura.anular_detalles(detalle, factura_original)
@@ -133,11 +147,18 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.proceso_borrar_detalles(documento)
-
-    documento.detalle_facturas.each do |detalle|
-      DetalleFactura.anular_detalles(detalle, documento)
+  def self.proceso_borrar_detalles(documento, preservar_detalles: false)
+    res = Response.new
+    if documento.tiene_conduces_activos?
+      res.add_msg('La factura tiene conduces activos y no puede anularse hasta que se anulen primero los conduces.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
     end
 
+    documento.detalle_facturas.each do |detalle|
+      res = DetalleFactura.anular_detalles(detalle, documento, destruir: !preservar_detalles)
+      return res unless res.status_valid
+    end
+    res
   end
 end

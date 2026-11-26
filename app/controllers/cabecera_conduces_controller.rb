@@ -44,6 +44,13 @@ class CabeceraConducesController < ApplicationController
 
   # DELETE /cabecera_conduces/1
   def destroy
+    if @cabecera_conduce.detalle_conduces.exists?
+      resultado = Response.new
+      resultado.add_msg('No se puede eliminar físicamente un conduce con movimientos de inventario. Anúlelo para registrar la reversión.')
+      resultado.set_status(HTTP_STATUS_CODE[:conflict])
+      return resultado.send_response self
+    end
+
     resultado = borrar_entidad(@cabecera_conduce)
     resultado.send_response self
   end

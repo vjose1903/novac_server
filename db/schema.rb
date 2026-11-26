@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_210000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_220000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -108,6 +108,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_210000) do
     t.float "balance"
     t.float "devuelta"
     t.boolean "is_adelantada"
+    t.string "evento_salida_factura_adelantada"
     t.boolean "is_nota"
     t.boolean "is_viaje"
     t.boolean "tiene_nota"
@@ -701,6 +702,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_210000) do
     t.bigint "cabecera_conduce_id"
     t.bigint "detalle_factura_id"
     t.bigint "articulo_id"
+    t.string "evento_salida_factura_adelantada"
     t.float "cantidad"
     t.float "cantidad_en_unidades"
     t.string "unidad"
