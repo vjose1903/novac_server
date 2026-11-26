@@ -3,16 +3,16 @@ module Contabilidad
     SINGLETON_LOCK_KEY = 'configuracion_cierre_anual_principal'.freeze
     POLITICAS = {
       fecha_reverso: [
-        { value: 'periodo_original', label: 'Fechar el reverso dentro del ejercicio que se está cerrando.', example: 'Al cerrar 2025, el reverso queda fechado el 31/12/2025.' },
-        { value: 'siguiente_periodo_abierto', label: 'Fechar el reverso en el primer período abierto posterior al ejercicio.', example: 'Si enero de 2027 es el siguiente período abierto, se usa el 01/01/2027.' }
+        { value: 'periodo_original', label: 'Reabrir el período original y registrar allí el reverso.', example: 'Al cerrar 2025, se reabre diciembre y el reverso se fecha el 31/12/2025.' },
+        { value: 'siguiente_periodo_abierto', label: 'Registrar un ajuste en el primer período abierto posterior, sin reabrir el ejercicio histórico.', example: 'Si enero de 2027 es el siguiente período abierto, el ajuste se registra el 01/01/2027 y 2025 permanece cerrado.' }
       ],
       tratamiento_dimensiones: [
-        { value: 'por_entidad', label: 'Conservar la entidad vinculada a cada línea (`entidad_type` e `entidad_id`).', example: 'Dos clientes que comparten una cuenta permanecen identificados por separado en las líneas del cierre.' },
+        { value: 'por_entidad', label: 'Conservar `entidad_type` e `entidad_id` en cada línea y en su reverso.', example: 'Si dos clientes comparten una cuenta, el cierre y su reverso mantienen cada saldo ligado al mismo cliente.' },
         { value: 'consolidado', label: 'Agrupar por cuenta y dejar vacíos `entidad_type` e `entidad_id`.', example: 'Los saldos de dos entidades que comparten una cuenta se presentan juntos en una línea consolidada.' }
       ],
       nominal_inactiva: [
         { value: 'incluir_saldo', label: 'Incluir cuentas nominales inactivas que conserven saldo.', example: 'Una cuenta de ingreso inactiva con saldo se incluye en el asiento de cierre.' },
-        { value: 'bloquear_con_saldo', label: 'Detener el cierre si una cuenta nominal inactiva conserva saldo.', example: 'El sistema identifica la cuenta inactiva para que se resuelva su saldo antes del cierre.' }
+        { value: 'bloquear_con_saldo', label: 'Detener el cierre si una cuenta nominal inactiva tiene saldo distinto de cero.', example: 'El sistema identifica la cuenta inactiva con saldo para que se resuelva antes del cierre.' }
       ]
     }.freeze
     POLICY_FIELDS = %i[fecha_reverso tratamiento_dimensiones nominal_inactiva].freeze
