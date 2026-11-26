@@ -61,6 +61,7 @@ module Contabilidad
 
       fecha = periodo.fecha_cierre
       raise ErrorCierre, 'El período fiscal no tiene fecha de cierre.' unless fecha
+      validar_saldo_acumulado_puente!(configuracion.cuenta_puente, fecha)
       cuentas, lineas_nominales, lineas_acumulacion = generar_lineas_cierre(periodo, configuracion)
       snapshot = snapshot_configuracion(configuracion, cuentas)
       operacion = crear_operacion!(periodo, snapshot, nil, fecha)
@@ -322,6 +323,28 @@ module Contabilidad
       resumen = descripciones.first(8).join('; ')
       resumen += "; y #{descripciones.length - 8} más" if descripciones.length > 8
       raise ErrorCierre, "No se puede cerrar con selección manual: hay saldos en cuentas nominales fuera de la selección (#{resumen}). Amplíe la selección o regularice esos saldos."
+    end
+
+    def validar_saldo_acumulado_puente!(cuenta, fecha_corte)
+      raise ErrorCierre, 'La cuenta puente configurada no existe.' unless cuenta
+
+      movimientos = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+        .where(cuenta_contable_auxiliar_id: cuenta.id)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true })
+        .where('cabezas_asientos_contables.fecha_equivalente <= ?', fecha_corte)
+      importe_neto = Arel.sql(<<~SQL.squish)
+        COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito::numeric, 0::numeric)
+        - COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito::numeric, 0::numeric)
+      SQL
+      saldo = importe_contable(movimientos.sum(importe_neto))
+      raise ErrorCierre, 'La cuenta puente contiene importes no finitos.' unless saldo.finite?
+      return if saldo.zero?
+
+      raise ErrorCierre, "La cuenta puente #{cuenta.codigo} - #{cuenta.descripcion} tiene un saldo acumulado de #{saldo.to_s('F')}. Regularice ese saldo o elija una cuenta puente vacía antes de cerrar."
+    end
+
+    def importe_contable(valor)
+      valor.nil? ? BigDecimal('0') : BigDecimal(valor.to_s)
     end
 
     def saldos_por_cuenta(periodo, cuentas, politica_dimensiones)

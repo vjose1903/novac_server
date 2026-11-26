@@ -76,6 +76,43 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
       detalle_cierre.update!(cabeza_asiento_contable_id: asiento_regular_id, valor_debito: BigDecimal('1'))
     end
     assert_raises(ActiveRecord::RecordNotDestroyed) { detalle_cierre.destroy! }
+
+    assert_equal BigDecimal('0'), saldo_puente_hasta(Date.new(2026, 12, 31))
+    DetallePeriodoFiscal.find_by!(periodo_fiscal_id: @periodo_id).update!(diciembre: false)
+    segundo_cierre = servicio.ejecutar(periodo_id: @periodo_id, accion: 'close_year', actor: User.find(@usuario_id), motivo: 'Re cierre tras reverso', request_key: 'close-2026-after-reopen')
+    assert_equal 'cerrado', segundo_cierre.estado
+    assert_equal BigDecimal('0'), saldo_puente_hasta(Date.new(2026, 12, 31))
+  end
+
+  test 'bloquea si la cuenta puente tiene saldo acumulado validado de ejercicios anteriores' do
+    ahora = Time.current
+    periodo_anterior_id = PeriodoFiscal.insert_all!([{
+      fecha_inicio: Date.new(2025, 1, 1), fecha_cierre: Date.new(2025, 12, 31), estado: true, is_open: false,
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    crear_movimiento_puente(periodo_anterior_id, Date.new(2025, 11, 30), 'debito', 25)
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      cerrar_periodo_original('close-with-prior-bridge-balance')
+    end
+
+    assert_includes error.message, 'P-'
+    assert_includes error.message, 'saldo acumulado de 25.0'
+    assert_includes error.message, 'cuenta puente vacía'
+    assert_equal 0, CierreAnual.count
+    assert_equal 0, CabezaAsientoContable.where(periodo_fiscal_id: @periodo_id, tipo: AsientoContable.cierre_anual).count
+  end
+
+  test 'bloquea si existe un movimiento ajeno validado en la cuenta puente durante el ejercicio' do
+    crear_movimiento_puente(@periodo_id, Date.new(2026, 5, 15), 'credito', 12.5)
+
+    error = assert_raises(Contabilidad::CierreAnual::ErrorCierre) do
+      cerrar_periodo_original('close-with-current-bridge-movement')
+    end
+
+    assert_includes error.message, 'saldo acumulado de -12.5'
+    assert_equal 0, CierreAnual.count
+    assert_equal 0, CabezaAsientoContable.where(periodo_fiscal_id: @periodo_id, tipo: AsientoContable.cierre_anual).count
   end
 
   test 'el reverso conserva la cuenta control original aunque la auxiliar cambie de padre' do
@@ -410,6 +447,40 @@ class ContabilidadCierreAnualTest < ActiveSupport::TestCase
         valor_debito: efectivo_debito, valor_credito: efectivo_credito, valor_debito_decimal: efectivo_debito, valor_credito_decimal: efectivo_credito,
         created_at: ahora, updated_at: ahora }
     ])
+  end
+
+  def crear_movimiento_puente(periodo_id, fecha, lado, monto)
+    ahora = Time.current
+    asiento_id = CabezaAsientoContable.insert_all!([{
+      usuario_creador_id: @usuario_id, periodo_fiscal_id: periodo_id, tipo: AsientoContable.manual,
+      fecha_equivalente: fecha, estado: true, is_validated: true, codigo: "TEST-PUENTE-#{SecureRandom.hex(4)}",
+      created_at: ahora, updated_at: ahora
+    }], returning: %w[id]).rows.first.first
+    debito_puente = lado == 'debito' ? monto : nil
+    credito_puente = lado == 'credito' ? monto : nil
+    debito_efectivo = lado == 'credito' ? monto : nil
+    credito_efectivo = lado == 'debito' ? monto : nil
+    DetalleAsientoContable.insert_all!([
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @puente_id, cuenta_contable_control_id: @control_real_id,
+        valor_debito: debito_puente, valor_credito: credito_puente, valor_debito_decimal: debito_puente, valor_credito_decimal: credito_puente,
+        created_at: ahora, updated_at: ahora },
+      { cabeza_asiento_contable_id: asiento_id, cuenta_contable_auxiliar_id: @efectivo_id, cuenta_contable_control_id: @control_real_id,
+        valor_debito: debito_efectivo, valor_credito: credito_efectivo, valor_debito_decimal: debito_efectivo, valor_credito_decimal: credito_efectivo,
+        created_at: ahora, updated_at: ahora }
+    ])
+  end
+
+  def saldo_puente_hasta(fecha_corte)
+    movimientos = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+      .where(cuenta_contable_auxiliar_id: @puente_id)
+      .where(cabezas_asientos_contables: { estado: true, is_validated: true })
+      .where('cabezas_asientos_contables.fecha_equivalente <= ?', fecha_corte)
+      .pluck(:valor_debito_decimal, :valor_credito_decimal, :valor_debito, :valor_credito)
+    movimientos.sum(BigDecimal('0')) do |debito_decimal, credito_decimal, debito_float, credito_float|
+      debito = BigDecimal((debito_decimal.nil? ? debito_float || 0 : debito_decimal).to_s)
+      credito = BigDecimal((credito_decimal.nil? ? credito_float || 0 : credito_decimal).to_s)
+      debito - credito
+    end
   end
 
   def crear_usuario(ahora, token)
