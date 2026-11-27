@@ -23,6 +23,7 @@ module Contabilidad
 
         fecha = factura.fecha_equivalente&.to_date
         raise ReglaIncompletaError, ['La factura no tiene una fecha equivalente persistida válida.'] unless fecha
+        factor_conversion = factor_conversion_para!(factura, evento_key, fecha)
 
         tercero = evento_key == 'factura_venta' ? factura.cliente : factura.suplidor
         unless tercero&.persisted?
@@ -40,6 +41,7 @@ module Contabilidad
           origen_type: 'CabeceraFactura',
           origen_id: factura.id,
           revision: 1,
+          conversion_factor: factor_conversion,
           importes: {
             total: factura.total_factura,
             itbis: factura.itbis,
@@ -73,6 +75,12 @@ module Contabilidad
             descuento: decimal(factura.descuento),
             tercero: { type: tercero.class.base_class.name, id: tercero.id, nombre: nombre_tercero(tercero) }
           },
+          conversion: {
+            moneda_funcional_factor: decimal(factor_conversion),
+            divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
+            tasa_cambio_id: factura.tasa_cambio_id,
+            tasa_fecha_aplicada: factura.tasa_fecha_aplicada
+          },
           periodo: periodo.except(:mensaje),
           puede_contabilizar: bloqueo.nil?,
           bloqueo: bloqueo,
@@ -94,10 +102,12 @@ module Contabilidad
         if tipo == 'venta' && TIPOS_VENTA.include?(tipo_key)
           'factura_venta'
         elsif tipo == 'compra' && TIPOS_COMPRA.include?(tipo_key)
-          return 'factura_compra' if factura.condicion.to_s.casecmp('Crédito').zero?
+          if factura.condicion.to_s.casecmp('Crédito').zero?
+            return factura.divisa&.is_principal == true ? 'factura_compra' : 'factura_compra_credito_extranjera'
+          end
           return 'factura_compra_contado_efectivo' if compra_contado_efectivo?(factura)
 
-          raise ReglaIncompletaError, ['La previsualización de compras solo está disponible para compras a crédito o compras locales de contado pagadas íntegramente en efectivo.']
+          raise ReglaIncompletaError, ['La previsualización de compras solo está disponible para crédito local, crédito extranjero o contado local pagado íntegramente en efectivo.']
         else
           raise ReglaIncompletaError, ['El documento no corresponde a una factura de venta o compra contabilizable. Cotizaciones, pre-facturas, notas y devoluciones requieren su propio flujo.']
         end
@@ -107,6 +117,39 @@ module Contabilidad
         factura.condicion.to_s.casecmp('Contado').zero? &&
           factura.divisa&.is_principal == true &&
           MetodoDePago.contado_en_efectivo_completo?(factura.metodos_de_pago.reload, factura.total_factura)
+      end
+
+      def factor_conversion_para!(factura, evento_key, fecha)
+        return BigDecimal('1') unless evento_key.start_with?('factura_compra')
+
+        divisa = factura.divisa
+        raise ReglaIncompletaError, ['La compra no conserva una divisa histórica activa.'] unless divisa&.estado
+
+        if evento_key == 'factura_compra_credito_extranjera'
+          unless factura.condicion.to_s.casecmp('Crédito').zero? && !divisa.is_principal
+            raise ReglaIncompletaError, ['La regla extranjera solo aplica a compras a crédito en una divisa no principal.']
+          end
+
+          tasa = decimal_tasa!(factura.tasa_aplicada)
+          unless factura.tasa_cambio_id.present? && factura.tasa_fecha_aplicada&.to_date == fecha && factura.divisa_codigo_snapshot.present?
+            raise ReglaIncompletaError, ['La compra extranjera no conserva su divisa, fecha y tasa histórica completas.']
+          end
+          tasa
+        else
+          unless divisa.is_principal && factura.tasa_aplicada.to_d == BigDecimal('1')
+            raise ReglaIncompletaError, ['La compra local debe conservar moneda principal y tasa histórica igual a 1.']
+          end
+          BigDecimal('1')
+        end
+      end
+
+      def decimal_tasa!(value)
+        tasa = BigDecimal(value.to_s)
+        raise ReglaIncompletaError, ['La tasa histórica de la compra extranjera debe ser finita y mayor que cero.'] unless tasa.finite? && tasa.positive?
+
+        tasa
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['La compra extranjera no conserva una tasa histórica válida.']
       end
 
       private

@@ -20,8 +20,9 @@ module Contabilidad
 
       # Devuelve una propuesta ordenada; no crea ni publica el asiento.
       # `contexto` admite :entidad y metadatos de tercero/documento para trazabilidad futura.
-      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, previsualizacion: false)
+      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, conversion_factor: BigDecimal('1'), previsualizacion: false)
         fecha = fecha.to_date
+        conversion_factor = validar_factor_conversion!(conversion_factor)
         unless (previsualizacion || plantilla&.estado) && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
           raise ReglaIncompletaError, ['No existe una plantilla activa vigente para la fecha del evento.']
         end
@@ -48,14 +49,14 @@ module Contabilidad
           if ambito(linea) == 'detalle'
             detalles_contexto.map do |detalle|
               articulo = detalle.articulo
-              monto = resolver_importe!(linea, importes, detalle)
+              monto = resolver_importe!(linea, importes, detalle, conversion_factor)
               next if omitir_linea?(linea, monto)
 
               contexto_linea = contexto.merge(entidad: articulo, origen_detalle: detalle)
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)
             end.compact
           else
-            monto = resolver_importe!(linea, importes)
+            monto = resolver_importe!(linea, importes, nil, conversion_factor)
             next [] if omitir_linea?(linea, monto)
 
             [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id)]
@@ -100,17 +101,27 @@ module Contabilidad
         value(linea, :ambito).presence || 'documento'
       end
 
-      def resolver_importe!(linea, importes, detalle = nil)
+      def resolver_importe!(linea, importes, detalle = nil, conversion_factor = BigDecimal('1'))
         monto = @importe_resolver.resolver(
           key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle,
           omitir_si_cero: value(linea, :omitir_si_cero) == true
-        )
+        ) * conversion_factor
         if monto.zero? && value(linea, :omitir_si_cero) == true
           return BigDecimal('0')
         end
         raise ReglaIncompletaError, ["El importe de la línea #{value(linea, :orden)} debe ser mayor que cero."] unless monto.positive?
 
         monto
+      end
+
+      def validar_factor_conversion!(factor)
+        decimal = BigDecimal(factor.to_s)
+        unless decimal.finite? && decimal.positive?
+          raise ReglaIncompletaError, ['El factor histórico de conversión a moneda funcional debe ser finito y mayor que cero.']
+        end
+        decimal
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['El factor histórico de conversión a moneda funcional no es válido.']
       end
 
       def omitir_linea?(linea, monto)

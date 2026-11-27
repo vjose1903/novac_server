@@ -682,28 +682,30 @@ class CabeceraFactura < ApplicationRecord
     credito = factura.condicion.to_s.downcase == 'crédito'
     contado_efectivo = compra_contado_efectivo?(factura)
     divisa_principal = factura.divisa
-    unless credito || contado_efectivo
-      mensajes << 'AVISO: la compra quedó sin asiento automático; solo está integrado el crédito local y el contado local pagado íntegramente en efectivo.'
-    end
-
     unless divisa_principal&.estado
-      mensajes << 'AVISO: no se pudo confirmar la moneda principal de la compra; quedó sin asiento automático.'
+      mensajes << 'AVISO: no se pudo confirmar una divisa activa para la compra; quedó sin asiento automático.'
       return mensajes
     end
-    unless divisa_principal.is_principal
-      mensajes << 'AVISO: la compra en moneda extranjera quedó sin asiento automático; ese flujo aún no está integrado.'
-      return mensajes
-    end
-    return mensajes unless credito || contado_efectivo
 
-    unless factura.tasa_aplicada.to_d == BigDecimal('1')
-      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura está en la moneda principal, pero su tasa histórica no es 1; no se puede contabilizar con seguridad.']
+    evento_key = if divisa_principal.is_principal
+      unless credito || contado_efectivo
+        mensajes << 'AVISO: la compra quedó sin asiento automático; solo está integrado el crédito local y el contado local pagado íntegramente en efectivo.'
+        return mensajes
+      end
+      unless factura.tasa_aplicada.to_d == BigDecimal('1')
+        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura está en la moneda principal, pero su tasa histórica no es 1; no se puede contabilizar con seguridad.']
+      end
+      contado_efectivo ? 'factura_compra_contado_efectivo' : 'factura_compra'
+    elsif credito
+      'factura_compra_credito_extranjera'
+    else
+      mensajes << 'AVISO: la compra en moneda extranjera no es a crédito; ese flujo queda sin asiento automático.'
+      return mensajes
     end
 
     fecha = factura.fecha_equivalente&.to_date
     raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura de compra no tiene una fecha efectiva válida para contabilizar.'] unless fecha
 
-    evento_key = contado_efectivo ? 'factura_compra_contado_efectivo' : 'factura_compra'
     plantillas = PlantillaAsientoAutomatico.vigente(evento_key, fecha).limit(2).to_a
     if plantillas.empty?
       mensajes << "AVISO: la factura quedó sin asiento automático porque no hay una regla #{evento_key} publicada y vigente."
@@ -735,7 +737,8 @@ class CabeceraFactura < ApplicationRecord
         itbis: factura.itbis,
         descuento_valor: factura.descuento
       },
-      contexto: { tercero: tercero, entidad: tercero, detalles: detalles }
+      contexto: { tercero: tercero, entidad: tercero, detalles: detalles },
+      conversion_factor: previsualizacion.fetch(:conversion).fetch(:moneda_funcional_factor)
     )
     asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
       propuesta: propuesta,

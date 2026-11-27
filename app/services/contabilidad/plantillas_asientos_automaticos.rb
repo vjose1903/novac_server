@@ -14,6 +14,12 @@ module Contabilidad
         version: 1,
         nombre: 'Factura de compra de contado en efectivo',
         descripcion: 'Borrador inicial para compras locales pagadas íntegramente en efectivo. El contador debe completar y revisar las cuentas antes de publicar.'
+      },
+      {
+        key: 'factura_compra_credito_extranjera',
+        version: 1,
+        nombre: 'Factura de compra a crédito en moneda extranjera',
+        descripcion: 'Borrador inicial para compras extranjeras a crédito. El contador debe elegir las cuentas en moneda funcional y revisar la regla antes de publicar.'
       }
     ].freeze
 
