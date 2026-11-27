@@ -65,6 +65,7 @@ Rails.application.routes.draw do
   put '/configuracion_cierre_anual' => 'configuraciones_cierres_anuales#update'
   get '/configuracion_inventario_costeo' => 'configuraciones_inventario_costeo#show'
   put '/configuracion_inventario_costeo' => 'configuraciones_inventario_costeo#update'
+  get '/diagnostico_conciliacion_inventario' => 'diagnosticos_inventario#conciliacion'
   get '/apertura_inventario' => 'aperturas_inventarios#show'
   post '/apertura_inventario' => 'aperturas_inventarios#create'
   put '/apertura_inventario/:id' => 'aperturas_inventarios#update'

@@ -10,8 +10,17 @@ La política de costeo decidida para el sistema es promedio ponderado móvil. No
 
 - `GET /configuracion_inventario_costeo`: requiere sesión y `configuracion_inventario_costeo_read_one`.
 - `PUT /configuracion_inventario_costeo`: requiere sesión y `configuracion_inventario_costeo_update`.
+- `GET /diagnostico_conciliacion_inventario`: requiere sesión y el permiso independiente `diagnostico_conciliacion_inventario_read_all`.
 - No se acepta `X-Empresa-Id` como selector para este singleton; el header se ignora y no cambia qué configuración se lee o escribe.
 - El seed declara el permiso `configuracion_inventario_costeo` con `read_one` y `update`.
+
+## Diagnóstico de conciliación física y valorizada
+
+`GET /diagnostico_conciliacion_inventario` es de solo lectura. Sin `articulo_id`, devuelve una página de artículos inventariables (por defecto 50, máximo 100) con búsqueda opcional `q`, existencia física y saldo valorizado registrado, además del total de movimientos de cada ledger. Con `articulo_id`, devuelve ese resumen y dos listas de movimientos paginadas por separado en su metadato, usando `page` (de 1 a 1.000.000) y `per_page` compartidos. Las páginas fuera del total devuelven registros vacíos sin ejecutar consultas con `OFFSET`. La acción requiere el permiso separado `diagnostico_conciliacion_inventario_read_all`.
+
+Solo se marca `vinculado` cuando artículo, fuente polimórfica, detalle, cantidad base y dirección/acción coinciden exactamente entre ledgers, y existe una única contraparte a cada lado. Los duplicados ambiguos quedan `no_verificable`; no se elige ni reutiliza una fila para varias contrapartes. Las reversas no se emparejan todavía: quedan `no_verificable` hasta que exista una verificación del vínculo entre sus movimientos originales. Los movimientos físicos identificados como legacy se muestran como `legado`. Una entrada física de compra sin contraparte valorizada exacta se marca `sin_contraparte_valorizada` únicamente si conserva fuente y detalle estructurados de una factura de compra y los registros confirman el mismo artículo. Los demás casos sin una relación verificable se muestran como `no_verificable`; no se emparejan por fecha, texto ni similitud de cantidad.
+
+El endpoint no estima costos ni modifica saldos o movimientos. No se puede conciliar completamente mientras las salidas de ventas/COGS y la valorización de notas de crédito estén sin integrar. Las aperturas físicas legacy o sin vínculo estructurado con su detalle también quedan `no_verificable`, aun cuando exista un movimiento valorizado de apertura para el artículo.
 
 ## Opciones persistidas
 
