@@ -5,6 +5,7 @@ class Nota < ApplicationRecord
 
   belongs_to :cliente, optional: true
   belongs_to :user
+  belongs_to :usuario_anulador, class_name: 'User', foreign_key: :anulada_por_id, optional: true
   belongs_to :tipo_factura
 
   has_many :facturas_aplicadas,      dependent: :destroy
@@ -110,14 +111,11 @@ class Nota < ApplicationRecord
       else
         'failed'
       end
-      message = state == 'uncertain' ?
-        'DGII pudo haber recibido esta nota, pero su resultado no es confirmable. El sistema no la reenviará; revise el estado con DGII o soporte.' : nil
       begin
         finalize_nota_request!(
           request: request,
           state: state,
           response: res,
-          message: message,
           record_id: (@nota_created_locally&.id && Nota.exists?(id: @nota_created_locally.id)) ? @nota_created_locally.id : 0
         )
       rescue StandardError => receipt_error
@@ -702,10 +700,276 @@ class Nota < ApplicationRecord
   # ===================================================================================================================================================
   def self.anular_nota(params)
     res = Response.new
-    res.add_msg('Esta funcion aun no esta implementada.')
-    res.set_status(HTTP_STATUS_CODE[:conflict])
-    return res
+    nota_id = params[:id] || params.dig(:nota, :id)
+    idempotency_key = nil
+    actor = get_current_user
+    actor_id = actor.respond_to?(:id) ? actor.id : (actor.respond_to?(:[]) ? (actor[:id] || actor['id']) : nil)
+
+    begin
+      idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :nota)
+      reason = (params[:motivo_anulacion] || params.dig(:nota, :motivo_anulacion)).to_s.strip
+      raise Inventario::Idempotency::Error, 'Debe indicar el motivo de la anulación.' if reason.blank?
+      raise Inventario::Idempotency::Error, 'No se pudo identificar al usuario que solicita la anulación.' if actor_id.blank?
+
+      fingerprint = Inventario::Idempotency.fingerprint(
+        'nota_id' => nota_id.to_i,
+        'motivo_anulacion' => reason,
+        'actor_id' => actor_id.to_i
+      )
+    rescue Inventario::Idempotency::Error => error
+      res.add_msg(error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    begin
+      Nota.transaction do
+        Inventario::Ledger.lock!
+        receipt = Inventario::Idempotency.find_request!(
+          entity_type: 'nota', action: 'cancel', key: idempotency_key, fingerprint: fingerprint
+        )
+        if receipt
+          res = replay_nota_cancellation_request(receipt)
+          next
+        end
+
+        nota = Nota.lock.find_by(id: nota_id)
+        raise ActiveRecord::RecordNotFound, 'No se encontró la nota solicitada.' unless nota
+        if nota.anulada_at.present?
+          raise Inventario::Idempotency::Conflict, 'La nota ya está anulada.'
+        end
+        unless nota.estado
+          raise Inventario::Idempotency::Conflict, 'La nota no está activa y no se puede anular desde este flujo.'
+        end
+        validate_nota_cancellation_scope!(nota)
+
+        aplicaciones = FacturaAplicada.where(nota_id: nota.id).order(:cabecera_factura_id, :id).to_a
+        raise Inventario::Idempotency::Conflict, 'La nota no tiene facturas aplicadas para revertir.' if aplicaciones.empty?
+
+        factura_ids = aplicaciones.map(&:cabecera_factura_id).uniq.sort
+        facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.to_a
+        raise Inventario::Idempotency::Conflict, 'Una factura aplicada a la nota ya no existe.' unless facturas.map(&:id) == factura_ids
+        facturas_por_id = facturas.index_by(&:id)
+
+        aplicaciones = FacturaAplicada.where(nota_id: nota.id).order(:cabecera_factura_id, :id).lock.to_a
+        unless aplicaciones.map(&:cabecera_factura_id).uniq.sort == factura_ids
+          raise Inventario::Idempotency::Conflict, 'Las facturas aplicadas cambiaron durante la anulación.'
+        end
+
+        detalles_nota = DetalleFacturaNota.where(factura_aplicada_id: aplicaciones.map(&:id)).order(:id).lock.to_a
+        detalles_origen_ids = detalles_nota.map(&:detalle_factura_id).uniq.sort
+        detalles_origen = DetalleFactura.where(id: detalles_origen_ids).order(:id).lock.to_a
+        raise Inventario::Idempotency::Conflict, 'Un detalle de factura aplicado a la nota ya no existe.' unless detalles_origen.map(&:id) == detalles_origen_ids
+        detalles_origen_por_id = detalles_origen.index_by(&:id)
+        detalles_nota.each do |detalle|
+          source_detail = detalles_origen_por_id[detalle.detalle_factura_id]
+          unless source_detail && source_detail.articulo_id == detalle.articulo_id &&
+                 source_detail.cabecera_factura_id == detalle.factura_aplicada.cabecera_factura_id
+            raise Inventario::Idempotency::Conflict, 'Una línea de la nota no coincide exactamente con el detalle de factura que originó la aplicación.'
+          end
+        end
+
+        credit_note = nota.tipo_factura_id.to_i == TiposNotasId.credito
+        reversals = credit_note ? lock_note_source_movements!(nota, detalles_nota) : []
+
+        cliente = Cliente.lock.find_by(id: nota.cliente_id) if nota.cliente_id
+        raise Inventario::Idempotency::Conflict, 'El cliente asociado a la nota ya no existe.' if nota.cliente_id && !cliente
+        validate_nota_cancellation_balances!(nota, cliente, aplicaciones, facturas_por_id)
+        fecha_anulacion = Time.current
+
+        # Reverse stock first, then balances. Any failed reversal rolls back the
+        # full cancellation, including its durable idempotency receipt.
+        reversals.each do |detalle, movimiento_origen|
+          articulo = detalle.articulo
+          fingerprint_movimiento = Inventario::Idempotency.fingerprint(
+            {
+              nota_id: nota.id,
+              detalle_factura_nota_id: detalle.id,
+              movimiento_origen_id: movimiento_origen.id,
+              motivo_anulacion: reason,
+              actor_id: actor_id.to_i
+            }
+          )
+          movimiento_response = MovimientosInventario.movimientos_de_inventario(
+            {
+              'articulo_id' => articulo.id,
+              'cantidad' => movimiento_origen.cantidad,
+              'cantidad_en_unidades' => movimiento_origen.cantidad_en_unidades,
+              'medida' => movimiento_origen.medida,
+              'motivo' => reason
+            },
+            '-', fecha_anulacion, TiposNotas.credito, nota,
+            origen: nota,
+            detalle_origen: detalle,
+            reversa_de: movimiento_origen,
+            evento: 'nota_credito_anulacion',
+            request_key: "nota:cancel:#{idempotency_key}:movimiento:#{movimiento_origen.id}",
+            request_fingerprint: fingerprint_movimiento
+          )
+          unless movimiento_response.status_valid
+            raise Inventario::Idempotency::Conflict, movimiento_response.get_msgs.to_a.join(' ').presence || 'No se pudo revertir el movimiento de inventario de la nota.'
+          end
+        end
+
+        if cliente
+          operador_cliente = credit_note ? '+' : '-'
+          cliente_response = Cliente.calculate_balance_cliente(cliente.id, nota.total.to_d.abs, operador_cliente)
+          unless cliente_response.status_valid
+            raise Inventario::Idempotency::Conflict, cliente_response.get_msgs.to_a.join(' ').presence || 'No se pudo revertir el balance del cliente.'
+          end
+        end
+
+        nota.update!(estado: false, anulada_at: fecha_anulacion, anulada_por_id: actor_id.to_i, motivo_anulacion: reason)
+
+        aplicaciones.each do |aplicacion|
+          factura = facturas_por_id.fetch(aplicacion.cabecera_factura_id)
+          if !factura.is_contado || (factura.is_viaje && !factura.pagada)
+            monto = aplicacion.total.to_d.abs
+            balance = (factura.balance || 0).to_d
+            factura.balance = (credit_note ? balance + monto : balance - monto).truncate(2).to_f
+          end
+
+          recalcular_estado_factura_tras_anulacion!(factura)
+          factura.tiene_nota = FacturaAplicada.joins(:nota)
+            .where(cabecera_factura_id: factura.id, notas: { estado: true })
+            .where.not(notas: { id: nota.id }).exists?
+          factura.save!
+        end
+
+        data = {
+          id: nota.id,
+          estado: false,
+          anulada_at: nota.anulada_at,
+          anulada_por_id: nota.anulada_por_id,
+          motivo_anulacion: nota.motivo_anulacion
+        }
+        res.set_data(data)
+        Inventario::Idempotency.store_request!(
+          entity_type: 'nota', action: 'cancel', key: idempotency_key, fingerprint: fingerprint,
+          record_id: nota.id, actor_id: actor_id.to_i,
+          response_payload: { state: 'succeeded', status: res.get_status, data: res.get_data, msg: res.get_msgs }
+        )
+      end
+    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict, Inventario::Ledger::Error,
+           ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
+      res = Response.new
+      res.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    rescue StandardError => error
+      Rails.logger.error("No se pudo anular nota #{nota_id}: #{error.message}")
+      res = Response.new
+      res.add_msg('No se pudo anular la nota; no se aplicaron cambios.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    end
+
+    res
   end
+
+  def self.validate_nota_cancellation_scope!(nota)
+    electronic_types = [TiposNotasId.credito_electronica, TiposNotasId.debito_electronica].compact
+    if electronic_types.include?(nota.tipo_factura_id) || nota.serie == SerieFactura.electronica
+      raise Inventario::Idempotency::Conflict, 'Las notas electrónicas deben anularse mediante el flujo fiscal de DGII; ese flujo aún no está disponible.'
+    end
+
+    create_receipt = Inventario::IdempotencyRequest.find_by(
+      entity_type: 'nota', action: 'create', record_id: nota.id
+    )
+    create_payload = create_receipt&.response_payload || {}
+    create_state = create_payload['state']
+    if %w[pending uncertain].include?(create_state)
+      raise Inventario::Idempotency::Conflict, 'La nota tiene una solicitud fiscal pendiente o incierta y no se puede anular hasta confirmar su estado.'
+    end
+
+    receipt_data = create_payload['data'].is_a?(Hash) ? create_payload['data'] : {}
+    receipt_dgii_fields = %w[trackId fecha_hora_firma security_code xml_file_name qr_url_dgii].
+      any? { |field| receipt_data[field].present? }
+    dgii_fields = %w[trackId fecha_hora_firma security_code xml_file_name qr_url_dgii is_aceptada dgii_message].
+      any? { |field| nota[field].present? }
+    if dgii_fields || receipt_dgii_fields
+      raise Inventario::Idempotency::Conflict, 'La nota contiene estado o evidencia de DGII y no puede anularse desde el flujo local.'
+    end
+  end
+
+  def self.lock_note_source_movements!(nota, detalles_nota)
+    positive_details = detalles_nota.select do |detalle|
+      raise Inventario::Idempotency::Conflict, 'Una nota de crédito legacy no conserva la cantidad devuelta en unidad base.' if detalle.cantidad_en_unidades.blank?
+
+      detalle.cantidad_en_unidades.to_d.positive?
+    end
+    return [] if positive_details.empty?
+
+    movements = MovimientosInventario.where(
+      origen_type: 'Nota', origen_id: nota.id,
+      origen_detalle_type: 'DetalleFacturaNota',
+      origen_detalle_id: positive_details.map(&:id)
+    ).order(:id).lock.to_a
+    by_detail = movements.group_by(&:origen_detalle_id)
+
+    positive_details.filter_map do |detalle|
+      articulo = Articulo.includes(:tipo_articulo).find_by(id: detalle.articulo_id)
+      raise Inventario::Idempotency::Conflict, 'El artículo de una devolución ya no existe.' unless articulo
+
+      linked = by_detail[detalle.id] || []
+      if linked.empty?
+        inventariable = articulo.nombre != 'Transporte' && articulo.tipo_articulo&.tipo != TipoArticuloType.servicio
+        next unless inventariable
+
+        raise Inventario::Idempotency::Conflict, 'Esta nota de crédito no conserva un movimiento de inventario exacto para cada devolución; requiere revisión manual.'
+      end
+      unless linked.length == 1 && linked.first.evento == 'nota_credito_devolucion' && linked.first.reversa_de_id.nil?
+        raise Inventario::Idempotency::Conflict, 'Esta nota de crédito no conserva un movimiento de inventario exacto para cada devolución; requiere revisión manual.'
+      end
+      original = linked.first
+      if original.articulo_id != detalle.articulo_id || original.accion != OperadoresMovimiento.entrada ||
+         original.cantidad_en_unidades.to_d != detalle.cantidad_en_unidades.to_d || original.reversa.present?
+        raise Inventario::Idempotency::Conflict, 'El movimiento de inventario de origen no coincide con la devolución o ya fue revertido.'
+      end
+
+      [detalle, original]
+    end.sort_by { |(_, movimiento)| movimiento.id }
+  end
+
+  def self.validate_nota_cancellation_balances!(nota, cliente, aplicaciones, facturas_por_id)
+    debit_note = nota.tipo_factura_id.to_i == TiposNotasId.debito
+    return true unless debit_note
+
+    if cliente && (cliente.balance || 0).to_d < nota.total.to_d.abs
+      raise Inventario::Idempotency::Conflict, 'No se puede anular la nota débito porque pagos posteriores dejarían el balance del cliente negativo.'
+    end
+
+    aplicaciones.each do |aplicacion|
+      factura = facturas_por_id.fetch(aplicacion.cabecera_factura_id)
+      next if factura.is_contado && !(factura.is_viaje && !factura.pagada)
+
+      if (factura.balance || 0).to_d < aplicacion.total.to_d.abs
+        raise Inventario::Idempotency::Conflict, 'No se puede anular la nota débito porque pagos posteriores dejarían negativo el balance de una factura aplicada.'
+      end
+    end
+    true
+  end
+
+  def self.recalcular_estado_factura_tras_anulacion!(factura)
+    dias_desde_emision = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
+    total_en_favor = factura.total_factura.to_d + factura.get_total_modificado_por_notas(TiposNotas.debito).to_d
+    total_en_favor -= factura.itbis.to_d if dias_desde_emision >= 30
+    total_en_contra = factura.get_total_modificado_por_notas(TiposNotas.credito).to_d
+    factura.estado = (total_en_favor - total_en_contra) >= 1
+  end
+
+  def self.replay_nota_cancellation_request(request)
+    payload = request.response_payload
+    if payload['state'] == 'succeeded'
+      return Response.new(nil, payload['status'] || HTTP_STATUS_CODE[:ok], payload['data'], payload['msg'] || [])
+    end
+
+    response = Response.new
+    response.add_msg('La solicitud de anulación existe, pero no tiene un resultado confirmado. Consulte el estado antes de volver a intentar.')
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    response
+  end
+
+  private_class_method :validate_nota_cancellation_scope!, :lock_note_source_movements!, :validate_nota_cancellation_balances!,
+    :recalcular_estado_factura_tras_anulacion!, :replay_nota_cancellation_request
 
   # =========================================================================================================================================================
 

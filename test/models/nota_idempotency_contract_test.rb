@@ -55,9 +55,11 @@ class NotaIdempotencyContractTest < ActiveSupport::TestCase
     assert_includes serializer, 'record.cantidad_en_unidades&.to_f'
   end
 
-  test 'las notas de débito no restituyen existencia y cancelar nota sigue sin implementar' do
+  test 'las notas de débito no restituyen existencia y la anulación revierte solo crédito' do
     source = File.read(Rails.root.join('app/models/nota.rb'))
     assert_includes source, 'next unless credit_note'
-    assert_includes source, 'Esta funcion aun no esta implementada.'
+    cancellation = source[source.index('def self.anular_nota(params)')...source.index('def self.validate_nota_cancellation_scope!')]
+    assert_includes cancellation, 'credit_note ? lock_note_source_movements!'
+    assert_includes cancellation, 'reversa_de: movimiento_origen'
   end
 end

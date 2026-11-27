@@ -34,7 +34,10 @@ module Inventario
           raise Error, 'El movimiento de inventario ya fue revertido.'
         end
         articulo = Articulo.lock.find_by(id: movimiento['articulo_id'])
-        next unless articulo && inventariable?(articulo)
+        # A compensating event reverses a movement that was already applied.
+        # Its validity comes from the source event, even if the article was
+        # later reclassified as a service/transport item.
+        next unless articulo && (inventariable?(articulo) || reversa_de.present?)
         next if cantidad.zero? && request_key.blank? && reversa_de.nil?
 
         aplicar_bajo_lock!(

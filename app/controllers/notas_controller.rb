@@ -32,7 +32,8 @@ class NotasController < ApplicationController
   end
 
   def cancelarNota
-    resultado = Nota.anular_nota(params)
+		parametros_anulacion = params.permit(:id, :idempotency_key, :motivo_anulacion, nota: [:id, :idempotency_key, :motivo_anulacion])
+		resultado = Nota.anular_nota(parametros_anulacion)
     resultado.send_response self
   end
 

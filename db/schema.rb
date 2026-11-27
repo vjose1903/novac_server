@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_27_140000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_27_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1241,7 +1241,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_140000) do
     t.string "is_aceptada"
     t.string "dgii_message"
     t.string "no_cliente_rnc"
+    t.datetime "anulada_at"
+    t.bigint "anulada_por_id"
+    t.text "motivo_anulacion"
     t.index ["cliente_id"], name: "index_notas_on_cliente_id"
+    t.index ["anulada_por_id"], name: "index_notas_on_anulada_por_id"
     t.index ["tipo_factura_id"], name: "index_notas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_notas_on_user_id"
   end
@@ -1849,6 +1853,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_140000) do
   add_foreign_key "transferencias", "users", column: "user_creador_id"
   add_foreign_key "users", "imagenes"
   add_foreign_key "vehiculos", "users"
+  add_foreign_key "notas", "users", column: "anulada_por_id"
 
   add_check_constraint "movimientos_inventario_valorizados", "direccion IN ('entrada', 'salida')", name: "chk_mov_inv_valorizados_direccion"
 end
