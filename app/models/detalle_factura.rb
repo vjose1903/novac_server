@@ -13,11 +13,20 @@ class DetalleFactura < ApplicationRecord
 
 
   # ===================================================================================================================================================
-  def self.crear_detalle_factura(params, padre, is_save=false)
+  def self.crear_detalle_factura(params, padre, is_save=false, idempotency_key: nil, origen_factura: nil)
     detalle_factura = build_detalle_factura(params, padre, is_save)
-    res_proceso     = detalle_factura.procesos_detalle(params, padre)
+    if is_save && !detalle_factura.save
+      return error_detalle_response(Response.new, detalle_factura)
+    end
 
-    return error_detalle_response(res_proceso, detalle_factura) unless detalle_listo_para_guardar?(detalle_factura, res_proceso, is_save)
+    res_proceso = detalle_factura.procesos_detalle(
+      params,
+      padre,
+      idempotency_key: idempotency_key,
+      origen_factura: origen_factura
+    )
+
+    return error_detalle_response(res_proceso, detalle_factura) unless res_proceso.status_valid && detalle_factura.errors.empty?
 
     res = Response.new
     res.set_data(detalle_factura)
@@ -67,12 +76,17 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.validar_e_inicializar(items, padre)
+  def self.validar_e_inicializar(items, padre, persist=false)
     res_valid  = Response.new
     array_valid=[]
 
     items.each do |item|
-      res_temp = self.crear_detalle_factura(item, padre, !item[:id].nil?)
+      res_temp = self.crear_detalle_factura(
+        item,
+        padre,
+        persist || !item[:id].nil?,
+        idempotency_key: padre.respond_to?(:inventory_idempotency_key) ? padre.inventory_idempotency_key : nil
+      )
 
       if res_temp.status_valid
         array_valid.push(res_temp.get_data)
@@ -86,7 +100,7 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def procesos_detalle(params, cabecera)
+  def procesos_detalle(params, cabecera, idempotency_key: nil, origen_factura: nil)
     return Response.new if cabecera["tipo"] == TiposFacturasDescripcion.cotizacion
     return Response.new if cabecera["pre_factura"].present? && (!params['is_devuelto'] || params['is_defectuoso'])
     if ActiveModel::Type::Boolean.new.cast(cabecera["is_adelantada"]) &&
@@ -95,7 +109,35 @@ class DetalleFactura < ApplicationRecord
     end
 
     operador = cabecera["pre_factura"].present? ? "+" : operador_inventario(cabecera)
-    MovimientosInventario.movimientos_de_inventario(params, operador, cabecera["fecha_equivalente"], "factura", cabecera)
+    movimiento_key = nil
+    fingerprint = nil
+    factura_origen = origen_factura || (cabecera if cabecera.respond_to?(:persisted?) && cabecera.persisted?)
+    if idempotency_key.present? && factura_origen && id.present?
+      movimiento_key = "factura:#{factura_origen.id}:detalle:#{id}:#{operador}:#{idempotency_key}"
+      fingerprint = Inventario::Idempotency.fingerprint(
+        {
+          articulo_id: articulo_id,
+          cantidad_en_unidades: cantidad_en_unidades,
+          operador: operador,
+          fecha_efectiva: cabecera["fecha_equivalente"],
+          vende_sin_inventario: ActiveModel::Type::Boolean.new.cast(params[:vende_sin_inventario]),
+          origen_id: factura_origen.id,
+          detalle_id: id
+        }
+      )
+    end
+    MovimientosInventario.movimientos_de_inventario(
+      self,
+      operador,
+      cabecera["fecha_equivalente"],
+      "factura",
+      cabecera,
+      origen: factura_origen,
+      vende_sin_inventario: params[:vende_sin_inventario],
+      evento: "factura_#{operador == '+' ? 'entrada' : 'salida'}",
+      request_key: movimiento_key,
+      request_fingerprint: fingerprint
+    )
   end
 
   def operador_inventario(cabecera)
@@ -103,20 +145,64 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.anular_detalles(detalle, documento, destruir: true)
+  def self.anular_detalles(detalle, documento, destruir: true, idempotency_key: nil)
     res              = Response.new
-    reversar_existencia = !documento.is_adelantada? || Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(documento)
+    cotizacion = documento.tipo == TiposFacturasDescripcion.cotizacion
+    devolucion_preventa = documento.pre_factura.present? && detalle.is_devuelto? && !detalle.is_defectuoso?
+    movimiento_fue_aplicado = !cotizacion && (documento.pre_factura.present? ? devolucion_preventa : true)
+    reversar_existencia = movimiento_fue_aplicado &&
+      (!documento.is_adelantada? || Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(documento))
 
     if reversar_existencia
-      operador = documento.tipo == TiposFacturasDescripcion.compra.downcase ? '-' : '+'
-      res_movimiento = MovimientosInventario.movimientos_de_inventario(
-        detalle,
-        operador,
-        documento.fecha_equivalente,
-        'factura',
-        documento
+      movimientos_originales = MovimientosInventario.where(
+        origen_detalle_type: detalle.class.name,
+        origen_detalle_id: detalle.id,
+        evento: %w[factura_entrada factura_salida],
+        reversa_de_id: nil
+      ).order(id: :desc).to_a
+      movimiento_original = movimientos_originales.detect { |registro| !registro.reversa.exists? }
+      operador = if movimiento_original
+        OperadoresMovimiento.return_operador(movimiento_original.accion) == '+' ? '-' : '+'
+      elsif documento.pre_factura.present?
+        '-'
+      else
+        documento.tipo == TiposFacturasDescripcion.compra.downcase ? '-' : '+'
+      end
+      legacy_reversion_existente = MovimientosInventario.exists?(
+        origen_detalle_type: detalle.class.name,
+        origen_detalle_id: detalle.id,
+        evento: 'factura_reversa_legacy'
       )
-      return res_movimiento unless res_movimiento.status_valid
+
+      # Older movements were not linked to their invoice line. Keep the legacy
+      # compensation for those records; new movements reverse their exact source.
+      if movimiento_original || (movimientos_originales.empty? && !legacy_reversion_existente)
+        reverse_key = idempotency_key.present? ? "factura:#{documento.id}:reverse:#{detalle.id}:#{idempotency_key}" : nil
+        fingerprint = if reverse_key
+          Inventario::Idempotency.fingerprint(
+            {
+              origen_id: documento.id,
+              detalle_id: detalle.id,
+              reversa_de_id: movimiento_original&.id,
+              operador: operador
+            }
+          )
+        end
+        res_movimiento = MovimientosInventario.movimientos_de_inventario(
+          detalle,
+          operador,
+          documento.fecha_equivalente,
+          'factura',
+          documento,
+          origen: documento,
+          detalle_origen: detalle,
+          reversa_de: movimiento_original,
+          evento: movimiento_original ? 'factura_reversa' : 'factura_reversa_legacy',
+          request_key: reverse_key,
+          request_fingerprint: fingerprint
+        )
+        return res_movimiento unless res_movimiento.status_valid
+      end
     end
 
     if destruir && !detalle.destroy
@@ -128,19 +214,26 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.proceso_editar_detalles(factura_nueva, factura_original)
+  def self.proceso_editar_detalles(factura_nueva, factura_original, idempotency_key: nil)
     res                = Response.new
     factura_nueva['is_adelantada'] = factura_original.is_adelantada
     factura_nueva['evento_salida_factura_adelantada'] = factura_original.evento_salida_factura_adelantada
+    factura_nueva['id'] = factura_original.id
 
     factura_original.detalle_facturas.each do |detalle|
-      res_anular       = DetalleFactura.anular_detalles(detalle, factura_original)
+      res_anular       = DetalleFactura.anular_detalles(detalle, factura_original, idempotency_key: idempotency_key)
       return res_anular unless res_anular.status_valid
     end
 
     factura_nueva['detalle_facturas'].each do |detalle|
       factura_nueva["fecha_equivalente"] = factura_original.fecha_equivalente
-      res_temp = self.crear_detalle_factura(detalle, factura_nueva, true)
+      res_temp = self.crear_detalle_factura(
+        detalle,
+        factura_nueva,
+        true,
+        idempotency_key: idempotency_key,
+        origen_factura: factura_original
+      )
       return res_temp unless res_temp.status_valid
     end
     return res

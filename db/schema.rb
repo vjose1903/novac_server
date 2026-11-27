@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_27_120000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_27_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -247,6 +247,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_120000) do
     t.datetime "updated_at", null: false
     t.string "origen_type"
     t.bigint "origen_id"
+    t.jsonb "origen_snapshot"
     t.index ["origen_type", "origen_id"], name: "index_camiones_viajes_on_origen"
     t.index ["vehiculo_id"], name: "index_camiones_viajes_on_vehiculo_id"
   end
@@ -769,6 +770,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_120000) do
     t.bigint "origen_id"
     t.string "origen_detalle_type"
     t.bigint "origen_detalle_id"
+    t.jsonb "origen_detalle_snapshot"
     t.string "entidad_type"
     t.bigint "entidad_id"
     t.boolean "cuenta_comun", default: false, null: false
@@ -1167,8 +1169,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_120000) do
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.decimal "cantidad_en_unidades", precision: 30, scale: 12
+    t.string "origen_type"
+    t.bigint "origen_id"
+    t.jsonb "origen_snapshot"
+    t.string "origen_detalle_type"
+    t.bigint "origen_detalle_id"
+    t.jsonb "origen_detalle_snapshot"
+    t.bigint "reversa_de_id"
+    t.datetime "fecha_efectiva"
+    t.string "evento"
+    t.string "request_key"
+    t.string "request_fingerprint"
     t.index ["articulo_id"], name: "index_movimientos_inventarios_on_articulo_id"
+    t.index ["origen_type", "origen_id", "origen_detalle_type", "origen_detalle_id"], name: "index_movimientos_inventarios_on_origen_y_detalle"
+    t.index ["request_key"], name: "index_movimientos_inventarios_on_request_key", unique: true, where: "request_key IS NOT NULL"
+    t.index ["reversa_de_id"], name: "index_movimientos_inventarios_on_reversa_de_id", unique: true, where: "reversa_de_id IS NOT NULL"
     t.index ["user_id"], name: "index_movimientos_inventarios_on_user_id"
+    t.check_constraint "origen_id IS NULL OR origen_type IS NOT NULL", name: "movimientos_inventario_origen_identidad_consistente"
+    t.check_constraint "origen_detalle_id IS NULL OR origen_detalle_type IS NOT NULL", name: "movimientos_inventario_detalle_identidad_consistente"
   end
 
   create_table "movimientos_viaje", force: :cascade do |t|
@@ -1782,6 +1800,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_120000) do
   add_foreign_key "mantenimiento_articulos", "users"
   add_foreign_key "modelos", "marcas"
   add_foreign_key "movimientos_inventarios", "articulos"
+  add_foreign_key "movimientos_inventarios", "movimientos_inventarios", column: "reversa_de_id", name: "fk_movimientos_inventario_reversa"
   add_foreign_key "movimientos_inventarios", "users"
   add_foreign_key "movimientos_inventario_valorizados", "apertura_inventario_detalles"
   add_foreign_key "movimientos_inventario_valorizados", "articulos"

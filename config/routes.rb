@@ -31,7 +31,7 @@ Rails.application.routes.draw do
   resources :mantenimiento_formulas
   resources :formulas_productos_terminados
   resources :mantenimiento_articulos
-  resources :detalle_facturas
+  resources :detalle_facturas, only: [:index, :show]
   resources :detalles_facturas_notas, only: [:index, :show]
   resources :tipo_facturas
   resources :imagenes
@@ -191,7 +191,7 @@ Rails.application.routes.draw do
     end
   end
 
-  resources :facturas_aplicadas do
+  resources :facturas_aplicadas, only: [:index, :show] do
     collection do
       scope "custom" do
         get "get_cantidad_devuelto/:ids"          => "facturas_aplicadas#getCantidadDevuelto"

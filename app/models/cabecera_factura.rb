@@ -3,6 +3,8 @@ require 'bigdecimal'
 class CabeceraFactura < ApplicationRecord
   TOLERANCIA_IMPORTES_FACTURA = BigDecimal('0.01').freeze
 
+  attr_accessor :inventory_idempotency_key
+
   belongs_to :tipo_factura
   belongs_to :suplidor, optional: true
   belongs_to :divisa, optional: true
@@ -114,16 +116,60 @@ class CabeceraFactura < ApplicationRecord
     @is_electronica                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
     @res_valid_dgii                  = nil
 
-    CabeceraFactura.transaction do
-      res = validar_y_crear_factura(params, is_save)
-      raise ActiveRecord::Rollback unless res.status_valid
+    begin
+      idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :cabecera_factura)
+      fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :cabecera_factura)
+        .merge('actor_id' => get_current_user[:id])
+      fingerprint = Inventario::Idempotency.fingerprint(fingerprint_payload)
+
+      CabeceraFactura.transaction do
+        Inventario::Ledger.lock!
+        if (request = Inventario::Idempotency.find_request!(
+          entity_type: 'cabecera_factura', action: 'create', key: idempotency_key, fingerprint: fingerprint
+        ))
+          res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+          res.add_msg('Factura ya procesada; se devolvió la respuesta original.')
+          next
+        end
+
+        res = validar_y_crear_factura(params, is_save, idempotency_key: idempotency_key)
+        unless res.status_valid
+          raise ActiveRecord::Rollback
+        end
+
+        response_payload = res.get_data
+        record_id = response_payload.respond_to?(:[]) ? (response_payload[:id] || response_payload['id']) : nil
+        raise ActiveRecord::Rollback if record_id.blank?
+
+        Inventario::Idempotency.store_request!(
+          entity_type: 'cabecera_factura',
+          action: 'create',
+          key: idempotency_key,
+          fingerprint: fingerprint,
+          record_id: record_id,
+          actor_id: get_current_user[:id],
+          response_payload: response_payload
+        )
+      end
+    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict => error
+      res.add_msg(error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    rescue ActiveRecord::RecordNotUnique
+      request = Inventario::IdempotencyRequest.find_by(entity_type: 'cabecera_factura', action: 'create', idempotency_key: idempotency_key)
+      if request && request.request_fingerprint == fingerprint
+        res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+        res.add_msg('Factura ya procesada; se devolvió la respuesta original.')
+      else
+        res.add_msg('La clave de idempotencia ya se utilizó con datos distintos.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      end
     end
 
     @res_valid_dgii&.status_valid == false ? @res_valid_dgii : res
   end
   
 
-  def self.validar_y_crear_factura(params, is_save)
+  def self.validar_y_crear_factura(params, is_save, idempotency_key: nil)
     res_importes = validar_consistencia_importes(params)
     return res_importes unless res_importes.status_valid
 
@@ -164,10 +210,17 @@ class CabeceraFactura < ApplicationRecord
       cabecera_factura.forma_pago = MetodoDePago.resumen(pagos)
     end
 
+    cabecera_factura.inventory_idempotency_key = idempotency_key
+    # Persist the document first to give every physical event a stable source ID.
+    unless cabecera_factura.save!
+      return set_error_response(Response.new, cabecera_factura.errors.to_a)
+    end
+
     res = crear_dependencias_factura(cabecera_factura, params)
     return set_error_response(res, cabecera_factura.errors.to_a) unless res.status_valid && cabecera_factura.errors.empty?
 
     return set_error_response(res, cabecera_factura.errors.to_a) unless cabecera_factura.save!
+    cabecera_factura.update_column(:identificador, cabecera_factura.make_identificador)
     MetodoDePago.reemplazar!(cabecera_factura, pagos) if pagos
 
     res_dgii = procesar_dgii(cabecera_factura, data_secuencias)
@@ -438,7 +491,7 @@ class CabeceraFactura < ApplicationRecord
       { modelo: MovimientoViaje, key_object: "movimientos_viaje", padre: cabecera_factura }
     ]
 
-    crear_actualizar_dependencias(dependencias, params, false) do |key_object, dependencia_data|
+    crear_actualizar_dependencias(dependencias, params, true) do |key_object, dependencia_data|
       case key_object
       when 'detalle_facturas'  then cabecera_factura.detalle_facturas  = dependencia_data
       when 'movimientos_viaje' then cabecera_factura.movimientos_viaje = dependencia_data
@@ -1045,8 +1098,58 @@ class CabeceraFactura < ApplicationRecord
 
   # ====================================================================================================
   def self.updateFactura(params)
+    res = Response.new
+    begin
+      idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :cabecera_factura)
+      fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :cabecera_factura)
+        .merge('actor_id' => get_current_user[:id], 'record_id' => params[:id].to_i)
+      fingerprint = Inventario::Idempotency.fingerprint(fingerprint_payload)
+
+      CabeceraFactura.transaction do
+        Inventario::Ledger.lock!
+        if (request = Inventario::Idempotency.find_request!(
+          entity_type: 'cabecera_factura', action: 'update', key: idempotency_key, fingerprint: fingerprint
+        ))
+          res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+          res.add_msg('Factura ya procesada; se devolvió la respuesta original.')
+          next
+        end
+
+        res = update_factura_sin_idempotencia(params, idempotency_key: idempotency_key)
+        unless res.status_valid
+          raise ActiveRecord::Rollback
+        end
+
+        Inventario::Idempotency.store_request!(
+          entity_type: 'cabecera_factura',
+          action: 'update',
+          key: idempotency_key,
+          fingerprint: fingerprint,
+          record_id: params[:id],
+          actor_id: get_current_user[:id],
+          response_payload: res.get_data
+        )
+      end
+    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict => error
+      res.add_msg(error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    rescue ActiveRecord::RecordNotUnique
+      request = Inventario::IdempotencyRequest.find_by(entity_type: 'cabecera_factura', action: 'update', idempotency_key: idempotency_key)
+      if request && request.request_fingerprint == fingerprint
+        res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+        res.add_msg('Factura ya procesada; se devolvió la respuesta original.')
+      else
+        res.add_msg('La clave de idempotencia ya se utilizó con datos distintos.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      end
+    end
+    res
+  end
+
+  def self.update_factura_sin_idempotencia(params, idempotency_key:)
     res                    = Response.new
     CabeceraFactura.transaction do
+      Inventario::Ledger.lock!
       res_validado         = verificate_can_update_factura(params[:id])
 
       if res_validado.status_valid
@@ -1071,7 +1174,11 @@ class CabeceraFactura < ApplicationRecord
           end
         end
 
-        res_detalles                       = DetalleFactura.proceso_editar_detalles(factura_nueva, factura_original)
+        res_detalles = DetalleFactura.proceso_editar_detalles(
+          factura_nueva,
+          factura_original,
+          idempotency_key: idempotency_key
+        )
 
         if res_detalles.status_valid
           factura_original.total_factura   = factura_nueva['total_factura']
@@ -1773,9 +1880,20 @@ class CabeceraFactura < ApplicationRecord
       res_valid = Response.new
 
       CabeceraFactura.transaction do
+        Inventario::Ledger.lock!
         documento.lock!
 
-        if documento.tiene_conduces_activos?
+        if params[:tipo] == 'anular' && !documento.estado
+          documento.errors.add(:base, 'El documento ya está anulado.')
+          success_deleted = false
+        end
+
+        if success_deleted && params[:tipo] == 'delete' && !documento.estado
+          documento.errors.add(:base, 'No se puede borrar físicamente un documento anulado; conserve el historial de inventario y su reversa.')
+          success_deleted = false
+        end
+
+        if success_deleted && documento.tiene_conduces_activos?
           documento.errors.add(:base, 'La factura no se puede anular ni eliminar mientras tenga conduces activos. Anule primero los conduces relacionados.')
           success_deleted = false
         elsif params[:tipo] == 'delete' && documento.tiene_conduces_relacionados?
