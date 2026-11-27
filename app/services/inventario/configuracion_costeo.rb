@@ -144,7 +144,7 @@ module Inventario
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'Los movimientos nuevos de factura, conduce, nota, ajuste y producción pasan por el servicio físico común; los historiales antiguos sin desglose quedan protegidos y la edición del artículo ya no reemplaza existencias. La apertura inicial y el alta de artículos aún escriben el saldo por sus flujos propios, así que la capacidad sigue incompleta y el costeo no se habilita.'
+        motivo: 'Los cambios de existencia de facturas, conduces, notas, ajustes, producción, alta de artículos y apertura pasan por el servicio físico común. La capacidad sigue incompleta porque el historial físico todavía no enlaza universalmente cada movimiento con su documento y línea; los combos se manejan como artículos terminados con existencia propia. El costeo permanece deshabilitado hasta completar ese vínculo y el ledger valorizado.'
       }
     end
 

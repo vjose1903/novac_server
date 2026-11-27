@@ -32,7 +32,7 @@ Rails.application.routes.draw do
   resources :formulas_productos_terminados
   resources :mantenimiento_articulos
   resources :detalle_facturas
-  resources :detalles_facturas_notas
+  resources :detalles_facturas_notas, only: [:index, :show]
   resources :tipo_facturas
   resources :imagenes
   get "img/:file_name" => "imagenes#file", constraints: { file_name: /[^\/]+/ }, format: false
