@@ -94,10 +94,19 @@ module Contabilidad
         if tipo == 'venta' && TIPOS_VENTA.include?(tipo_key)
           'factura_venta'
         elsif tipo == 'compra' && TIPOS_COMPRA.include?(tipo_key)
-          'factura_compra'
+          return 'factura_compra' if factura.condicion.to_s.casecmp('Crédito').zero?
+          return 'factura_compra_contado_efectivo' if compra_contado_efectivo?(factura)
+
+          raise ReglaIncompletaError, ['La previsualización de compras solo está disponible para compras a crédito o compras locales de contado pagadas íntegramente en efectivo.']
         else
           raise ReglaIncompletaError, ['El documento no corresponde a una factura de venta o compra contabilizable. Cotizaciones, pre-facturas, notas y devoluciones requieren su propio flujo.']
         end
+      end
+
+      def compra_contado_efectivo?(factura)
+        factura.condicion.to_s.casecmp('Contado').zero? &&
+          factura.divisa&.is_principal == true &&
+          MetodoDePago.contado_en_efectivo_completo?(factura.metodos_de_pago.reload, factura.total_factura)
       end
 
       private

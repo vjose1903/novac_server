@@ -216,6 +216,16 @@ class CabeceraFactura < ApplicationRecord
       rescue ArgumentError => error
         return set_error_response(Response.new, error.message)
       end
+      compra_local_contado = cabecera_factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+        cabecera_factura.condicion.to_s.casecmp('Contado').zero? &&
+        cabecera_factura.divisa&.estado && cabecera_factura.divisa.is_principal
+      if compra_local_contado && MetodoDePago.todos_en_efectivo?(pagos) &&
+          !MetodoDePago.total_coincide?(pagos, cabecera_factura.total_factura)
+        return set_error_response(
+          Response.new,
+          'Los pagos en efectivo de una compra local de contado deben sumar exactamente el total de la factura.'
+        )
+      end
       cabecera_factura.forma_pago = MetodoDePago.resumen(pagos)
     end
 
@@ -467,12 +477,48 @@ class CabeceraFactura < ApplicationRecord
   end
 
   private_class_method def self.factura_sin_metodo_pago?(*tipos)
-    tipos_sin_pago = [TiposFacturasDescripcion.compra, TiposFacturasDescripcion.cotizacion, TiposFacturasDescripcion.pre_venta]
+    tipos_sin_pago = [TiposFacturasDescripcion.cotizacion, TiposFacturasDescripcion.pre_venta]
       .map { |tipo| tipo.to_s.downcase }
 
     tipos.compact.any? do |tipo|
       tipos_sin_pago.include?(tipo.to_s.downcase)
     end
+  end
+
+  private_class_method def self.preparar_pagos_actualizacion(factura, params, snapshot_divisa)
+    es_compra = factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+    compra_a_credito = es_compra && factura.condicion.to_s.downcase == 'crédito'
+    sin_pagos = compra_a_credito || factura_sin_metodo_pago?(params[:tipo], factura.tipo, factura.tipo_factura&.descripcion)
+    return [[], nil, false, nil] if sin_pagos
+
+    preserva_pagos = es_compra && !params.key?(:metodos_de_pago) && params[:forma_pago].blank?
+    if preserva_pagos
+      pagos_actuales = factura.metodos_de_pago.reload.to_a
+      if pagos_actuales.empty?
+        return [nil, nil, false, 'La compra no tiene formas de pago persistidas. Incluya metodos_de_pago para actualizarla.']
+      end
+      pagos = MetodoDePago.normalizar(
+        pagos_actuales.map { |pago| { forma_pago: pago.forma_pago, monto: pago.monto } },
+        params['total_factura'],
+        factura.forma_pago
+      )
+      forma_pago = factura.forma_pago
+    else
+      pagos = MetodoDePago.normalizar(params[:metodos_de_pago], params['total_factura'], params['forma_pago'])
+      forma_pago = MetodoDePago.resumen(pagos)
+    end
+
+    divisa = es_compra ? Divisa.find_by(id: snapshot_divisa[:divisa_id]) : nil
+    compra_local_contado = es_compra && factura.condicion.to_s.casecmp('Contado').zero? &&
+      divisa&.estado && divisa.is_principal
+    if compra_local_contado && MetodoDePago.todos_en_efectivo?(pagos) &&
+        !MetodoDePago.total_coincide?(pagos, params['total_factura'])
+      return [nil, nil, false, 'Los pagos en efectivo de una compra local de contado deben sumar exactamente el total de la factura.']
+    end
+
+    [preserva_pagos ? nil : pagos, forma_pago, preserva_pagos, nil]
+  rescue ArgumentError => error
+    [nil, nil, false, error.message]
   end
 
   private_class_method def self.requiere_validacion_credito?(params)
@@ -634,9 +680,10 @@ class CabeceraFactura < ApplicationRecord
 
     mensajes = []
     credito = factura.condicion.to_s.downcase == 'crédito'
+    contado_efectivo = compra_contado_efectivo?(factura)
     divisa_principal = factura.divisa
-    unless credito
-      mensajes << 'AVISO: la compra de contado quedó sin asiento automático; ese flujo aún no está integrado.'
+    unless credito || contado_efectivo
+      mensajes << 'AVISO: la compra quedó sin asiento automático; solo está integrado el crédito local y el contado local pagado íntegramente en efectivo.'
     end
 
     unless divisa_principal&.estado
@@ -647,7 +694,7 @@ class CabeceraFactura < ApplicationRecord
       mensajes << 'AVISO: la compra en moneda extranjera quedó sin asiento automático; ese flujo aún no está integrado.'
       return mensajes
     end
-    return mensajes unless credito
+    return mensajes unless credito || contado_efectivo
 
     unless factura.tasa_aplicada.to_d == BigDecimal('1')
       raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura está en la moneda principal, pero su tasa histórica no es 1; no se puede contabilizar con seguridad.']
@@ -656,13 +703,14 @@ class CabeceraFactura < ApplicationRecord
     fecha = factura.fecha_equivalente&.to_date
     raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura de compra no tiene una fecha efectiva válida para contabilizar.'] unless fecha
 
-    plantillas = PlantillaAsientoAutomatico.vigente('factura_compra', fecha).limit(2).to_a
+    evento_key = contado_efectivo ? 'factura_compra_contado_efectivo' : 'factura_compra'
+    plantillas = PlantillaAsientoAutomatico.vigente(evento_key, fecha).limit(2).to_a
     if plantillas.empty?
-      mensajes << 'AVISO: la factura quedó sin asiento automático porque no hay una regla factura_compra publicada y vigente.'
+      mensajes << "AVISO: la factura quedó sin asiento automático porque no hay una regla #{evento_key} publicada y vigente."
       return mensajes
     end
     if plantillas.length > 1
-      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Hay más de una versión publicada de factura_compra vigente para la fecha de la factura.']
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ["Hay más de una versión publicada de #{evento_key} vigente para la fecha de la factura."]
     end
 
     tercero = factura.suplidor
@@ -678,7 +726,7 @@ class CabeceraFactura < ApplicationRecord
     propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
       plantilla: plantillas.first,
       fecha: fecha,
-      evento_key: 'factura_compra',
+      evento_key: evento_key,
       origen_type: 'CabeceraFactura',
       origen_id: factura.id,
       revision: 1,
@@ -696,6 +744,13 @@ class CabeceraFactura < ApplicationRecord
     )
     mensajes << "Asiento automático ##{asiento.id} creado para la factura de compra."
     mensajes
+  end
+
+  private_class_method def self.compra_contado_efectivo?(factura)
+    return false unless factura.condicion.to_s.casecmp('Contado').zero?
+    return false unless factura.divisa&.is_principal == true
+
+    MetodoDePago.contado_en_efectivo_completo?(factura.metodos_de_pago.reload, factura.total_factura)
   end
 
   private_class_method def self.nombre_documento
@@ -1307,6 +1362,13 @@ class CabeceraFactura < ApplicationRecord
         snapshot_divisa, error_divisa = snapshot_divisa_compra(params, factura_original)
         return set_error_response(Response.new, error_divisa) if error_divisa
 
+        pagos, forma_pago, conservar_pagos, error_pagos = preparar_pagos_actualizacion(
+          factura_original,
+          factura_nueva,
+          snapshot_divisa
+        )
+        return set_error_response(Response.new, error_pagos) if error_pagos
+
         if factura_original.condicion == 'Crédito'
           calculo_para_balancear_cliente  = factura_nueva['total_factura'] - factura_original.total_factura
           resultCliente                   = Cliente.calculate_balance_cliente(factura_original.cliente_id, calculo_para_balancear_cliente, "+")
@@ -1333,20 +1395,7 @@ class CabeceraFactura < ApplicationRecord
           factura_original.balance         = factura_nueva['balance']
           factura_original.devuelta        = factura_nueva['devuelta']
           factura_original.assign_attributes(snapshot_divisa)
-          pagos = nil
-          if factura_sin_metodo_pago?(factura_nueva[:tipo], factura_original.tipo, factura_original.tipo_factura&.descripcion)
-            factura_original.forma_pago = nil
-            pagos = []
-          else
-            begin
-              pagos = MetodoDePago.normalizar(factura_nueva[:metodos_de_pago], factura_nueva['total_factura'], factura_nueva['forma_pago'])
-            rescue ArgumentError => error
-              res.add_msg(error.message)
-              res.set_status(HTTP_STATUS_CODE[:conflict])
-              return res
-            end
-            factura_original.forma_pago = MetodoDePago.resumen(pagos)
-          end
+          factura_original.forma_pago = forma_pago unless conservar_pagos
 
           if factura_original.save!
             MetodoDePago.reemplazar!(factura_original, pagos) if pagos

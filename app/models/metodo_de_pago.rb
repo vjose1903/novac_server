@@ -39,6 +39,33 @@ class MetodoDePago < ApplicationRecord
     lineas.map { |pago| pago[:forma_pago] }.uniq.one? ? lineas.first[:forma_pago] : 'Mixto'
   end
 
+  def self.contado_en_efectivo_completo?(pagos, total_documento)
+    lineas = Array(pagos)
+    return false unless todos_en_efectivo?(lineas)
+
+    total_coincide?(lineas, total_documento)
+  end
+
+  def self.todos_en_efectivo?(pagos)
+    lineas = Array(pagos)
+    !lineas.empty? && lineas.all? { |pago| valor(pago, :forma_pago) == 'Efectivo' }
+  end
+
+  def self.total_coincide?(pagos, total_documento)
+    lineas = Array(pagos)
+    total_pagado = lineas.sum { |pago| BigDecimal(valor(pago, :monto).to_s) }.round(2)
+    BigDecimal(total_documento.to_s).round(2) == total_pagado
+  rescue ArgumentError, TypeError
+    false
+  end
+
+  def self.valor(pago, key)
+    return pago[key] || pago[key.to_s] if pago.is_a?(Hash) || pago.respond_to?(:to_unsafe_h)
+    return pago.public_send(key) if pago.respond_to?(key)
+
+    nil
+  end
+
   def self.reemplazar!(documento, lineas)
     documento.metodos_de_pago.destroy_all
     lineas.each { |pago| documento.metodos_de_pago.create!(pago) }

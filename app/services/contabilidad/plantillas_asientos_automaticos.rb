@@ -8,6 +8,12 @@ module Contabilidad
         version: 1,
         nombre: 'Factura de compra',
         descripcion: 'Borrador inicial. El contador debe completar y revisar las cuentas antes de publicar.'
+      },
+      {
+        key: 'factura_compra_contado_efectivo',
+        version: 1,
+        nombre: 'Factura de compra de contado en efectivo',
+        descripcion: 'Borrador inicial para compras locales pagadas íntegramente en efectivo. El contador debe completar y revisar las cuentas antes de publicar.'
       }
     ].freeze
 
