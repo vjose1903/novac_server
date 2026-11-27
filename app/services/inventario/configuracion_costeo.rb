@@ -144,7 +144,7 @@ module Inventario
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'La política de salida física de facturas adelantadas ya rige el inventario legacy. Algunos movimientos físicos pasan por el helper central, pero producción, historiales de producción y edición directa del artículo aún escriben existencias fuera de él; por eso no se habilita costeo ni se declara centralizado todo el inventario.'
+        motivo: 'Los movimientos nuevos de factura, conduce, nota, ajuste y producción pasan por el servicio físico común; los historiales antiguos sin desglose quedan protegidos y la edición del artículo ya no reemplaza existencias. La apertura inicial y el alta de artículos aún escriben el saldo por sus flujos propios, así que la capacidad sigue incompleta y el costeo no se habilita.'
       }
     end
 

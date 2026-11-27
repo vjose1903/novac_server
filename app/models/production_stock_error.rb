@@ -1,0 +1,1 @@
+class ProductionStockError < StandardError; end

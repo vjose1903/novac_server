@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_27_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -857,6 +857,17 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
     t.index ["produccion_id"], name: "index_detalles_produccion_on_produccion_id"
   end
 
+  create_table "detalles_produccion_ingredientes", force: :cascade do |t|
+    t.bigint "detalle_produccion_id", null: false
+    t.bigint "articulo_id", null: false
+    t.decimal "cantidad_en_unidades", precision: 20, scale: 6, null: false
+    t.string "medida", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["articulo_id"], name: "index_detalles_produccion_ingredientes_on_articulo_id"
+    t.index ["detalle_produccion_id"], name: "idx_det_prod_ing_detalle"
+  end
+
   create_table "divisas", force: :cascade do |t|
     t.string "nombre"
     t.string "simbolo"
@@ -994,10 +1005,39 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
     t.bigint "articulo_id"
     t.float "cantidad"
     t.string "medida"
+    t.string "idempotency_key", limit: 128
+    t.string "request_fingerprint", limit: 64
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.index ["articulo_id"], name: "index_historico_producciones_on_articulo_id"
     t.index ["user_id"], name: "index_historico_producciones_on_user_id"
+    t.index ["idempotency_key"], name: "idx_historico_producciones_idempotency_key", unique: true, where: "(idempotency_key IS NOT NULL)"
+  end
+
+  create_table "historico_produccion_ingredientes", force: :cascade do |t|
+    t.bigint "historico_produccion_id", null: false
+    t.bigint "articulo_id", null: false
+    t.decimal "cantidad_en_unidades", precision: 20, scale: 6, null: false
+    t.string "medida", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["articulo_id"], name: "index_historico_produccion_ingredientes_on_articulo_id"
+    t.index ["historico_produccion_id"], name: "idx_hist_prod_ing_historico"
+  end
+
+  create_table "inventario_idempotency_requests", force: :cascade do |t|
+    t.string "entity_type", limit: 40, null: false
+    t.string "action", limit: 20, null: false
+    t.string "idempotency_key", limit: 128, null: false
+    t.string "request_fingerprint", limit: 64, null: false
+    t.bigint "record_id", null: false
+    t.bigint "actor_id", null: false
+    t.jsonb "response_payload", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_inventario_idempotency_requests_on_actor_id"
+    t.index ["entity_type", "action", "idempotency_key"], name: "idx_inventario_idempotency_scope_key", unique: true
+    t.index ["entity_type", "record_id"], name: "idx_inventario_idempotency_entity_record"
   end
 
   create_table "imagenes", force: :cascade do |t|
@@ -1269,8 +1309,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
     t.bigint "user_id"
     t.integer "numero"
     t.datetime "fecha_equivalente", precision: nil
+    t.string "idempotency_key", limit: 128
+    t.string "request_fingerprint", limit: 64
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
+    t.index ["idempotency_key"], name: "idx_producciones_idempotency_key", unique: true, where: "(idempotency_key IS NOT NULL)"
     t.index ["user_id"], name: "index_producciones_on_user_id"
   end
 
@@ -1714,6 +1757,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
   add_foreign_key "detalles_periodos_fiscales", "periodos_fiscales"
   add_foreign_key "detalles_produccion", "articulos"
   add_foreign_key "detalles_produccion", "producciones"
+  add_foreign_key "detalles_produccion_ingredientes", "articulos"
+  add_foreign_key "detalles_produccion_ingredientes", "detalles_produccion"
   add_foreign_key "document_references", "users", column: "referenced_by_id"
   add_foreign_key "documentos_de_identidad", "clientes"
   add_foreign_key "documentos_de_identidad", "suplidores"
@@ -1727,6 +1772,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
   add_foreign_key "formulas_productos_terminados", "articulos", column: "articulo_combo_id"
   add_foreign_key "historico_producciones", "articulos"
   add_foreign_key "historico_producciones", "users"
+  add_foreign_key "historico_produccion_ingredientes", "articulos"
+  add_foreign_key "historico_produccion_ingredientes", "historico_producciones"
+  add_foreign_key "inventario_idempotency_requests", "users", column: "actor_id"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "plantillas_asientos_automaticos", column: "plantilla_asiento_automatico_id"

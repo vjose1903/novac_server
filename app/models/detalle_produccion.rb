@@ -1,87 +1,112 @@
 class DetalleProduccion < ApplicationRecord
   belongs_to :produccion
   belongs_to :articulo
+  has_many :ingredientes_produccion, class_name: 'DetalleProduccionIngrediente', dependent: :destroy
 
   validates :articulo,    presence: { :message => 'Articulo no puede estar vacío.' }
   validates :medida,      presence: { :message => 'Medida de los ingredientes no puede estar vacia.' }
   validates :cantidad,    presence: { :message => 'Cantidad de los ingredientes no puede estar vacío.' }, numericality: { greater_than: 0, :message => 'La cantidad de los ingredientes debe de ser mayor a 0.' }
 
-  def self.crear_actualizar_detalle_produccion(params, padre, is_save=false)
-    res = Response.new
-		detalle_produccion                           = DetalleProduccion.where(:id => params["id"]).first_or_initialize
+  validates :cantidad_en_unidades, presence: { message: 'La cantidad producida en unidades no puede estar vacía.' }, numericality: { greater_than: 0, message: 'La cantidad producida debe ser mayor a 0.' }
 
-    detalle_produccion.articulo_id               = params[:articulo_id]
-    detalle_produccion.cantidad                  = params[:cantidad]
-    detalle_produccion.cantidad_en_unidades      = params[:cantidad_en_unidades]
-    detalle_produccion.medida                    = params[:medida]
+  def self.build_with_ingredients!(payload, padre)
+    payload = payload.with_indifferent_access
+    ingredients_payload = payload[:ingredientes]
+    raise ProductionStockError, 'Debe especificar los ingredientes para guardar la producción.' unless ingredients_payload.is_a?(Array) && ingredients_payload.any?
 
-    detalle_produccion.valid?
+    detalle = padre.detalles_produccion.create!(
+      articulo_id: payload[:articulo_id],
+      cantidad: payload[:cantidad],
+      cantidad_en_unidades: payload[:cantidad_en_unidades],
+      medida: payload[:medida]
+    )
 
-    detalle_produccion.errors.delete(:produccion) if !is_save
+    ingredients_payload.each do |item|
+      item = item.with_indifferent_access
+      articulo_combo = item[:articulo_combo]
+      articulo_id = item[:articulo_combo_id] || (articulo_combo.respond_to?(:key?) ? articulo_combo[:id] || articulo_combo['id'] : nil)
+      cantidad = item[:cantidad_en_unidades]
+      raise ProductionStockError, 'Cada ingrediente debe tener artículo y cantidad en unidades.' if articulo_id.blank? || cantidad.blank? || cantidad.to_d <= 0
 
-    res_proceso                                  = detalle_produccion.procesos_detalle(params)
+      articulo = Articulo.find_by(id: articulo_id)
+      raise ProductionStockError, "Ingrediente con id #{articulo_id} no encontrado." unless articulo
+      ensure_inventory_article!(articulo)
 
-
-    if res_proceso.status_valid && detalle_produccion.errors.empty? && (!is_save || (is_save && detalle_produccion.save!))
-      res.set_data(detalle_produccion)
-    else
-			res.add_msgs(res_proceso.get_msgs.to_a)
-      res.add_msgs(detalle_produccion.errors.to_a)
-      res.set_status(HTTP_STATUS_CODE[:conflict])
+      detalle.ingredientes_produccion.create!(
+        articulo: articulo,
+        cantidad_en_unidades: cantidad,
+        medida: 'Unidad'
+      )
     end
 
-    return res
+    detalle
   end
 
-  def self.validar_e_inicializar(items, padre)
-    res_valid = Response.new
-    array_valid=[]
-
-    items.each do |item|
-      res_temp = self.crear_actualizar_detalle_produccion(item, padre, !item[:id].nil?)
-
-      if res_temp.status_valid
-        array_valid.push(res_temp.get_data)
-      else
-        return res_temp
-      end
+  def apply_inventory_movements!
+    ensure_inventory_article!(articulo)
+    ingredientes_produccion.includes(:articulo).each do |ingredient|
+      apply_physical_movement!(ingredient.articulo, ingredient.cantidad_en_unidades, '-', "Consumo de ingrediente en producción ##{produccion_id}", produccion.fecha_equivalente)
     end
-
-    res_valid.set_data array_valid
-    return res_valid
+    apply_physical_movement!(articulo, cantidad_en_unidades, '+', "Ingreso de producto terminado por producción ##{produccion_id}", produccion.fecha_equivalente)
   end
 
-  def procesos_detalle(params)
-    res = Response.new
-
-    params[:ingredientes].each do | ingrediente |
-      articulo_ingrediente     = Articulo.find_by_id(ingrediente[:articulo_combo_id])
-
-      unless articulo_ingrediente
-        res.add_msg("Ingrediente con id #{ingrediente[:articulo_combo_id]} no encontrado.")
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-        next
-      end
-
-      mov                      = ( articulo_ingrediente.existencia - ingrediente[:cantidad_en_unidades] )
-
-      unless articulo_ingrediente.update({ existencia: mov })
-        res.add_msgs(articulo_ingrediente.errors)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-      end
+  def reverse_inventory_movements!
+    ensure_inventory_article!(articulo)
+    ingredientes_produccion.includes(:articulo).each do |ingredient|
+      ensure_inventory_article!(ingredient.articulo)
+      apply_physical_movement!(ingredient.articulo, ingredient.cantidad_en_unidades, '+', "Reverso de ingrediente en producción ##{produccion_id}", produccion.fecha_equivalente)
     end
-
-    if res.status_valid
-      productoTerminado        = self.articulo
-      movProd                  = (productoTerminado.existencia + self.cantidad_en_unidades)
-
-      unless productoTerminado.update({ existencia: movProd })
-        res.add_msgs(productoTerminado.errors)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-      end
-    end
-
-    return res
+    apply_physical_movement!(articulo, cantidad_en_unidades, '-', "Reverso de producto terminado por producción ##{produccion_id}", produccion.fecha_equivalente)
   end
 
+  def has_inventory_snapshot?
+    ingredientes_produccion.exists?
+  end
+
+  def as_json(options = {})
+    super(options).merge(
+      'ingredientes' => ingredientes_produccion.map do |item|
+        {
+          articulo_combo_id: item.articulo_id,
+          articulo_combo: { id: item.articulo_id },
+          cantidad_en_unidades: item.cantidad_en_unidades,
+          medida: item.medida
+        }
+      end
+    )
+  end
+
+  def self.ensure_inventory_article!(articulo)
+    tipo = articulo.tipo_articulo
+    raise ProductionStockError, "El artículo #{articulo.nombre} no es inventariable." if articulo.nombre == 'Transporte' || tipo.tipo == TipoArticuloType.servicio
+  end
+
+  def self.apply_physical_movement!(articulo, cantidad, operador, motivo, fecha)
+    movimiento = {
+      'articulo_id' => articulo.id,
+      'cantidad' => cantidad,
+      'cantidad_en_unidades' => cantidad,
+      'medida' => 'Unidad',
+      'motivo' => motivo,
+      'tipo_salida' => 'produccion'
+    }
+    result = MovimientosInventario.movimientos_de_inventario(
+      movimiento,
+      operador,
+      fecha,
+      'movimiento',
+      {}
+    )
+    raise ProductionStockError, result.get_msgs.to_a.join(' ') unless result.status_valid
+  end
+
+  private
+
+  def ensure_inventory_article!(item)
+    self.class.ensure_inventory_article!(item)
+  end
+
+  def apply_physical_movement!(item, cantidad, operador, motivo, fecha)
+    self.class.apply_physical_movement!(item, cantidad, operador, motivo, fecha)
+  end
 end

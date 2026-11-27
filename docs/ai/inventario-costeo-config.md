@@ -46,7 +46,7 @@ GET y PUT mantienen `{ data, msg }`. `data` contiene:
 
 `costeo_compras_habilitado` permanece `false` independientemente de qué políticas se guarden. Solo se podrá habilitar en una implementación posterior, tras integrar y validar ledger de compras, salidas de ventas, devoluciones, promedio móvil y control de stock negativo. Si se mezclan impuestos recuperables y no recuperables por factura o línea, cada importe debe clasificarse antes de habilitar costeo. Guardar una política no debe inducir a pensar que ya modifica asientos o costos.
 
-La capacidad `movimientos_fisicos_centralizados` también permanece `false`: facturas, conduces, notas y ajustes usan el helper de movimientos físicos, pero los flujos de producción, historial de producción y edición directa de existencia del artículo aún cambian stock fuera de ese helper. La edición de conduces normales y anulación de detalles de factura registran compensaciones; el historial de ajustes no se puede borrar físicamente. Esto todavía no garantiza origen estructurado por línea ni ledger valorizado completo.
+La capacidad `movimientos_fisicos_centralizados` permanece `false`. Facturas, conduces, notas, ajustes y producciones nuevas usan el servicio físico común; la producción conserva snapshots de ingredientes y los reversos compensan existencias. Los históricos de producción antiguos sin snapshot no pueden editarse ni borrarse, y la edición normal de artículos conserva la existencia existente. El alta de artículos y la apertura inicial aún tienen flujos propios, y estos movimientos todavía no tienen una relación estructurada universal con el origen y su línea. Por eso no se habilita el costeo ni se declara centralizado todo el inventario.
 
 ## Escritura y concurrencia
 

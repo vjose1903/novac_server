@@ -71,7 +71,9 @@ class Articulo < ApplicationRecord
       articulo.costo_principal                  = params[:costo_principal]
       articulo.precio_principal                 = params[:precio_principal]
       articulo.medida_alerta                    = params[:medida_alerta]
-      articulo.existencia                       = params[:existencia]
+      # La existencia de un artículo existente se modifica desde movimientos de inventario,
+      # nunca desde el formulario general, cuyo valor puede estar desactualizado.
+      articulo.existencia                       = params[:existencia] if articulo.new_record?
       articulo.codigo                           = params[:codigo]
       articulo.fecha_ingreso                    = params[:fecha_ingreso] if params[:id].nil?
       articulo.medida                           = params[:medida]

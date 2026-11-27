@@ -1,9 +1,10 @@
 class ProduccionesController < ApplicationController
-  before_action :set_produccion, only: [:show, :destroy]
+  before_action :set_produccion, only: [:show]
 
   # GET /producciones
   def index
-    return Response.new(params, nil, Produccion.all.includes(:detalles_produccion, :user), nil, {all: true}).send_response self
+    producciones = Produccion.all.includes(:user, detalles_produccion: :ingredientes_produccion)
+    return Response.new(params, nil, producciones, nil, {all: true}).send_response self
   end
 
   # GET /producciones/1
@@ -38,7 +39,7 @@ class ProduccionesController < ApplicationController
 
   # DELETE /producciones/1
   def destroy
-    resultado = borrar_entidad(@produccion)
+    resultado = Produccion.destruir_con_reversion(params[:id], params)
     resultado.send_response self
   end
 
