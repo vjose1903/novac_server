@@ -57,6 +57,9 @@ Rails.application.routes.draw do
       post :new_version
       post :preview
     end
+    collection do
+      post :ensure_drafts
+    end
   end
   get '/configuracion_cierre_anual' => 'configuraciones_cierres_anuales#show'
   put '/configuracion_cierre_anual' => 'configuraciones_cierres_anuales#update'

@@ -58,6 +58,16 @@ class CatalogoDeCuentas < ApplicationRecord
         end
       end
 
+      if res.status_valid
+        begin
+          Contabilidad::PlantillasAsientosAutomaticos.new.preparar_borradores_faltantes!
+          res.add_msg('Catálogo creado y borrador de factura de compra preparado para configuración.')
+        rescue ActiveRecord::RecordInvalid, Contabilidad::PlantillasAsientosAutomaticos::ErrorOperacion => error
+          res.add_msg(error.message)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+        end
+      end
+
       transaction_rollback unless res.status_valid
     end
 

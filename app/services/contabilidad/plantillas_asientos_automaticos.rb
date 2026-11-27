@@ -2,6 +2,38 @@ module Contabilidad
   class PlantillasAsientosAutomaticos
     class ErrorOperacion < StandardError; end
 
+    BORRADORES_INICIALES = [
+      {
+        key: 'factura_compra',
+        version: 1,
+        nombre: 'Factura de compra',
+        descripcion: 'Borrador inicial. El contador debe completar y revisar las cuentas antes de publicar.'
+      }
+    ].freeze
+
+    def preparar_borradores_faltantes!
+      PlantillaAsientoAutomatico.transaction do
+        resultados = BORRADORES_INICIALES.map do |definicion|
+          key = definicion.fetch(:key)
+          version = definicion.fetch(:version)
+          AdvisoryLock.acquire!("plantilla-asiento-automatico:#{key}")
+          existente = PlantillaAsientoAutomatico.lock.find_by(key: key, version: version)
+          next { key: key, version: version, estado: 'existente', id: existente.id } if existente
+
+          plantilla = PlantillaAsientoAutomatico.create!(
+            key: key,
+            nombre: definicion.fetch(:nombre),
+            descripcion: definicion.fetch(:descripcion),
+            version: version,
+            vigente_desde: Date.current,
+            estado: false
+          )
+          { key: key, version: version, estado: 'creado', id: plantilla.id }
+        end
+        { plantillas: resultados }
+      end
+    end
+
     ATRIBUTOS_LINEA = %i[
       orden concepto lado importe_key ambito omitir_si_cero selector_tipo selector_entidad selector_key
       cuenta_contable_id configuracion_entidad_cuenta_id

@@ -20,6 +20,15 @@ class PlantillasAsientosAutomaticosController < ApplicationController
     render_error(error)
   end
 
+  def ensure_drafts
+    resultado = servicio.preparar_borradores_faltantes!
+    creados = resultado.fetch(:plantillas).count { |plantilla| plantilla[:estado] == 'creado' }
+    mensaje = creados.positive? ? 'Se prepararon los borradores de asientos faltantes.' : 'Los borradores existentes se conservaron; no había plantillas faltantes.'
+    render json: { data: resultado, msg: [mensaje] }, status: creados.positive? ? :created : :ok
+  rescue ActiveRecord::RecordInvalid, Contabilidad::PlantillasAsientosAutomaticos::ErrorOperacion => error
+    render_error(error)
+  end
+
   def update
     plantilla = servicio.actualizar!(plantilla: @plantilla, atributos: atributos_permitidos, lineas: lineas_permitidas)
     render json: { data: serializar(plantilla), msg: ['Borrador de plantilla actualizado correctamente.'] }, status: :ok
@@ -75,7 +84,8 @@ class PlantillasAsientosAutomaticosController < ApplicationController
   def authorize_template_action!
     accion = {
       'index' => 'read_all', 'show' => 'read_one', 'create' => 'create', 'update' => 'update',
-      'publish' => 'publish', 'archive' => 'archive', 'new_version' => 'version', 'preview' => 'preview'
+      'publish' => 'publish', 'archive' => 'archive', 'new_version' => 'version', 'preview' => 'preview',
+      'ensure_drafts' => 'create'
     }.fetch(action_name)
 
     unless current_user
