@@ -111,7 +111,7 @@ module DGII_MANAGER
       detalle_parsed = detalle.attributes
 
       articulo       = detalle.articulo
-      add_articulo(detalle_parsed, articulo)
+      add_articulo(detalle_parsed, articulo, calcular_itbis: clasificacion_itbis_detalle(detalle))
 
       detalle_parsed[:codigo]      = articulo.codigo
       detalle_parsed[:descripcion] = articulo.nombre.strip
@@ -161,7 +161,12 @@ module DGII_MANAGER
         detalle_factura_nota_parsed = detalle_factura_nota.attributes
 
         articulo                    = detalle_factura_nota.articulo
-        add_articulo(detalle_factura_nota_parsed, articulo)
+        detalle_origen               = detalle_factura_nota.detalle_factura
+        add_articulo(
+          detalle_factura_nota_parsed,
+          articulo,
+          calcular_itbis: clasificacion_itbis_detalle(detalle_origen, articulo: articulo)
+        )
 
         detalle_factura_nota_parsed[:codigo]      = articulo.codigo
         detalle_factura_nota_parsed[:descripcion] = articulo.nombre.strip
@@ -247,8 +252,18 @@ module DGII_MANAGER
     nil
   end
 
-  def self.add_articulo(detalle_parsed, articulo)
-    detalle_parsed[:articulo] = { **articulo.attributes, tipo_articulo: articulo.tipo_articulo.attributes }
+  def self.clasificacion_itbis_detalle(detalle, articulo: nil)
+    snapshot = detalle&.calcular_itbis_snapshot
+    return snapshot unless snapshot.nil?
+
+    (articulo || detalle&.articulo)&.calcular_itbis
+  end
+
+  def self.add_articulo(detalle_parsed, articulo, calcular_itbis:)
+    articulo_parsed = articulo.attributes
+    articulo_parsed['calcular_itbis'] = calcular_itbis
+    articulo_parsed['tipo_articulo'] = articulo.tipo_articulo.attributes
+    detalle_parsed[:articulo] = articulo_parsed
   end
 
   def self.validate_fecha_vencimiento(document, certification_params: nil)

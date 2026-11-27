@@ -65,6 +65,11 @@ class DetalleFactura < ApplicationRecord
     detalle_factura.retirado_en_venta         = params[:retirado_en_venta]
     detalle_factura.descuento_valor           = params[:descuento_valor]
     detalle_factura.calcular_saco             = params[:calcular_saco] || false
+    if params.respond_to?(:key?) && (params.key?(:calcular_itbis_snapshot) || params.key?('calcular_itbis_snapshot'))
+      detalle_factura.calcular_itbis_snapshot = params.key?(:calcular_itbis_snapshot) ? params[:calcular_itbis_snapshot] : params['calcular_itbis_snapshot']
+    elsif params.respond_to?(:key?) && (params.key?(:calcular_itbis) || params.key?('calcular_itbis'))
+      detalle_factura.calcular_itbis_snapshot = params.key?(:calcular_itbis) ? params[:calcular_itbis] : params['calcular_itbis']
+    end
     detalle_factura.detalle_factura_nota      = params[:detalle_factura_nota]
     detalle_factura.is_defectuoso             = params[:is_defectuoso] || false
     detalle_factura.is_devuelto               = params[:is_devuelto] || false

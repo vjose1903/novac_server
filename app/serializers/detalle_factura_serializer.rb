@@ -17,6 +17,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
 
   attribute :articulo,                                   if: Proc.new { self.get_param('all') || self.get_param('articulo') }
   attribute :calcular_itbis,                             if: Proc.new { self.get_param('all') || self.get_param('calcular_itbis') }
+  attribute :calcular_itbis_snapshot,                    if: Proc.new { self.get_param('all') || self.get_param('calcular_itbis') || self.get_param('calcular_itbis_snapshot') }
   attribute :precio,                                     if: Proc.new { self.get_param('all') || self.get_param('precio') }
   attribute :costo,                                      if: Proc.new { self.get_param('all') || self.get_param('costo') }
   attribute :tipo,                                       if: Proc.new { self.get_param('all') || self.get_param('tipo') }
@@ -38,7 +39,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
     object.retirado&.to_f
   end
 
-  ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
+  ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
 
   def articulo
     articulo_in_detalle = get_param('articulo_in_detalle')
@@ -54,7 +55,11 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   end
 
   def calcular_itbis
-    @articuloSelect.calcular_itbis
+    object.calcular_itbis_snapshot.nil? ? object.articulo.calcular_itbis : object.calcular_itbis_snapshot
+  end
+
+  def calcular_itbis_snapshot
+    object.calcular_itbis_snapshot
   end
 
   def tipo
@@ -187,17 +192,20 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   end
 
   def self.default_fields
-    [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado, :actual_price]
+    [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado, :actual_price]
   end
 
   def self.show_field?(field, params)
+    return params[:all] || params[field] || params[:calcular_itbis] if field == :calcular_itbis_snapshot
+
     ALL_OR_FIELD_FIELDS.include?(field) ? (params[:all] || params[field]) : params[field]
   end
 
   def self.readers(params)
     {
       articulo: ->(record) { params[:articulo_in_detalle] ? ArticuloSerializer.to_hash(record.articulo, {all: true}) : record.articulo['nombre'] },
-      calcular_itbis: ->(record) { record.articulo.calcular_itbis },
+      calcular_itbis: ->(record) { record.calcular_itbis_snapshot.nil? ? record.articulo.calcular_itbis : record.calcular_itbis_snapshot },
+      calcular_itbis_snapshot: ->(record) { record.calcular_itbis_snapshot },
       tipo: ->(record) { record.articulo.tipo_articulo.descripcion },
       codigo: ->(record) { record.articulo.codigo },
       descripcion: ->(record) {
