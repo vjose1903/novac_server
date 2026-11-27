@@ -40,7 +40,6 @@ module Inventario
 
     CAMPOS_POLITICA = ConfiguracionInventarioCosteo::CAMPOS_POLITICA
     ETIQUETAS = {
-      itbis_recuperable: 'el tratamiento del ITBIS recuperable',
       cargos_indirectos: 'el tratamiento de fletes y cargos indirectos',
       devoluciones_compra: 'el tratamiento de devoluciones de compra',
       compras_retroactivas: 'el tratamiento de compras retroactivas',
@@ -106,8 +105,12 @@ module Inventario
       if configuracion&.cargos_indirectos == 'capitalizar_prorrateados' && configuracion.base_prorrateo.blank?
         faltantes << 'Debe escoger la base para prorratear fletes y cargos.'
       end
-      faltantes << 'Las políticas de costeo están guardadas, pero el costo promedio y el ledger valorizado todavía no se aplican a compras ni movimientos.'
-      faltantes << 'Si se mezclan impuestos recuperables y no recuperables por factura o línea, habrá que clasificar cada importe antes de habilitar el costeo.'
+      faltantes << 'Las facturas de compra nuevas pueden actualizar el saldo valorizado cuando la configuración esté completa, exista una apertura aprobada y los cargos indirectos se registren como gasto.'
+      faltantes << 'Las compras con cargos indirectos configurados para capitalización se bloquean porque su prorrateo aún no está implementado.'
+      faltantes << 'La edición, anulación, reproceso retroactivo y devolución de compras valorizadas aún no están habilitados.'
+      faltantes << 'La política de ITBIS se aplica de forma uniforme a cada factura; las facturas que mezclen importes recuperables y no recuperables requieren clasificación por línea.'
+      faltantes << 'El tratamiento del ITBIS solo se exige al registrar una compra inventariable con ITBIS positivo. Si todas sus líneas inventariables tienen ITBIS en cero, puede dejar esta opción sin configurar.'
+      faltantes << 'La bandera maestra calcular_itbis se guarda en Firebase y Rails no puede verificarla; la aplicación actual usa el ITBIS enviado por línea. La validación contra esa bandera y la clasificación fiscal por línea siguen pendientes.'
       faltantes << 'Debe escoger el momento de descontar existencias para evitar descontar dos veces una factura adelantada y su conduce vinculado.' if configuracion.nil? || configuracion.evento_salida_factura_adelantada.blank?
       faltantes
     end
@@ -133,18 +136,26 @@ module Inventario
     def capacidades
       {
         costeo_compras_habilitado: false,
-        politicas_capturadas_sin_aplicar: true,
+        compras_nuevas_valorizadas: true,
+        correccion_y_reproceso_compras_habilitados: false,
+        cargos_indirectos_prorrateados_habilitados: false,
+        itbis_mixto_por_linea_habilitado: false,
+        calcular_itbis_frontend_only: true,
+        enforcement_itbis_linea_pendiente: true,
+        politicas_capturadas_sin_aplicar: false,
         movimientos_fisicos_centralizados: false,
         flujos_integrados: {
           apertura_inicial: true,
           salida_fisica_factura_adelantada: true,
-          ledger_compras: false,
+          ledger_compras: true,
+          edicion_y_reversa_compras: false,
+          devoluciones_compra: false,
           salidas_ventas: false,
           devoluciones: false,
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'Los cambios de existencia de facturas, conduces, notas, ajustes, producción, alta de artículos y apertura pasan por el servicio físico común. La capacidad sigue incompleta porque el historial físico todavía no enlaza universalmente cada movimiento con su documento y línea; los combos se manejan como artículos terminados con existencia propia. El costeo permanece deshabilitado hasta completar ese vínculo y el ledger valorizado.'
+        motivo: 'Las facturas de compra nuevas pueden registrar entradas valorizadas, sin prorratear cargos indirectos y solo con configuración completa y apertura aprobada. No se permiten ediciones, anulaciones ni reprocesos de esas compras. Ventas, devoluciones y COGS siguen deshabilitados; por eso el costeo integral y los movimientos físicos centralizados permanecen deshabilitados.'
       }
     end
 

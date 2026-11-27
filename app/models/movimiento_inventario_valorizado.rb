@@ -2,7 +2,7 @@ require 'bigdecimal'
 
 class MovimientoInventarioValorizado < ApplicationRecord
   self.table_name = 'movimientos_inventario_valorizados'
-  TIPOS = %w[apertura reversa].freeze
+  TIPOS = %w[apertura compra reversa].freeze
 
   belongs_to :articulo
   belongs_to :apertura_inventario_detalle, inverse_of: :movimiento_inventario_valorizado, optional: true
@@ -24,6 +24,7 @@ class MovimientoInventarioValorizado < ApplicationRecord
   validates :reversa_de_id, uniqueness: true, allow_nil: true
   validate :no_revertirse_a_si_mismo
   validate :validar_identidad_apertura, if: -> { tipo == 'apertura' }
+  validate :validar_identidad_compra, if: -> { tipo == 'compra' }
   validate :apertura_debe_ser_entrada, if: -> { tipo == 'apertura' }
   validate :validar_identidad_reversa, if: -> { tipo == 'reversa' }
   validate :validar_cantidades_y_valores
@@ -62,6 +63,16 @@ class MovimientoInventarioValorizado < ApplicationRecord
     return if consistente
 
     errors.add(:base, 'La reversa debe coincidir exactamente con el movimiento valorizado original.')
+  end
+
+  def validar_identidad_compra
+    consistente = direccion == 'entrada' && origen.is_a?(CabeceraFactura) &&
+      origen.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+      origen_detalle.is_a?(DetalleFactura) && origen_detalle.cabecera_factura_id == origen.id &&
+      origen_detalle.articulo_id == articulo_id && reversa_de_id.nil? && apertura_inventario_detalle_id.nil?
+    return if consistente
+
+    errors.add(:base, 'La identidad del movimiento valorizado de compra no coincide con su factura y línea.')
   end
 
   def validar_reversa_sin_tipo

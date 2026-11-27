@@ -27,7 +27,7 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
 
   def configurada?
     required = %i[
-      itbis_recuperable cargos_indirectos devoluciones_compra compras_retroactivas
+      cargos_indirectos devoluciones_compra compras_retroactivas
       inventario_negativo evento_salida_factura_adelantada
     ]
     required.all? { |campo| public_send(campo).present? } &&

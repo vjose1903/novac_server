@@ -34,7 +34,8 @@ class DetalleFactura < ApplicationRecord
     res = Response.new
     res.set_data(detalle_factura)
     res
-
+  rescue Inventario::CompraValorizada::Error => error
+    error_detalle_response(Response.new.tap { |response| response.add_msg(error.message) }, DetalleFactura.new)
   end
 
   private_class_method def self.build_detalle_factura(params, padre, is_save)
@@ -44,7 +45,19 @@ class DetalleFactura < ApplicationRecord
     detalle_factura.unidad                    = params[:unidad]
     detalle_factura.total                     = params[:total]
     detalle_factura.cantidad                  = params[:cantidad]
-    detalle_factura.cantidad_en_unidades      = params[:cantidad_en_unidades]
+    articulo = Articulo.includes(:contenido_articulos, :tipo_articulo).find_by(id: detalle_factura.articulo_id)
+    detalle_factura.cantidad_en_unidades      = if padre["tipo"].to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+        articulo && Inventario::MovimientoFisico.inventariable?(articulo)
+      Inventario::CompraValorizada.cantidad_base!(
+        detalle_factura,
+        articulo: articulo,
+        cantidad_comercial: params[:cantidad] || params['cantidad'],
+        unidad: params[:unidad] || params['unidad'],
+        cantidad_en_unidades: params[:cantidad_en_unidades] || params['cantidad_en_unidades']
+      )
+    else
+      params[:cantidad_en_unidades] || params['cantidad_en_unidades']
+    end
     detalle_factura.itbis                     = params[:itbis]
     detalle_factura.precio                    = params[:precio]
     detalle_factura.costo                     = params[:costo]
@@ -129,7 +142,7 @@ class DetalleFactura < ApplicationRecord
         }
       )
     end
-    MovimientosInventario.movimientos_de_inventario(
+    res = MovimientosInventario.movimientos_de_inventario(
       self,
       operador,
       cabecera["fecha_equivalente"],
@@ -141,6 +154,22 @@ class DetalleFactura < ApplicationRecord
       request_key: movimiento_key,
       request_fingerprint: fingerprint
     )
+    return res unless res.status_valid
+
+    if factura_origen&.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+      key_digest = Inventario::Ledger.fingerprint(idempotency_key: idempotency_key, factura_id: factura_origen.id, detalle_id: id)
+      Inventario::CompraValorizada.registrar!(
+        factura: factura_origen,
+        detalle: self,
+        request_key: "compra-valor:#{factura_origen.id}:#{id}:#{key_digest}"
+      )
+    end
+    res
+  rescue Inventario::CompraValorizada::Error => error
+    Response.new.tap do |response|
+      response.add_msg(error.message)
+      response.set_status(HTTP_STATUS_CODE[:conflict])
+    end
   end
 
   def operador_inventario(cabecera)

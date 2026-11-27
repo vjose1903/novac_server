@@ -173,6 +173,14 @@ class CabeceraFactura < ApplicationRecord
     res_importes = validar_consistencia_importes(params)
     return res_importes unless res_importes.status_valid
 
+    if obtener_parametro(params, :tipo).to_s.downcase == TiposFacturasDescripcion.compra.downcase && requiere_costeo_compra?(params)
+      begin
+        Inventario::CompraValorizada.validar_configuracion!(requiere_itbis: requiere_itbis_compra?(params))
+      rescue Inventario::CompraValorizada::Error => error
+        return set_error_response(Response.new, error.message)
+      end
+    end
+
     res_cuadre = validar_fecha_equivalente_sin_cuadre(params)
     return res_cuadre unless res_cuadre.status_valid
 
@@ -327,6 +335,36 @@ class CabeceraFactura < ApplicationRecord
     return Response.new unless requiere_validacion_credito?(params)
 
     Cliente.calculate_balance_cliente(params[:cliente_id], params[:total_factura], '+')
+  end
+
+  private_class_method def self.requiere_costeo_compra?(params)
+    detalles = obtener_parametro(params, :detalle_facturas)
+    articulo_ids = Array(detalles).map { |detalle| obtener_parametro(detalle, :articulo_id).presence }.compact.uniq
+    return false if articulo_ids.empty?
+
+    Articulo.includes(:tipo_articulo).where(id: articulo_ids).any? do |articulo|
+      Inventario::MovimientoFisico.inventariable?(articulo)
+    end
+  end
+
+  private_class_method def self.requiere_itbis_compra?(params)
+    detalles = Array(obtener_parametro(params, :detalle_facturas))
+    articulo_ids = detalles.map { |detalle| obtener_parametro(detalle, :articulo_id).presence }.compact.uniq
+    return false if articulo_ids.empty?
+
+    articulos_inventariables = Articulo.includes(:tipo_articulo).where(id: articulo_ids).to_a.select do |articulo|
+      Inventario::MovimientoFisico.inventariable?(articulo)
+    end
+    ids_inventariables = articulos_inventariables.map(&:id)
+    detalles.any? do |detalle|
+      next false unless ids_inventariables.include?(obtener_parametro(detalle, :articulo_id).to_i)
+
+      begin
+        BigDecimal(obtener_parametro(detalle, :itbis).to_s).positive?
+      rescue ArgumentError, TypeError
+        false
+      end
+    end
   end
 
   private_class_method def self.validar_fecha_equivalente_sin_cuadre(params)
@@ -1160,6 +1198,13 @@ class CabeceraFactura < ApplicationRecord
         factura_nueva      = params
 
         factura_original   = CabeceraFactura.find_by_id(params[:id])
+        if factura_original&.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+           MovimientoInventarioValorizado.exists?(origen_type: 'CabeceraFactura', origen_id: factura_original.id)
+          return set_error_response(
+            Response.new,
+            'La compra ya tiene movimientos valorizados y no se puede editar. Anule y vuelva a registrar la factura cuando exista un flujo seguro de reversa y reproceso.'
+          )
+        end
         snapshot_divisa, error_divisa = snapshot_divisa_compra(params, factura_original)
         return set_error_response(Response.new, error_divisa) if error_divisa
 
@@ -1895,6 +1940,12 @@ class CabeceraFactura < ApplicationRecord
 
         if success_deleted && params[:tipo] == 'delete' && !documento.estado
           documento.errors.add(:base, 'No se puede borrar físicamente un documento anulado; conserve el historial de inventario y su reversa.')
+          success_deleted = false
+        end
+
+        if success_deleted && documento.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+           MovimientoInventarioValorizado.exists?(origen_type: 'CabeceraFactura', origen_id: documento.id)
+          documento.errors.add(:base, 'La compra tiene movimientos valorizados y no puede anularse ni eliminarse. Primero debe existir un flujo seguro de reversa y reproceso.')
           success_deleted = false
         end
 

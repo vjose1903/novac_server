@@ -167,7 +167,6 @@ module Inventario
     def self.inventariable?(articulo)
       articulo.nombre != 'Transporte' && articulo.tipo_articulo.tipo != TipoArticuloType.servicio
     end
-    private_class_method :inventariable?
 
     def self.aplicar_bajo_lock!(articulo:, movimiento:, cantidad:, operador:, fecha_movimiento:, accion:, padre:, respuesta:,
                                 origen:, detalle_origen:, reversa_de:, evento:, request_key:, request_fingerprint:)

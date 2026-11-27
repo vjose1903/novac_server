@@ -10,7 +10,7 @@ module Inventario
     DIGITOS_ENTEROS_CANTIDAD = 18
     DIGITOS_ENTEROS_COSTO = 14
     DIGITOS_ENTEROS_VALOR = 16
-    TIPOS = %w[apertura reversa].freeze
+    TIPOS = %w[apertura compra reversa].freeze
 
     class Error < StandardError; end
     Resultado = Struct.new(:movimiento, :saldo, keyword_init: true)
@@ -29,7 +29,7 @@ module Inventario
         cantidad = decimal_no_negativo(cantidad_base, 'La cantidad base no es válida.')
         validar_precision!(cantidad, DECIMALES_CANTIDAD, DIGITOS_ENTEROS_CANTIDAD, 'La cantidad base')
         costo = costo_unitario_funcional.nil? ? nil : decimal_no_negativo(costo_unitario_funcional, 'El costo unitario funcional no es válido.')
-        decimales_costo = tipo == 'reversa' ? DECIMALES_COSTO_MOVIMIENTO : DECIMALES_COSTO
+        decimales_costo = %w[compra reversa].include?(tipo) ? DECIMALES_COSTO_MOVIMIENTO : DECIMALES_COSTO
         validar_precision!(costo, decimales_costo, DIGITOS_ENTEROS_COSTO, 'El costo unitario funcional') if costo
         if reversa_de && (reversa_de.cantidad_base.to_d != cantidad || reversa_de.costo_unitario_funcional.to_d != costo)
           raise Error, 'Cantidad y costo de la reversa deben coincidir exactamente con el movimiento original.'
@@ -52,6 +52,9 @@ module Inventario
           saldo = SaldoInventarioValorizado.new(articulo: articulo, cantidad_base: 0, valor_funcional: 0, costo_promedio_funcional: 0)
         else
           raise Error, 'El artículo no tiene saldo valorizado inicial aprobado.' unless saldo
+          if tipo == 'compra' && !apertura_aprobada_para?(articulo)
+            raise Error, 'El artículo no tiene una apertura inicial aprobada vinculada al saldo valorizado; apruebe la apertura antes de registrar la compra.'
+          end
           validar_saldo_existente!(saldo)
         end
 
@@ -241,6 +244,12 @@ module Inventario
           origen_detalle.apertura_inventario_id == origen.id &&
           origen_detalle.articulo_id == articulo.id && apertura_detalle&.id == origen_detalle.id && reversa_de.nil?
         raise Error, 'La identidad del movimiento de apertura no coincide con su detalle y artículo.' unless consistente
+      elsif tipo == 'compra'
+        consistente = direccion == 'entrada' && origen.is_a?(CabeceraFactura) &&
+          origen.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+          origen_detalle.is_a?(DetalleFactura) && origen_detalle.cabecera_factura_id == origen.id &&
+          origen_detalle.articulo_id == articulo.id && apertura_detalle.nil? && reversa_de.nil?
+        raise Error, 'La identidad del movimiento valorizado de compra no coincide con su factura y línea.' unless consistente
       elsif tipo == 'reversa'
         consistente = reversa_de&.persisted? && reversa_de.articulo_id == articulo.id &&
           reversa_de.tipo != 'reversa' &&
@@ -255,6 +264,20 @@ module Inventario
       raise Error, 'Solo un movimiento de reversa puede referir un movimiento anterior.' if tipo != 'reversa' && reversa_de.present?
     end
     private_class_method :validar_tipo!
+
+    def self.apertura_aprobada_para?(articulo)
+      MovimientoInventarioValorizado.joins(
+        'INNER JOIN apertura_inventario_detalles ON apertura_inventario_detalles.id = movimientos_inventario_valorizados.apertura_inventario_detalle_id',
+        'INNER JOIN apertura_inventarios ON apertura_inventarios.id = apertura_inventario_detalles.apertura_inventario_id'
+      ).where(
+        movimientos_inventario_valorizados: { articulo_id: articulo.id },
+        tipo: 'apertura',
+        direccion: 'entrada',
+        apertura_inventario_detalles: { articulo_id: articulo.id },
+        apertura_inventarios: { estado: 'aprobada' }
+      ).exists?
+    end
+    private_class_method :apertura_aprobada_para?
 
     def self.validar_cantidad!(cantidad, tipo)
       raise Error, 'La cantidad del movimiento valorizado debe ser mayor que cero.' if cantidad.zero? && tipo != 'apertura'

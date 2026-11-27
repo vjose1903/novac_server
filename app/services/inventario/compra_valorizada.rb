@@ -1,0 +1,124 @@
+require 'bigdecimal'
+
+module Inventario
+  class CompraValorizada
+    class Error < StandardError; end
+
+    def self.validar_configuracion!(requiere_itbis: false)
+      configuracion = ConfiguracionInventarioCosteo.find_by(singleton_key: ConfiguracionCosteo::SINGLETON_KEY)
+      unless configuracion&.configurada?
+        raise Error, 'No se puede valorizar la compra: complete la configuración de costeo de inventario antes de registrar facturas de compra.'
+      end
+
+      unless configuracion.cargos_indirectos == 'registrar_como_gasto'
+        raise Error, 'No se puede valorizar la compra: el prorrateo de cargos indirectos aún no está implementado. Configure esos cargos como gasto.'
+      end
+
+      if requiere_itbis && configuracion.itbis_recuperable.blank?
+        raise Error, 'La factura contiene ITBIS en una línea inventariable. Configure si ese ITBIS se separa como crédito fiscal o se incluye en el costo.'
+      end
+
+      configuracion
+    end
+
+    def self.cantidad_base!(detalle, articulo: nil, cantidad_comercial: nil, unidad: nil, cantidad_en_unidades: nil)
+      articulo ||= Articulo.includes(:contenido_articulos, :tipo_articulo).find_by(id: detalle&.articulo_id)
+      raise Error, 'No se encontró el artículo para convertir la cantidad de compra.' unless articulo
+
+      cantidad_comercial ||= detalle&.cantidad
+      unidad ||= detalle&.unidad
+      cantidad_en_unidades = detalle&.cantidad_en_unidades if cantidad_en_unidades.nil?
+      raise Error, 'Debe indicar la cantidad comercial de la compra.' if cantidad_comercial.blank?
+      raise Error, 'Debe indicar la unidad comercial de la compra.' if unidad.blank?
+
+      cantidad = decimal!(cantidad_comercial, 'La cantidad comercial de compra no es válida.')
+      raise Error, 'La cantidad comercial de compra debe ser mayor que cero.' unless cantidad.positive?
+
+      contenidos = Articulo.calcularContenidos(articulo).with_indifferent_access
+      unidad_key = DetalleFacturaNota.normalizar_unidad(unidad, contenidos)
+      multiplicador = contenidos[unidad_key]
+      raise Error, 'La unidad comercial de compra no corresponde a las medidas configuradas para el artículo.' if multiplicador.blank?
+
+      factor = decimal!(multiplicador, 'El factor de conversión de la unidad de compra no es válido.')
+      raise Error, 'El factor de conversión de la unidad de compra debe ser mayor que cero.' unless factor.positive?
+
+      cantidad_base = (cantidad * factor).round(LedgerValorizado::DECIMALES_CANTIDAD, BigDecimal::ROUND_HALF_UP)
+      raise Error, 'La cantidad comercial positiva no representa unidades base.' unless cantidad_base.positive?
+
+      if cantidad_en_unidades.present?
+        enviada = decimal!(cantidad_en_unidades, 'La cantidad base enviada no es válida.')
+        unless enviada >= 0 && enviada.round(LedgerValorizado::DECIMALES_CANTIDAD, BigDecimal::ROUND_HALF_UP) == cantidad_base
+          raise Error, 'La cantidad en unidad base enviada no coincide con la conversión calculada por el servidor.'
+        end
+      end
+
+      cantidad_base
+    rescue ArgumentError, TypeError
+      raise Error, 'La cantidad o el factor de conversión de la compra no es un número decimal válido.'
+    end
+
+    def self.registrar!(factura:, detalle:, request_key:)
+      return unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+      articulo = detalle.articulo
+      return unless MovimientoFisico.inventariable?(articulo)
+
+      cantidad_base = cantidad_base!(detalle)
+      cantidad_comercial = decimal!(detalle.cantidad, 'La cantidad comercial de compra no es válida.')
+      costo_comercial = decimal!(detalle.costo, 'El costo unitario de compra es obligatorio y debe ser válido.')
+      raise Error, 'El costo unitario de compra debe ser mayor que cero.' unless costo_comercial.positive?
+
+      descuento = decimal!(detalle.descuento_valor.presence || 0, 'El descuento de la línea de compra no es válido.')
+      itbis = decimal!(detalle.itbis.presence || 0, 'El ITBIS de la línea de compra no es válido.')
+      raise Error, 'El descuento y el ITBIS de la compra no pueden ser negativos.' if descuento.negative? || itbis.negative?
+
+      configuracion = validar_configuracion!(requiere_itbis: itbis.positive?)
+
+      importe_neto = (costo_comercial * cantidad_comercial) - descuento
+      raise Error, 'El descuento de la línea de compra no puede superar su costo bruto.' unless importe_neto.positive?
+      importe_neto += itbis if configuracion.itbis_recuperable == 'incluir_en_costo'
+
+      if factura.divisa_id.blank? || factura.divisa_codigo_snapshot.blank?
+        raise Error, 'La factura no conserva la divisa histórica necesaria para valorizar la compra.'
+      end
+      tasa = decimal!(factura.tasa_aplicada, 'La factura no conserva una tasa histórica válida para convertir su costo a moneda funcional.')
+      raise Error, 'La tasa histórica de la factura debe ser mayor que cero.' unless tasa.positive?
+      fecha_factura = factura.fecha_equivalente&.to_date
+      raise Error, 'La factura no tiene una fecha efectiva válida para valorizar la compra.' unless fecha_factura
+      if factura.tasa_fecha_aplicada != fecha_factura
+        raise Error, 'La fecha de la tasa histórica de compra no coincide con la fecha de la factura.'
+      end
+      if factura.tasa_cambio_id.blank? && tasa != BigDecimal('1')
+        raise Error, 'La tasa histórica de la moneda principal debe ser 1.'
+      end
+      if factura.tasa_cambio_id.present? && factura.tasa_fecha_aplicada.blank?
+        raise Error, 'La factura extranjera no conserva la fecha de su tasa histórica.'
+      end
+
+      valor_funcional = importe_neto * tasa
+      costo_base_funcional = (valor_funcional / cantidad_base).round(LedgerValorizado::DECIMALES_COSTO_MOVIMIENTO, BigDecimal::ROUND_HALF_UP)
+      LedgerValorizado.registrar!(
+        articulo: articulo,
+        origen: factura,
+        origen_detalle: detalle,
+        direccion: 'entrada',
+        tipo: 'compra',
+        fecha_efectiva: factura.fecha_equivalente,
+        cantidad_base: cantidad_base,
+        costo_unitario_funcional: costo_base_funcional,
+        actor: factura.user,
+        request_key: request_key
+      )
+    rescue LedgerValorizado::Error => error
+      raise Error, error.message
+    end
+
+    def self.decimal!(value, message)
+      number = BigDecimal(value.to_s)
+      raise Error, message unless number.finite?
+
+      number
+    rescue ArgumentError, TypeError, FloatDomainError
+      raise Error, message
+    end
+  end
+end

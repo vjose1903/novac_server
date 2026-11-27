@@ -4,7 +4,7 @@
 
 Esta configuración es una fila singleton por instalación. El sistema tiene una base de datos por empresa; no se comparte la misma base entre empresas y no se acepta un selector o ID de empresa en headers ni en el body. No pertenece a Firebase ni a `config/configuration_schema.json`: conserva decisiones de negocio contable en PostgreSQL y requiere los permisos Rails del usuario.
 
-La política de costeo decidida para el sistema es promedio ponderado móvil. No se presenta como selector. Las decisiones siguientes no tienen valor inicial y las debe escoger alguien que conozca la contabilidad de la empresa. Los valores se guardan como contrato futuro; **no se aplican todavía a compras, ventas, devoluciones ni movimientos**.
+La política de costeo decidida para el sistema es promedio ponderado móvil. No se presenta como selector. Las decisiones siguientes no tienen valor inicial y las debe escoger alguien que conozca la contabilidad de la empresa. La configuración general se guarda en PostgreSQL. Las entradas valorizadas aplican parte de las políticas a compras inventariables nuevas bajo los requisitos descritos abajo; ventas, devoluciones, correcciones y COGS permanecen deshabilitados.
 
 ## Permiso y rutas
 
@@ -19,7 +19,7 @@ Todos los campos de política son nullable y sus valores se verifican con allowl
 
 | Campo | Valores | Dependencia |
 | --- | --- | --- |
-| `itbis_recuperable` | `separar_credito_fiscal`, `incluir_en_costo` | El primero separa ITBIS realmente recuperable; el segundo trata el ITBIS de compra como no recuperable y lo suma al costo. Si la empresa mezcla ambos casos por factura/línea, tendrá que clasificar cada importe antes de habilitar costeo. |
+| `itbis_recuperable` | `separar_credito_fiscal`, `incluir_en_costo` | Solo se exige cuando una factura de compra inventariable contiene ITBIS positivo. El primero excluye el ITBIS del costo como crédito fiscal; el segundo lo suma al costo. Se aplica una política uniforme por factura; no se admite clasificar líneas mixtas. Si todas las líneas inventariables tienen ITBIS cero, este campo puede quedar sin configurar. |
 | `cargos_indirectos` | `capitalizar_prorrateados`, `registrar_como_gasto` | Si capitaliza, necesita `base_prorrateo` |
 | `base_prorrateo` | `valor_compra`, `cantidad_base`, `asignacion_manual` | Se usa cuando los cargos se capitalizan |
 | `devoluciones_compra` | `revertir_costo_origen`, `promedio_vigente` | Ninguna |
@@ -38,13 +38,15 @@ Las cantidades despachadas vinculadas a una factura adelantada no pueden superar
 GET y PUT mantienen `{ data, msg }`. `data` contiene:
 
 - `configuracion`: valores guardados, `singleton_key`, `revision`, `actualizado_por_id`, `updated_at` y el método fijo.
-- `configuracion_completa`: indica si se escogieron las políticas requeridas y, si se capitalizan cargos, la base de prorrateo.
+- `configuracion_completa`: indica si se escogieron las políticas generales requeridas y, si se capitalizan cargos, la base de prorrateo. `itbis_recuperable` es condicional y no afecta este indicador: solo se requiere si una línea inventariable de la compra tiene ITBIS positivo.
 - `estado_calculo: "no_disponible"`.
-- `diagnosticos`: decisiones pendientes y el aviso de que las opciones de costeo aún no se aplican.
+- `diagnosticos`: decisiones pendientes, requisitos condicionales y capacidades parciales del flujo.
 - `opciones`: valores permitidos con etiqueta y ejemplo para cada opción.
-- `capacidades`: `costeo_compras_habilitado: false`, `politicas_capturadas_sin_aplicar: true` y el estado de integración de cada flujo.
+- `capacidades`: `costeo_compras_habilitado: false`, `compras_nuevas_valorizadas: true`, `itbis_mixto_por_linea_habilitado: false`, `calcular_itbis_frontend_only: true`, `enforcement_itbis_linea_pendiente: true` y el estado de integración de cada flujo.
 
-`costeo_compras_habilitado` permanece `false` independientemente de qué políticas se guarden. Solo se podrá habilitar en una implementación posterior, tras integrar y validar ledger de compras, salidas de ventas, devoluciones, promedio móvil y control de stock negativo. Si se mezclan impuestos recuperables y no recuperables por factura o línea, cada importe debe clasificarse antes de habilitar costeo. Guardar una política no debe inducir a pensar que ya modifica asientos o costos.
+`costeo_compras_habilitado` permanece `false` porque falta soporte seguro de corrección y reproceso. Una factura de compra nueva puede crear entradas valorizadas si el registro general está completo, el artículo tiene una apertura inicial aprobada válida, el período está abierto, la fecha no es retroactiva y los cargos indirectos están configurados como gasto. El costo toma el importe neto de línea, aplica la tasa histórica guardada en la factura y suma el ITBIS únicamente con `incluir_en_costo`. La opción de ITBIS se exige solo cuando una línea inventariable tiene ITBIS positivo. Servicios y Transporte no crean movimientos valorizados ni requieren apertura.
+
+La bandera maestra `calcular_itbis` pertenece a Firebase/frontend, no se envía en el POST y Rails no puede verificarla. Actualmente el backend usa el importe `itbis` recibido en cada línea, tras reconciliar sumas con la cabecera. Por eso el enforcement contra la bandera maestra y la confianza/clasificación del importe fiscal por línea siguen pendientes; no se admiten casos mixtos recuperables/no recuperables en una factura.
 
 La capacidad `movimientos_fisicos_centralizados` permanece `false`. Facturas, conduces, notas, ajustes, producciones nuevas, alta inicial de artículos y aprobación de apertura usan el servicio físico común; apertura sincroniza la diferencia entre el saldo actual y el objetivo, y las cantidades físicas admiten hasta 12 decimales. Las nuevas líneas de factura y conduce se persisten antes del movimiento y este queda ligado al encabezado y a la línea, con snapshot y reversa referenciada. Si una factura permite vender sin existencia, su movimiento registra solo la cantidad física realmente descontada; si no había existencia, conserva un evento de cantidad cero para trazabilidad e idempotencia. Los movimientos históricos existentes se marcan como legado sin inferir su documento a partir del texto del motivo. La producción conserva snapshots de ingredientes y los reversos compensan existencias. Los históricos de producción antiguos sin snapshot no pueden editarse ni borrarse, y la edición normal de artículos conserva la existencia existente. El combo actual funciona como artículo terminado con existencia propia: producción consume sus componentes y venta descuenta ese artículo. Los conduces legacy y los movimientos de notas y ajustes aún no enlazan universalmente cada movimiento con su documento y línea. Por eso no se habilita el costeo ni se declara centralizado todo el inventario.
 
