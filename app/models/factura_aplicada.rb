@@ -35,8 +35,6 @@ class FacturaAplicada < ApplicationRecord
       factura_aplicada.detalles_facturas_notas   = dependencia_data if key_object == 'detalles_facturas_notas'
     }
 
-    res_proceso                                  = factura_aplicada.procesos_facturas_aplicadas(params, padre) if res_proceso.status_valid
-
     if res_proceso && res_proceso.status_valid && factura_aplicada.errors.empty? && (!is_save || (is_save && factura_aplicada.save!))
       res.set_data(factura_aplicada)
     else
@@ -89,7 +87,10 @@ class FacturaAplicada < ApplicationRecord
 
     facturas_aplicadas = {}
     ids                = params[:ids].split(",").map(&:to_i)
-    facturas = FacturaAplicada.where(cabecera_factura_id: ids).joins(:nota).where(notas: {estado: true}).includes(FacturaAplicada.models_includes)
+    tipos_nota_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact
+    facturas = FacturaAplicada.where(cabecera_factura_id: ids).joins(:nota)
+      .where(notas: { estado: true, tipo_factura_id: tipos_nota_credito })
+      .includes(FacturaAplicada.models_includes)
 
 
     facturas.each do |fact_aplicada|
@@ -99,7 +100,7 @@ class FacturaAplicada < ApplicationRecord
 
       arrayDetalle.each do |detalle|
         facturas_aplicadas[fact_aplicada.cabecera_factura_id][:detalles][detalle.detalle_factura_id] = 0 unless facturas_aplicadas[fact_aplicada.cabecera_factura_id][:detalles][detalle.detalle_factura_id]
-        facturas_aplicadas[fact_aplicada.cabecera_factura_id][:detalles][detalle.detalle_factura_id] += detalle.cantidad
+        facturas_aplicadas[fact_aplicada.cabecera_factura_id][:detalles][detalle.detalle_factura_id] += detalle.cantidad_en_unidades.to_d.to_f
       end
     end
     res.set_data(facturas_aplicadas)

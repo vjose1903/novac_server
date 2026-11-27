@@ -40,6 +40,7 @@ class DetalleFacturaNotaSerializer < ActiveModel::Serializer
 
   def self.readers
     {
+      cantidad_en_unidades: ->(record) { record.cantidad_en_unidades&.to_f },
       articulo: ->(record) { ArticuloSerializer.to_hash(record.articulo, {id: true, nombre: true}) }
     }
   end

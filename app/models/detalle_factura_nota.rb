@@ -1,4 +1,8 @@
+require 'bigdecimal'
+
 class DetalleFacturaNota < ApplicationRecord
+  class CantidadEnUnidadesError < StandardError; end
+
   belongs_to :factura_aplicada
   belongs_to :articulo
   belongs_to :detalle_factura
@@ -8,7 +12,13 @@ class DetalleFacturaNota < ApplicationRecord
     res = Response.new
 
     detalle_factura_nota                             = DetalleFacturaNota.new
-    cantidad_en_unidades_calculada                   = self.calcular_cantidad_en_unidades(params)
+    begin
+      cantidad_en_unidades_calculada                 = self.calcular_cantidad_en_unidades(params)
+    rescue CantidadEnUnidadesError => error
+      res.add_msg(error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
 
     detalle_factura_nota.articulo_id                 = params[:articulo_id]
     detalle_factura_nota.codigo                      = params[:codigo]
@@ -32,7 +42,7 @@ class DetalleFacturaNota < ApplicationRecord
     detalle_factura_nota.errors.delete(:factura_aplicada) if !is_save
 
 
-    res_proceso                                      = detalle_factura_nota.procesos_detalles_facturas_notas(params, padre, cantidad_en_unidades_calculada) if detalle_factura_nota.errors.empty?
+    res_proceso                                      = Response.new if detalle_factura_nota.errors.empty?
 
     if res_proceso && res_proceso.status_valid && detalle_factura_nota.errors.empty? && (!is_save || (is_save && detalle_factura_nota.save!))
       res.set_data(detalle_factura_nota)
@@ -68,24 +78,43 @@ class DetalleFacturaNota < ApplicationRecord
   end
 
   def self.calcular_cantidad_en_unidades(params)
-    cantidad_en_unidades = params[:cantidad_en_unidades].present? ? params[:cantidad_en_unidades] : params['cantidad_en_unidades']
-    return cantidad_en_unidades if cantidad_en_unidades.present?
+    cantidad_valor = params[:cantidad].present? ? params[:cantidad] : params['cantidad']
+    raise CantidadEnUnidadesError, 'Debe indicar la cantidad comercial devuelta.' if cantidad_valor.blank?
 
-    cantidad = params[:cantidad].present? ? params[:cantidad].to_f : params['cantidad'].to_f
-    return 0 if cantidad <= 0
+    cantidad = BigDecimal(cantidad_valor.to_s)
+    raise CantidadEnUnidadesError, 'La cantidad comercial debe ser finita y no negativa.' unless cantidad.finite? && cantidad >= 0
 
     articulo_id = params[:articulo_id].present? ? params[:articulo_id] : params['articulo_id']
     articulo    = Articulo.includes(:contenido_articulos, :tipo_articulo).find_by(id: articulo_id)
-    return cantidad if articulo.nil?
+    raise CantidadEnUnidadesError, 'No se encontró el artículo para convertir la cantidad devuelta.' unless articulo
 
     contenidos = Articulo.calcularContenidos(articulo).with_indifferent_access
     unidad     = params[:unidad].present? ? params[:unidad] : params['unidad']
+    raise CantidadEnUnidadesError, 'Debe indicar la unidad comercial de la devolución.' if unidad.blank?
     unidad_key = self.normalizar_unidad(unidad, contenidos)
 
     multiplicador = contenidos[unidad_key]
-    multiplicador  = multiplicador.present? ? multiplicador.to_f : 1
+    raise CantidadEnUnidadesError, 'La unidad indicada no corresponde a las unidades configuradas para el artículo.' if multiplicador.blank?
 
-    cantidad * multiplicador
+    factor = BigDecimal(multiplicador.to_s)
+    raise CantidadEnUnidadesError, 'El factor de conversión del artículo no es válido.' unless factor.finite? && factor.positive?
+
+    cantidad_base = (cantidad * factor).round(12, BigDecimal::ROUND_HALF_UP)
+    if cantidad.positive? && cantidad_base.zero?
+      raise CantidadEnUnidadesError, 'Una cantidad comercial positiva debe representar al menos una unidad base.'
+    end
+
+    cantidad_en_unidades = params[:cantidad_en_unidades].present? ? params[:cantidad_en_unidades] : params['cantidad_en_unidades']
+    if cantidad_en_unidades.present?
+      enviada = BigDecimal(cantidad_en_unidades.to_s)
+      unless enviada.finite? && enviada >= 0 && enviada.round(12, BigDecimal::ROUND_HALF_UP) == cantidad_base
+        raise CantidadEnUnidadesError, 'La cantidad en unidad base enviada no coincide con la conversión calculada por el servidor.'
+      end
+    end
+
+    cantidad_base
+  rescue ArgumentError, TypeError
+    raise CantidadEnUnidadesError, 'La cantidad o su factor de conversión no es un número decimal válido.'
   end
 
   def self.normalizar_unidad(unidad, contenidos)
