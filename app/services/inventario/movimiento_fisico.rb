@@ -185,6 +185,21 @@ module Inventario
       )
       registro.save!
 
+      if accion == 'movimiento' && padre.nil? && origen.nil?
+        registro.origen_type = 'MovimientosInventario'
+        registro.origen_id = registro.id
+        registro.origen_snapshot = {
+          'id' => registro.id,
+          'evento' => evento || 'ajuste_manual',
+          'articulo_id' => registro.articulo_id,
+          'cantidad_en_unidades' => registro.cantidad_en_unidades&.to_s('F'),
+          'accion' => registro.accion,
+          'motivo' => registro.motivo,
+          'fecha_efectiva' => registro.fecha_efectiva&.iso8601
+        }
+        registro.save!
+      end
+
       articulo.existencia = nueva_existencia
       unless nueva_existencia == existencia_anterior || articulo.save
         respuesta.add_msgs(articulo.errors.to_a)

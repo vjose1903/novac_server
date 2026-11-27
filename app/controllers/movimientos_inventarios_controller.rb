@@ -15,7 +15,27 @@ class MovimientosInventariosController < ApplicationController
 
   # POST /movimientos_inventarios
 	def create
-    resultado = MovimientosInventario.movimientos_de_inventario(params, OperadoresMovimiento.return_operador(params["accion"]), DateTime.now.strftime("%d/%m/%Y"), 'movimiento', nil)
+		idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :movimientos_inventarios)
+		fingerprint = Inventario::Idempotency.fingerprint(
+			Inventario::Idempotency.payload_from(params, wrapper: :movimientos_inventarios).merge(
+				'actor_id' => get_current_user['id']
+			)
+		)
+		resultado = MovimientosInventario.movimientos_de_inventario(
+			params,
+			OperadoresMovimiento.return_operador(params["accion"]),
+			DateTime.now.strftime("%d/%m/%Y"),
+			'movimiento',
+			nil,
+			request_key: "movimiento-manual:#{idempotency_key}",
+			request_fingerprint: fingerprint,
+			evento: 'ajuste_manual'
+		)
+		resultado.send_response self
+	rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict => error
+		resultado = Response.new
+		resultado.add_msg(error.message)
+		resultado.set_status(HTTP_STATUS_CODE[:conflict])
 		resultado.send_response self
 	end
 
