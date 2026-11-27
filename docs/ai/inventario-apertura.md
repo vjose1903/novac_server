@@ -57,3 +57,9 @@ Todas las respuestas exitosas conservan la envoltura `{ "data": ..., "msg": [...
 ## Inmutabilidad y reintentos
 
 Una apertura aprobada no se puede editar ni borrar. Los movimientos valorizados tampoco admiten actualización o eliminación; las correcciones futuras requieren movimientos compensatorios. Las claves de creación y aprobación son idempotentes: reutilizar una clave con una solicitud de creación distinta se rechaza.
+
+## Fundación del ledger valorizado
+
+Los movimientos conservan la referencia fuerte `apertura_inventario_detalle_id` para aperturas; para futuros orígenes se agrega identidad polimórfica canónica de origen y línea, dirección explícita y referencia única a movimiento de reverso. La identidad polimórfica no crea claves foráneas reales hacia cada tipo de documento. `request_key` sigue siendo única y `request_fingerprint` permite aceptar un reintento idéntico y rechazar una clave reutilizada con datos distintos. Los eventos permanecen inmutables; las correcciones requieren reversos.
+
+La apertura y los registradores futuros comparten el advisory lock de `Inventario::Ledger` dentro de la transacción. Esta fundación no integra todavía compras, ventas, conduces, devoluciones, producción ni ajustes, y no activa costo promedio o COGS. El saldo valorizado sigue describiendo la apertura hasta que esos flujos escriban y reviertan mediante el ledger.

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_26_220000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_26_230000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1591,7 +1591,14 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_220000) do
 
   create_table "movimientos_inventario_valorizados", force: :cascade do |t|
     t.bigint "articulo_id", null: false
-    t.bigint "apertura_inventario_detalle_id", null: false
+    t.bigint "apertura_inventario_detalle_id"
+    t.string "origen_type", null: false
+    t.bigint "origen_id", null: false
+    t.string "origen_detalle_type", null: false
+    t.bigint "origen_detalle_id", null: false
+    t.string "direccion", null: false
+    t.string "request_fingerprint", null: false
+    t.bigint "reversa_de_id"
     t.date "fecha_efectiva", null: false
     t.string "tipo", default: "apertura", null: false
     t.decimal "cantidad_base", precision: 20, scale: 6, null: false
@@ -1601,7 +1608,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_220000) do
     t.string "request_key", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["apertura_inventario_detalle_id"], name: "idx_movimientos_inventario_valorizados_detalle", unique: true
+    t.index ["apertura_inventario_detalle_id"], name: "idx_movimientos_inventario_valorizados_detalle", unique: true, where: "(apertura_inventario_detalle_id IS NOT NULL)"
+    t.index ["origen_type", "origen_id"], name: "idx_mov_inv_valorizados_origen"
+    t.index ["origen_detalle_type", "origen_detalle_id"], name: "idx_mov_inv_valorizados_origen_detalle"
+    t.index ["reversa_de_id"], name: "idx_mov_inv_valorizados_una_reversa", unique: true, where: "(reversa_de_id IS NOT NULL)"
     t.index ["articulo_id", "fecha_efectiva"], name: "idx_movimientos_inventario_valorizados_articulo_fecha"
     t.index ["articulo_id"], name: "index_movimientos_inventario_valorizados_on_articulo_id"
     t.index ["request_key"], name: "idx_movimientos_inventario_valorizados_request_key", unique: true
@@ -1727,6 +1737,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_220000) do
   add_foreign_key "movimientos_inventarios", "users"
   add_foreign_key "movimientos_inventario_valorizados", "apertura_inventario_detalles"
   add_foreign_key "movimientos_inventario_valorizados", "articulos"
+  add_foreign_key "movimientos_inventario_valorizados", "movimientos_inventario_valorizados", column: "reversa_de_id"
   add_foreign_key "movimientos_inventario_valorizados", "users"
   add_foreign_key "movimientos_viaje", "cabecera_facturas"
   add_foreign_key "movimientos_viaje", "users"
@@ -1771,4 +1782,6 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_26_220000) do
   add_foreign_key "transferencias", "users", column: "user_creador_id"
   add_foreign_key "users", "imagenes"
   add_foreign_key "vehiculos", "users"
+
+  add_check_constraint "movimientos_inventario_valorizados", "direccion IN ('entrada', 'salida')", name: "chk_mov_inv_valorizados_direccion"
 end

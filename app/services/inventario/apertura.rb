@@ -2,7 +2,6 @@ require 'bigdecimal'
 
 module Inventario
   class Apertura
-    LOCK_KEY = 'inventario-apertura-inicial'.freeze
     ARTICULO_EXCLUIDO = 'Transporte'.freeze
     DECIMALES_CANTIDAD = 6
     DECIMALES_COSTO = 10
@@ -40,7 +39,7 @@ module Inventario
 
     def crear!(atributos:, actor:)
       AperturaInventario.transaction do
-        Contabilidad::AdvisoryLock.acquire!(LOCK_KEY)
+        Inventario::Ledger.lock!
         bloquear_cambios_articulos!
         request_key = texto_requerido(atributos[:request_key], 'La clave de solicitud es obligatoria.')
         fecha = parsear_fecha(atributos[:fecha_corte])
@@ -69,7 +68,7 @@ module Inventario
 
     def actualizar!(apertura:, atributos:, actor:)
       AperturaInventario.transaction do
-        Contabilidad::AdvisoryLock.acquire!(LOCK_KEY)
+        Inventario::Ledger.lock!
         bloquear_cambios_articulos!
         apertura.lock!
         raise Error, 'Solo se puede editar un borrador de apertura.' unless apertura.estado == 'borrador'
@@ -104,7 +103,7 @@ module Inventario
 
     def aprobar!(apertura:, request_key:, actor:)
       AperturaInventario.transaction do
-        Contabilidad::AdvisoryLock.acquire!(LOCK_KEY)
+        Inventario::Ledger.lock!
         apertura.lock!
         key = texto_requerido(request_key, 'La clave de aprobación es obligatoria.')
 
@@ -139,13 +138,29 @@ module Inventario
           MovimientoInventarioValorizado.create!(
             articulo: articulo,
             apertura_inventario_detalle: detalle,
+            origen: apertura,
+            origen_detalle: detalle,
             fecha_efectiva: apertura.fecha_corte,
             tipo: 'apertura',
+            direccion: 'entrada',
             cantidad_base: detalle.cantidad_base,
             costo_unitario_funcional: detalle.costo_unitario_funcional,
             valor_funcional: detalle.valor_funcional,
             user: actor,
-            request_key: "#{key}:#{articulo.id}"
+            request_key: "#{key}:#{articulo.id}",
+            request_fingerprint: Inventario::Ledger.fingerprint({
+              source_type: 'AperturaInventario',
+              source_id: apertura.id,
+              source_detail_type: 'AperturaInventarioDetalle',
+              source_detail_id: detalle.id,
+              articulo_id: articulo.id,
+              fecha_efectiva: apertura.fecha_corte,
+              tipo: 'apertura',
+              direccion: 'entrada',
+              cantidad_base: detalle.cantidad_base,
+              costo_unitario_funcional: detalle.costo_unitario_funcional,
+              valor_funcional: detalle.valor_funcional
+            })
           )
           articulo.update_columns(existencia: saldo.cantidad_base.to_f, updated_at: Time.current)
         end

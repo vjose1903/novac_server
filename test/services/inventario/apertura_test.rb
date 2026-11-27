@@ -53,10 +53,11 @@ class InventarioAperturaTest < ActiveSupport::TestCase
 
   class OpeningStub
     attr_accessor :estado, :approval_request_key, :user_aprobador, :aprobada_at
-    attr_reader :fecha_corte, :detalles
+    attr_reader :fecha_corte, :detalles, :id
 
     def initialize(fecha_corte:, estado:, detalles:, approval_request_key: nil, fail_update: false)
       @fecha_corte = fecha_corte
+      @id = 100
       @estado = estado
       @detalles = RelationStub.new(detalles)
       @approval_request_key = approval_request_key
