@@ -32,6 +32,7 @@ Todos los campos de política son nullable y sus valores se verifican con allowl
 | `cargos_indirectos` | `capitalizar_prorrateados`, `registrar_como_gasto` | Si capitaliza, necesita `base_prorrateo` |
 | `base_prorrateo` | `valor_compra`, `cantidad_base`, `asignacion_manual` | Se usa cuando los cargos se capitalizan |
 | `devoluciones_compra` | `revertir_costo_origen`, `promedio_vigente` | Ninguna |
+| `devoluciones_venta` | `revertir_costo_origen`, `promedio_vigente` | Se captura la decisión contable, pero no se aplica a movimientos ni asientos. No afecta la completitud del costeo de compras; será requisito cuando se habilite el flujo de devoluciones de venta. |
 | `compras_retroactivas` | `bloquear_si_hay_movimientos_posteriores`, `reprocesar_ledger`, `ajuste_periodo_abierto` | Ninguna |
 | `inventario_negativo` | `bloquear`, `permitir_con_ultimo_costo`, `permitir_costo_provisional_cero` | Ninguna |
 | `evento_salida_factura_adelantada` | `al_facturar`, `al_conducir` | Ninguna |
@@ -42,16 +43,18 @@ Las cantidades despachadas vinculadas a una factura adelantada no pueden superar
 
 `metodo_costeo` se devuelve como `promedio_ponderado_movil`, pero no es editable. La moneda y la tasa de cambio se conservan por factura según la decisión del usuario; no se configura aquí.
 
+`devoluciones_venta` es nullable y no tiene valor inicial. `revertir_costo_origen` significa reponer la devolución al costo usado por la venta original; `promedio_vigente` significa usar el promedio del artículo en la fecha de devolución. Por ahora solo se conserva la preferencia elegida por el contador: no conecta movimientos de inventario ni asientos y `capacidades.devoluciones_venta` permanece `false`. Esta política no afecta `configuracion_completa` ni bloquea compras valorizadas actuales; será requisito separado cuando se habilite el flujo de devoluciones de venta.
+
 ## Contrato de respuesta
 
 GET y PUT mantienen `{ data, msg }`. `data` contiene:
 
 - `configuracion`: valores guardados, `singleton_key`, `revision`, `actualizado_por_id`, `updated_at` y el método fijo.
-- `configuracion_completa`: indica si se escogieron las políticas generales requeridas y, si se capitalizan cargos, la base de prorrateo. `itbis_recuperable` es condicional y no afecta este indicador: solo se requiere si una línea inventariable de la compra tiene ITBIS positivo.
+- `configuracion_completa`: indica si se escogieron las políticas requeridas por el flujo actual de compras valorizadas y, si se capitalizan cargos, la base de prorrateo. No incluye políticas de flujos futuros como `devoluciones_venta`. `itbis_recuperable` es condicional y no afecta este indicador: solo se requiere si una línea inventariable de la compra tiene ITBIS positivo.
 - `estado_calculo: "no_disponible"`.
 - `diagnosticos`: decisiones pendientes, requisitos condicionales y capacidades parciales del flujo.
 - `opciones`: valores permitidos con etiqueta y ejemplo para cada opción.
-- `capacidades`: `costeo_compras_habilitado: false`, `compras_nuevas_valorizadas: true`, `itbis_mixto_por_linea_habilitado: false`, `calcular_itbis_frontend_only: true`, `enforcement_itbis_linea_pendiente: true` y el estado de integración de cada flujo.
+- `capacidades`: incluye `costeo_compras_habilitado: false`, `compras_nuevas_valorizadas: true`, `devoluciones_venta: false`, `politicas_capturadas_sin_aplicar: true`, `itbis_mixto_por_linea_habilitado: false`, `calcular_itbis_frontend_only: true`, `enforcement_itbis_linea_pendiente: true` y el estado de integración de cada flujo. El indicador informa que existen decisiones persistidas, como `devoluciones_venta`, que todavía no ejecutan movimientos ni asientos.
 
 `costeo_compras_habilitado` permanece `false` porque falta soporte seguro de corrección y reproceso. Una factura de compra nueva puede crear entradas valorizadas si el registro general está completo, el artículo tiene una apertura inicial aprobada válida, el período está abierto, la fecha no es retroactiva y los cargos indirectos están configurados como gasto. El costo toma el importe neto de línea, aplica la tasa histórica guardada en la factura y suma el ITBIS únicamente con `incluir_en_costo`. La opción de ITBIS se exige solo cuando una línea inventariable tiene ITBIS positivo. Servicios y Transporte no crean movimientos valorizados ni requieren apertura.
 

@@ -39,7 +39,7 @@ class ConfiguracionesInventarioCosteoController < ApplicationController
     parametros = params.require(:configuracion_inventario_costeo)
     permitidos = %i[
       expected_revision itbis_recuperable cargos_indirectos base_prorrateo
-      devoluciones_compra compras_retroactivas inventario_negativo evento_salida_factura_adelantada
+      devoluciones_compra devoluciones_venta compras_retroactivas inventario_negativo evento_salida_factura_adelantada
     ]
     desconocidos = parametros.keys.map(&:to_sym) - permitidos
     if desconocidos.any?

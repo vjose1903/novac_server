@@ -5,11 +5,12 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
   CARGOS_INDIRECTOS = %w[capitalizar_prorrateados registrar_como_gasto].freeze
   BASES_PRORRATEO = %w[valor_compra cantidad_base asignacion_manual].freeze
   DEVOLUCIONES_COMPRA = %w[revertir_costo_origen promedio_vigente].freeze
+  DEVOLUCIONES_VENTA = %w[revertir_costo_origen promedio_vigente].freeze
   COMPRAS_RETROACTIVAS = %w[bloquear_si_hay_movimientos_posteriores reprocesar_ledger ajuste_periodo_abierto].freeze
   INVENTARIO_NEGATIVO = %w[bloquear permitir_con_ultimo_costo permitir_costo_provisional_cero].freeze
   EVENTO_SALIDA_FACTURA_ADELANTADA = %w[al_facturar al_conducir].freeze
   CAMPOS_POLITICA = %i[
-    itbis_recuperable cargos_indirectos base_prorrateo devoluciones_compra
+    itbis_recuperable cargos_indirectos base_prorrateo devoluciones_compra devoluciones_venta
     compras_retroactivas inventario_negativo evento_salida_factura_adelantada
   ].freeze
 
@@ -20,6 +21,7 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
   validates :cargos_indirectos, inclusion: { in: CARGOS_INDIRECTOS }, allow_nil: true
   validates :base_prorrateo, inclusion: { in: BASES_PRORRATEO }, allow_nil: true
   validates :devoluciones_compra, inclusion: { in: DEVOLUCIONES_COMPRA }, allow_nil: true
+  validates :devoluciones_venta, inclusion: { in: DEVOLUCIONES_VENTA }, allow_nil: true
   validates :compras_retroactivas, inclusion: { in: COMPRAS_RETROACTIVAS }, allow_nil: true
   validates :inventario_negativo, inclusion: { in: INVENTARIO_NEGATIVO }, allow_nil: true
   validates :evento_salida_factura_adelantada, inclusion: { in: EVENTO_SALIDA_FACTURA_ADELANTADA }, allow_nil: true

@@ -22,6 +22,10 @@ module Inventario
         { value: 'revertir_costo_origen', label: 'Revertir al costo del movimiento original', example: 'La devolución de una compra reduce el inventario al costo unitario de la recepción devuelta.' },
         { value: 'promedio_vigente', label: 'Usar el promedio vigente', example: 'La devolución reduce el inventario al costo promedio del artículo en la fecha de devolución.' }
       ],
+      devoluciones_venta: [
+        { value: 'revertir_costo_origen', label: 'Revertir el costo original de la venta', example: 'Si la venta sacó 2 unidades a costo de 100 cada una, la devolución repone esas 2 unidades y revierte 200 de costo de venta.' },
+        { value: 'promedio_vigente', label: 'Usar el promedio vigente', example: 'Si al devolver 2 unidades el promedio actual es 120, la devolución repone inventario por 240, aunque la venta original tuviera otro costo.' }
+      ],
       compras_retroactivas: [
         { value: 'bloquear_si_hay_movimientos_posteriores', label: 'Bloquear si hay movimientos posteriores', example: 'Una compra con fecha anterior se rechaza si ya hay salidas después de esa fecha.' },
         { value: 'reprocesar_ledger', label: 'Reprocesar el ledger desde la fecha afectada', example: 'El sistema recalcula los costos de movimientos posteriores a la compra retroactiva.' },
@@ -42,6 +46,7 @@ module Inventario
     ETIQUETAS = {
       cargos_indirectos: 'el tratamiento de fletes y cargos indirectos',
       devoluciones_compra: 'el tratamiento de devoluciones de compra',
+      devoluciones_venta: 'el tratamiento de devoluciones de venta',
       compras_retroactivas: 'el tratamiento de compras retroactivas',
       inventario_negativo: 'la política de inventario negativo',
       evento_salida_factura_adelantada: 'el momento de descontar existencia en una factura adelantada'
@@ -67,7 +72,7 @@ module Inventario
       revision_esperada = parsear_revision(atributos[:expected_revision])
       desconocidos = atributos.keys.map(&:to_sym) - %i[
         expected_revision itbis_recuperable cargos_indirectos base_prorrateo
-        devoluciones_compra compras_retroactivas inventario_negativo evento_salida_factura_adelantada
+        devoluciones_compra devoluciones_venta compras_retroactivas inventario_negativo evento_salida_factura_adelantada
       ]
       raise Error, "Campos de configuración desconocidos: #{desconocidos.join(', ')}." if desconocidos.any?
 
@@ -100,6 +105,8 @@ module Inventario
 
     def diagnosticos(configuracion)
       faltantes = ETIQUETAS.filter_map do |campo, etiqueta|
+        next if campo == :devoluciones_venta
+
         "Debe escoger #{etiqueta}." if configuracion.nil? || configuracion.public_send(campo).blank?
       end
       if configuracion&.cargos_indirectos == 'capitalizar_prorrateados' && configuracion.base_prorrateo.blank?
@@ -108,6 +115,11 @@ module Inventario
       faltantes << 'Las facturas de compra nuevas pueden actualizar el saldo valorizado cuando la configuración esté completa, exista una apertura aprobada y los cargos indirectos se registren como gasto.'
       faltantes << 'Las compras con cargos indirectos configurados para capitalización se bloquean porque su prorrateo aún no está implementado.'
       faltantes << 'La edición, anulación, reproceso retroactivo y devolución de compras valorizadas aún no están habilitados.'
+      if configuracion&.devoluciones_venta.blank?
+        faltantes << 'La política de devoluciones de venta aún no está definida; no es necesaria para el costeo actual de compras y no se aplica a movimientos ni asientos.'
+      else
+        faltantes << 'La política de devoluciones de venta solo se captura para que el contador defina el criterio; aún no se aplica a movimientos ni asientos.'
+      end
       faltantes << 'La política de ITBIS se aplica de forma uniforme a cada factura; las facturas que mezclen importes recuperables y no recuperables requieren clasificación por línea.'
       faltantes << 'El tratamiento del ITBIS solo se exige al registrar una compra inventariable con ITBIS positivo. Si todas sus líneas inventariables tienen ITBIS en cero, puede dejar esta opción sin configurar.'
       faltantes << 'La bandera maestra calcular_itbis se guarda en Firebase y Rails no puede verificarla; la aplicación actual usa el ITBIS enviado por línea. La validación contra esa bandera y la clasificación fiscal por línea siguen pendientes.'
@@ -124,6 +136,7 @@ module Inventario
         cargos_indirectos: configuracion&.cargos_indirectos,
         base_prorrateo: configuracion&.base_prorrateo,
         devoluciones_compra: configuracion&.devoluciones_compra,
+        devoluciones_venta: configuracion&.devoluciones_venta,
         compras_retroactivas: configuracion&.compras_retroactivas,
         inventario_negativo: configuracion&.inventario_negativo,
         evento_salida_factura_adelantada: configuracion&.evento_salida_factura_adelantada,
@@ -140,22 +153,24 @@ module Inventario
         correccion_y_reproceso_compras_habilitados: false,
         cargos_indirectos_prorrateados_habilitados: false,
         itbis_mixto_por_linea_habilitado: false,
+        devoluciones_venta: false,
         calcular_itbis_frontend_only: true,
         enforcement_itbis_linea_pendiente: true,
-        politicas_capturadas_sin_aplicar: false,
+        politicas_capturadas_sin_aplicar: true,
         movimientos_fisicos_centralizados: false,
         flujos_integrados: {
           apertura_inicial: true,
           salida_fisica_factura_adelantada: true,
           ledger_compras: true,
           edicion_y_reversa_compras: false,
+          devoluciones_venta: false,
           devoluciones_compra: false,
           salidas_ventas: false,
           devoluciones: false,
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'Las facturas de compra nuevas pueden registrar entradas valorizadas, sin prorratear cargos indirectos y solo con configuración completa y apertura aprobada. No se permiten ediciones, anulaciones ni reprocesos de esas compras. Ventas, devoluciones y COGS siguen deshabilitados; por eso el costeo integral y los movimientos físicos centralizados permanecen deshabilitados.'
+        motivo: 'Las facturas de compra nuevas pueden registrar entradas valorizadas, sin prorratear cargos indirectos y solo con configuración completa y apertura aprobada. No se permiten ediciones, anulaciones ni reprocesos de esas compras. La política de devoluciones de venta solo se captura; no se aplica. Ventas, devoluciones y COGS siguen deshabilitados; por eso el costeo integral y los movimientos físicos centralizados permanecen deshabilitados.'
       }
     end
 
