@@ -31,9 +31,14 @@ module DGII_MANAGER
     assign_dgii_response_data(document, data_response, is_nota: document_context[:is_nota])
 
     res = build_dgii_response(data_response, response[:message], not_valid)
-    yield(document, response, data_response, res) if block_given?
-
-    document.save!
+    if block_given?
+      # A durable caller owns the atomic persistence of both the document and
+      # its receipt inside the callback. Never save this possibly stale object
+      # after the callback releases its request lock.
+      yield(document, response, data_response, res)
+    else
+      document.save!
+    end
 
     return res
   end

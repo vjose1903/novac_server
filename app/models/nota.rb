@@ -220,26 +220,30 @@ class Nota < ApplicationRecord
 
   def self.enviar_nota_electronica_durable!(nota, request:, idempotency_key:)
     can_submit = false
+    attempt = nil
     request.with_lock do
-      request_state = request.response_payload['state']
+      payload = request.response_payload
+      request_state = payload['state']
       can_submit = request_state == 'prepared' ||
-        (request_state == 'retrying' && request.response_payload['retry_sequence_reserved'] == true)
+        (request_state == 'retrying' && payload['retry_sequence_reserved'] == true)
       if can_submit
-        request.update!(response_payload: request.response_payload.merge(
-          'state' => 'submitted', 'dgii_response' => nil, 'retry_sequence_reserved' => false
+        attempt = payload['dgii_attempt'].to_i + 1
+        request.update!(response_payload: payload.merge(
+          'state' => 'submitted', 'dgii_response' => nil,
+          'retry_sequence_reserved' => false, 'dgii_attempt' => attempt
         ))
       end
     end
     return replay_nota_request(request, {}, idempotency_key, is_electronica: true) unless can_submit
 
-    response_dgii = DGII_MANAGER.send(nota) do |_document, _raw_response, data_response, result|
-      persist_dgii_response_receipt!(request, data_response, result)
+    response_dgii = DGII_MANAGER.send(nota) do |document, _raw_response, data_response, result|
+      persist_dgii_response_receipt!(request, document, data_response, result, attempt: attempt)
     end
     data_dgii = response_dgii.get_data || {}
 
     if !response_dgii.status_valid && data_dgii[:secuenciaUtilizada] == true &&
-       request.response_payload['sequence_retries'].to_i < 5
-      unless claim_dgii_sequence_retry!(request)
+       request.reload.response_payload['sequence_retries'].to_i < 5
+      unless claim_dgii_sequence_retry!(request, attempt: attempt)
         return replay_nota_request(request, {}, idempotency_key, is_electronica: true)
       end
 
@@ -252,22 +256,21 @@ class Nota < ApplicationRecord
       return enviar_nota_electronica_durable!(nota.reload, request: request, idempotency_key: idempotency_key)
     end
 
-    nota.reload
     if response_dgii.status_valid
       accepted_receipt = false
       request.with_lock do
-        case request.response_payload['state']
-        when 'submitted'
-          request.update!(response_payload: {
-            state: 'accepted_pending_apply', status: response_dgii.get_status,
-            data: data_dgii, msg: response_dgii.get_msgs,
-            dgii_response: {
+        payload = request.response_payload
+        if payload['state'] == 'submitted' && payload['dgii_attempt'].to_i == attempt
+          request.update!(response_payload: payload.merge(
+            'state' => 'accepted_pending_apply', 'status' => response_dgii.get_status,
+            'data' => data_dgii, 'msg' => response_dgii.get_msgs,
+            'dgii_response' => {
               known: true, accepted: true, status: response_dgii.get_status,
               data: data_dgii, msg: response_dgii.get_msgs
             }
-          })
+          ))
           accepted_receipt = true
-        when 'accepted_pending_apply', 'succeeded'
+        elsif %w[accepted_pending_apply succeeded].include?(payload['state'])
           accepted_receipt = true
         end
       end
@@ -276,40 +279,60 @@ class Nota < ApplicationRecord
     end
 
     definitive = data_dgii[:estado].present? || data_dgii[:secuenciaUtilizada] == true
-    persistir_respuesta_dgii_en_nota!(
-      nota, data_dgii, messages: response_dgii.get_msgs,
-      default_status: definitive ? 'Rechazado' : 'Pendiente de confirmación', active: false
-    )
     state = definitive ? 'failed' : 'uncertain'
+    response_recorded = false
     request.with_lock do
-      if %w[submitted retrying].include?(request.response_payload['state'])
-        request.update!(response_payload: {
-          state: state, status: response_dgii.get_status, data: data_dgii,
-          msg: definitive ? response_dgii.get_msgs : ['El resultado de DGII es incierto; la nota queda bloqueada y no se reenviará.']
-        })
+      payload = request.response_payload
+      if payload['state'] == 'submitted' && payload['dgii_attempt'].to_i == attempt
+        nota.reload
+        persistir_respuesta_dgii_en_nota!(
+          nota, data_dgii, messages: response_dgii.get_msgs,
+          default_status: definitive ? 'Rechazado' : 'Pendiente de confirmación', active: false
+        )
+        request.update!(response_payload: payload.merge(
+          'state' => state, 'status' => response_dgii.get_status, 'data' => data_dgii,
+          'msg' => definitive ? response_dgii.get_msgs : ['El resultado de DGII es incierto; la nota queda bloqueada y no se reenviará.']
+        ))
+        response_recorded = true
       end
     end
+    return replay_nota_request(request, {}, idempotency_key, is_electronica: true) unless response_recorded
+
     replay_nota_request(request, {}, idempotency_key, is_electronica: true)
   rescue StandardError => error
     Rails.logger.error("Fallo en envío durable de nota #{nota&.id}: #{error.message}")
     reconciled_response = reconciliar_submission_receipt!(request: request, idempotency_key: idempotency_key)
     return reconciled_response if reconciled_response
+    durable_payload = request.reload.response_payload
+    durable_dgii = durable_payload['dgii_response'] || {}
+    durable_data = durable_dgii['data'] || {}
+    if durable_dgii['known'] && durable_dgii['accepted'] == false && durable_data['secuenciaUtilizada'] == true &&
+       durable_payload['sequence_retries'].to_i < 5
+      return replay_nota_request(request, {}, idempotency_key, is_electronica: true)
+    end
 
     response = Response.new
     response.add_msg('No se pudo confirmar el resultado de DGII. La nota queda bloqueada para evitar un envío duplicado; revise el estado antes de reintentar.')
     response.set_status(HTTP_STATUS_CODE[:conflict])
+    owns_submission = false
     request.with_lock do
-      current_state = request.response_payload['state']
-      request.update!(response_payload: request.response_payload.merge('state' => 'uncertain')) if current_state == 'submitted'
+      payload = request.response_payload
+      owns_submission = payload['state'] == 'submitted' && payload['dgii_attempt'].to_i == attempt.to_i
+      request.update!(response_payload: payload.merge('state' => 'uncertain')) if owns_submission
     end
+    return replay_nota_request(request, {}, idempotency_key, is_electronica: true) unless owns_submission
+
     response
   end
 
-  def self.persist_dgii_response_receipt!(request, data_response, result)
+  def self.persist_dgii_response_receipt!(request, nota, data_response, result, attempt:)
+    persisted = false
     request.with_lock do
-      next unless request.response_payload['state'] == 'submitted'
+      payload = request.response_payload
+      next unless payload['state'] == 'submitted' && payload['dgii_attempt'].to_i == attempt
 
-      request.update!(response_payload: request.response_payload.merge(
+      nota.save!
+      request.update!(response_payload: payload.merge(
         'dgii_response' => {
           'known' => true,
           'accepted' => result.status_valid,
@@ -318,16 +341,19 @@ class Nota < ApplicationRecord
           'msg' => result.get_msgs
         }
       ))
+      persisted = true
     end
+    persisted
   end
 
-  def self.claim_dgii_sequence_retry!(request)
+  def self.claim_dgii_sequence_retry!(request, attempt:)
     claimed = false
     request.with_lock do
       payload = request.response_payload
       dgii = payload['dgii_response'] || {}
       data = dgii['data'] || {}
-      if payload['state'] == 'submitted' && dgii['known'] && dgii['accepted'] == false && data['secuenciaUtilizada'] == true
+      if payload['state'] == 'submitted' && payload['dgii_attempt'].to_i == attempt &&
+         payload['sequence_retries'].to_i < 5 && dgii['known'] && dgii['accepted'] == false && data['secuenciaUtilizada'] == true
         request.update!(response_payload: payload.merge(
           'state' => 'retrying', 'sequence_retries' => payload['sequence_retries'].to_i + 1
         ))
@@ -746,6 +772,15 @@ class Nota < ApplicationRecord
     end
 
     if state == 'submitted'
+      dgii_response = payload['dgii_response'] || {}
+      dgii_data = dgii_response['data'] || {}
+      if dgii_response['known'] && dgii_response['accepted'] == false && dgii_data['secuenciaUtilizada'] == true &&
+         payload['sequence_retries'].to_i < 5
+        claimed = claim_dgii_sequence_retry!(request, attempt: payload['dgii_attempt'].to_i)
+        return replay_nota_request(request, {}, idempotency_key, is_electronica: true) if claimed
+        current_payload = request.reload.response_payload
+        return replay_nota_request(request, {}, idempotency_key, is_electronica: true) if current_payload['state'] != 'submitted'
+      end
       reconciled = reconciliar_submission_receipt!(request: request, idempotency_key: idempotency_key)
       return reconciled if reconciled
     end
