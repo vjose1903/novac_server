@@ -1,18 +1,16 @@
 module DGII_MANAGER
-  @certification_params = nil
-  @is_nota    = false
-  @is_factura = false
-
   # ========================================================================================================
   # ENVIAR FACTURAS Y NOTAS A DGII
   # ========================================================================================================
 
   def self.send(document, certification_params = nil)
-    DGII_MANAGER.determinate_document(document)
-
-    @certification_params = certification_params
-
-    document_parsed       = DGII_MANAGER.parse(document)
+    document_context = determinate_document(document)
+    document_parsed = parse(
+      document,
+      certification_params: certification_params,
+      is_nota: document_context[:is_nota],
+      is_factura: document_context[:is_factura]
+    )
 
     puts "DGII numero_comprobante enviado >>> ".yellow + "#{document_parsed[:numero_comprobante]}"
 
@@ -30,11 +28,12 @@ module DGII_MANAGER
 
     document.estado               = false if not_valid
 
-    assign_dgii_response_data(document, data_response)
-
-    document.save!
+    assign_dgii_response_data(document, data_response, is_nota: document_context[:is_nota])
 
     res = build_dgii_response(data_response, response[:message], not_valid)
+    yield(document, response, data_response, res) if block_given?
+
+    document.save!
 
     return res
   end
@@ -51,13 +50,13 @@ module DGII_MANAGER
     e.with_indifferent_access
   end
 
-  def self.assign_dgii_response_data(document, data_response)
+  def self.assign_dgii_response_data(document, data_response, is_nota:)
     document.fecha_hora_firma   = data_response[:fecha_hora_firma] if data_response[:fecha_hora_firma].present?
     document.trackId            = data_response[:trackId]          if data_response[:trackId].present?
     document.security_code      = data_response[:security_code]    if data_response[:security_code].present?
     document.xml_file_name      = data_response[:xml_file_name]    if data_response[:xml_file_name].present?
     document.qr_url_dgii        = data_response[:qr_url_dgii]      if data_response[:qr_url_dgii].present?
-    document.razon              = data_response[:razon]            if @is_nota && data_response[:razon].present?
+    document.razon              = data_response[:razon]            if is_nota && data_response[:razon].present?
   end
 
   def self.build_dgii_response(data_response, message, not_valid)
@@ -70,35 +69,33 @@ module DGII_MANAGER
 
   def self.determinate_document(document)
     model_name  = document.model_name.element
-
-    @is_nota    = model_name == 'nota'
-    @is_factura = model_name == 'cabecera_factura'
+    { is_nota: model_name == 'nota', is_factura: model_name == 'cabecera_factura' }
   end
 
-  def self.parse(document)
+  def self.parse(document, certification_params: nil, is_nota:, is_factura:)
     process                     = document.attributes
 
-    process[:cliente]           = parse_cliente(document)
-    process[:fecha_vencimiento] = validate_fecha_vencimiento(document)
+    process[:cliente]           = parse_cliente(document, is_factura: is_factura)
+    process[:fecha_vencimiento] = validate_fecha_vencimiento(document, certification_params: certification_params)
     process[:ncf_modificado]    = document.ncf_modificado
 
-    return parse_factura(process, document) if @is_factura
-    return parse_nota(process, document)    if @is_nota
+    return parse_factura(process, document, certification_params: certification_params) if is_factura
+    return parse_nota(process, document, certification_params: certification_params) if is_nota
   end
 
   # ========================================================================================================
   # FACTURAS
   # ========================================================================================================
 
-  def self.parse_factura(process, document)
+  def self.parse_factura(process, document, certification_params: nil)
     process[:document_type]          = DocumentType.factura
     process[:TipoeCF]                = document.tipo_factura.referencia
 
     process[:detalle_facturas]       = parse_detalles(document)
 
-    unless @certification_params == nil
-      process[:TipoeCF]              = @certification_params[:TipoeCF]
-      process[:numero_comprobante]   = @certification_params[:numero_comprobante]
+    unless certification_params.nil?
+      process[:TipoeCF]              = certification_params[:TipoeCF]
+      process[:numero_comprobante]   = certification_params[:numero_comprobante]
     end
 
     process.with_indifferent_access
@@ -125,22 +122,22 @@ module DGII_MANAGER
   # NOTAS
   # ========================================================================================================
 
-  def self.parse_nota(process, document)
+  def self.parse_nota(process, document, certification_params: nil)
     process[:document_type]            = DocumentType.nota
     process[:TipoeCF]                  = document.tipo_factura.referencia
 
-    process[:facturas_aplicadas]       = parse_detalles_notas(document)
+    process[:facturas_aplicadas]       = parse_detalles_notas(document, certification_params: certification_params)
 
 
-    unless @certification_params == nil
-      process[:TipoeCF]                = @certification_params[:TipoeCF]
-      process[:numero_comprobante]     = @certification_params[:numero_comprobante]
+    unless certification_params.nil?
+      process[:TipoeCF]                = certification_params[:TipoeCF]
+      process[:numero_comprobante]     = certification_params[:numero_comprobante]
     end
 
     process.with_indifferent_access
   end
 
-  def self.parse_detalles_notas(document)
+  def self.parse_detalles_notas(document, certification_params: nil)
     detalles_nota = document.facturas_aplicadas.map do | detalle |
       detalle_nota_parsed           = detalle.attributes
 
@@ -148,8 +145,10 @@ module DGII_MANAGER
       factura                       = detalle.cabecera_factura
       detalle_nota_parsed[:factura] = factura.attributes
 
-      unless @certification_params == nil
-      detalle_nota_parsed[:factura][:fecha_vencimiento] = validate_fecha_vencimiento(factura.attributes.with_indifferent_access)
+      unless certification_params.nil?
+      detalle_nota_parsed[:factura][:fecha_vencimiento] = validate_fecha_vencimiento(
+        factura.attributes.with_indifferent_access, certification_params: certification_params
+      )
 
       end
 
@@ -176,20 +175,20 @@ module DGII_MANAGER
   # SHARED
   # ========================================================================================================
 
-  def self.parse_cliente(document)
+  def self.parse_cliente(document, is_factura:)
     cliente            = document.cliente || nil
 
     return parse_cliente_registrado(cliente) unless cliente.nil?
 
-    parse_cliente_casual(document)
+    parse_cliente_casual(document, is_factura: is_factura)
   end
 
-  def self.parse_cliente_casual(document)
+  def self.parse_cliente_casual(document, is_factura:)
     cliente_attributes                    = {}
-    cliente_attributes[:nombre_completo]  = cliente_casual_nombre(document)
-    cliente_attributes[:direccion]        = cliente_casual_direccion(document)
+    cliente_attributes[:nombre_completo]  = cliente_casual_nombre(document, is_factura: is_factura)
+    cliente_attributes[:direccion]        = cliente_casual_direccion(document, is_factura: is_factura)
 
-    documento       = cliente_casual_documento(document)
+    documento       = cliente_casual_documento(document, is_factura: is_factura)
     tipo_documento  = tipo_documento_identidad(documento)
 
     if documento.present? && tipo_documento.present?
@@ -211,20 +210,20 @@ module DGII_MANAGER
     cliente_attributes
   end
 
-  def self.cliente_casual_nombre(document)
-    return document.NoCliente_nombre if @is_factura
+  def self.cliente_casual_nombre(document, is_factura:)
+    return document.NoCliente_nombre if is_factura
 
     document.no_cliente_nombre
   end
 
-  def self.cliente_casual_direccion(document)
-    return document.NoCliente_direccion if @is_factura
+  def self.cliente_casual_direccion(document, is_factura:)
+    return document.NoCliente_direccion if is_factura
 
     document.no_cliente_direccion
   end
 
-  def self.cliente_casual_documento(document)
-    if @is_factura
+  def self.cliente_casual_documento(document, is_factura:)
+    if is_factura
       return document.NoCliente_rnc.presence if document.respond_to?(:NoCliente_rnc)
       return nil
     end
@@ -247,7 +246,7 @@ module DGII_MANAGER
     detalle_parsed[:articulo] = { **articulo.attributes, tipo_articulo: articulo.tipo_articulo.attributes }
   end
 
-  def self.validate_fecha_vencimiento(document)
+  def self.validate_fecha_vencimiento(document, certification_params: nil)
     fecha_vencimiento = document[:fecha_vencimiento]
     puts " "
     puts " "
@@ -262,7 +261,7 @@ module DGII_MANAGER
       return nil
     end
 
-    unless @certification_params == nil
+    unless certification_params.nil?
       cliente = document[:cliente]
       dias_credito = 30 # valor por defecto
 

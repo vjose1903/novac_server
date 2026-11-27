@@ -2162,15 +2162,18 @@ class CabeceraFactura < ApplicationRecord
 
   # =====================================================================================================================
 
-  def get_total_modificado_por_notas(tipo)
-    aplicaciones_en_notas           = FacturaAplicada.where(cabecera_factura_id: self.id).joins(:nota).where(notas: {estado: true})
-    total_modificado                = 0
+  def get_total_modificado_por_notas(tipo, excluding_nota_id: nil, absolute: false)
+    aplicaciones_en_notas = FacturaAplicada.where(cabecera_factura_id: self.id)
+      .joins(:nota).where(notas: { estado: true })
+    aplicaciones_en_notas = aplicaciones_en_notas.where.not(notas: { id: excluding_nota_id }) if excluding_nota_id.present?
+    total_modificado = BigDecimal('0')
 
     aplicaciones_en_notas.each do | fact_aplicada |
       tipo_nota = fact_aplicada.tipo_nota
 
       if tipo_nota == tipo
-        total_modificado += fact_aplicada.total
+        importe = BigDecimal(fact_aplicada.total.to_s)
+        total_modificado += absolute ? importe.abs : importe
       end
 
     end
@@ -2202,23 +2205,17 @@ class CabeceraFactura < ApplicationRecord
     dias_de_creada      = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
     operador            = nota.tipo_nota == TiposNotas.credito ? '-' : '+'
 
-
-    total_en_favor_factura     = factura.total_factura
-    total_en_favor_factura    += factura.get_total_modificado_por_notas(TiposNotas.debito)
-    total_en_favor_factura    -= factura.itbis if dias_de_creada >= 30
-
-    total_en_contra_factura    = factura.get_total_modificado_por_notas(TiposNotas.credito) + (factura_aplicada[:total].to_d).abs
-
     factura.balance      = eval "#{factura.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
     if factura.tipo.to_s.downcase == 'venta'
-      # Una venta solo queda anulada cuando las notas de crédito activas cubren
-      # el importe fiscal completo. La regla antigua descontaba ITBIS después
-      # de 30 días y podía anularla con una nota parcial.
       if nota.tipo_nota == TiposNotas.credito
-        total_creditos = factura.get_total_modificado_por_notas(TiposNotas.credito).to_d + factura_aplicada[:total].to_d.abs
-        factura.estado = total_creditos < factura.total_factura.to_d
+        unless nota.serie == SerieFactura.electronica
+          factura.estado = self.estado_venta_tras_creditos(factura, nota)
+        end
       end
     else
+      total_en_favor_factura = factura.total_factura.to_d + factura.get_total_modificado_por_notas(TiposNotas.debito).to_d
+      total_en_favor_factura -= factura.itbis.to_d if dias_de_creada >= 30
+      total_en_contra_factura = factura.get_total_modificado_por_notas(TiposNotas.credito).to_d
       factura.estado = false if (total_en_favor_factura - total_en_contra_factura) < 1
     end
     factura.tiene_nota   = true
@@ -2230,6 +2227,26 @@ class CabeceraFactura < ApplicationRecord
     end
 
     return res
+  end
+
+  def self.estado_venta_tras_creditos(factura, nota)
+    creditos_previos = factura.get_total_modificado_por_notas(
+      TiposNotas.credito,
+      excluding_nota_id: nota.id,
+      absolute: true
+    )
+    creditos_nota_actual = nota.facturas_aplicadas.where(cabecera_factura_id: factura.id)
+      .pluck(:total).sum { |total| BigDecimal(total.to_s).abs }
+    centavos_monto_factura(creditos_previos + creditos_nota_actual) < centavos_monto_factura(factura.total_factura)
+  end
+
+  private_class_method def self.centavos_monto_factura(value)
+    amount = BigDecimal(value.to_s)
+    raise ArgumentError, 'El total a comparar debe ser un importe decimal finito.' unless amount.finite?
+
+    (amount * 100).round(0, BigDecimal::ROUND_HALF_UP).to_i
+  rescue ArgumentError, TypeError, FloatDomainError
+    raise ArgumentError, 'El total a comparar no es un importe decimal válido.'
   end
 
   # =====================================================================================================================

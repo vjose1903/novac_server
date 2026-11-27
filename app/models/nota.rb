@@ -25,6 +25,9 @@ class Nota < ApplicationRecord
 
   def self.create_nota(params)
     res = Response.new
+    tipo_nota_id = (params[:tipo_factura_id] || params['tipo_factura_id']).to_s.to_i
+    tipos_electronicos = [TiposNotasId.credito_electronica, TiposNotasId.debito_electronica].compact.map(&:to_i)
+    is_electronica = (params[:serie] || params['serie']).to_s == SerieFactura.electronica.to_s || tipos_electronicos.include?(tipo_nota_id)
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :nota)
       fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :nota)
@@ -63,33 +66,30 @@ class Nota < ApplicationRecord
       return res
     end
 
-    return replay_nota_request(request) unless reservation_created
+    return replay_nota_request(request, params, idempotency_key, is_electronica: is_electronica) unless reservation_created
 
-    dgii_attempted = false
+    if is_electronica
+      return create_nota_electronica_durable(params, request: request, idempotency_key: idempotency_key)
+    end
+
     begin
       Nota.transaction do
         Inventario::Ledger.lock!
-        @nota_created_locally = nil
-        @nota_dgii_commit_allowed = false
-        @res_valid_dgii = nil
         lock_invoice_rows_and_validate_returns!(params)
-        res = create_nota_transaction(params, idempotency_key: idempotency_key) { dgii_attempted = true }
-        commit_dgii_response = dgii_attempted && @nota_dgii_commit_allowed && @nota_created_locally&.id && Nota.exists?(id: @nota_created_locally.id)
+        res = create_nota_transaction(params, idempotency_key: idempotency_key)
 
-        if res.status_valid || commit_dgii_response
+        if res.status_valid
           response_data = res.get_data
-          record_id = @nota_created_locally&.id || (response_data.respond_to?(:[]) ? (response_data[:id] || response_data['id']) : nil)
+          record_id = response_data.respond_to?(:[]) ? (response_data[:id] || response_data['id']) : nil
           raise CreationError, 'No se pudo identificar la nota creada para guardar su resultado idempotente.' if record_id.blank?
 
           persist_nota_request_result!(
             request: request,
-            state: res.status_valid ? 'succeeded' : 'failed',
+            state: 'succeeded',
             response: res,
             record_id: record_id
           )
         else
-          # The older nested transaction joins this transaction; rollback here
-          # guarantees that all local effects are undone on a rejected result.
           raise ActiveRecord::Rollback
         end
       end
@@ -98,25 +98,18 @@ class Nota < ApplicationRecord
       res.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
       res.set_status(HTTP_STATUS_CODE[:conflict])
     rescue StandardError => error
-      Rails.logger.error("Fallo al crear nota #{dgii_attempted ? 'después de enviar a DGII' : 'antes de enviar a DGII'}: #{error.message}")
-      res.add_msg(dgii_attempted ?
-        'No se pudo confirmar el resultado de DGII. Revise el estado antes de volver a intentar esta nota.' :
-        'No se pudo crear la nota antes de enviarla a DGII.')
+      Rails.logger.error("Fallo al crear nota local: #{error.message}")
+      res.add_msg('No se pudo crear la nota.')
       res.set_status(HTTP_STATUS_CODE[:conflict])
     end
 
     unless res.status_valid
-      state = if dgii_attempted
-        dgii_result_definitive_failure? ? 'failed' : 'uncertain'
-      else
-        'failed'
-      end
       begin
         finalize_nota_request!(
           request: request,
-          state: state,
+          state: 'failed',
           response: res,
-          record_id: (@nota_created_locally&.id && Nota.exists?(id: @nota_created_locally.id)) ? @nota_created_locally.id : 0
+          record_id: 0
         )
       rescue StandardError => receipt_error
         Rails.logger.error("No se pudo finalizar el recibo idempotente de nota: #{receipt_error.message}")
@@ -127,157 +120,435 @@ class Nota < ApplicationRecord
     res
   end
 
-  def self.create_nota_transaction(params, idempotency_key:)
-    res                                    = Response.new
-    @tipo_de_factura                       = TipoFactura.find_by_id(params[:tipo_factura_id])
-    @is_electronica                        = params[:serie].present? && params[:serie] == SerieFactura.electronica
-    @increment_secuencia_comprobante       = false
-    @res_valid_dgii                        = nil
-    @nota_created_locally                  = nil
-    @nota_dgii_commit_allowed              = false
+  def self.create_nota_electronica_durable(params, request:, idempotency_key:)
+    unless dgii_microservice_enabled?
+      response = Response.new
+      response.add_msg('No se puede registrar una nota electrónica sin confirmar su aceptación con DGII.')
+      response.set_status(HTTP_STATUS_CODE[:conflict])
+      finalize_nota_request!(request: request, state: 'failed', response: response, record_id: 0)
+      return response
+    end
 
+    begin
+      nota = prepare_nota_electronica!(params, request: request)
+    rescue StandardError => error
+      response = Response.new
+      response.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
+      response.set_status(HTTP_STATUS_CODE[:conflict])
+      finalize_nota_request!(request: request, state: 'failed', response: response, record_id: 0)
+      return response
+    end
+
+    enviar_nota_electronica_durable!(nota, request: request, idempotency_key: idempotency_key)
+  end
+
+  def self.prepare_nota_electronica!(params, request:)
+    nota = nil
     Nota.transaction do
+      Inventario::Ledger.lock!
+      request.lock!
+      request_state = request.response_payload['state']
+      if request_state == 'prepared' && request.record_id.to_i.positive?
+        nota = Nota.find(request.record_id)
+        next
+      end
+      raise CreationError, 'La solicitud ya avanzó a un estado fiscal que no admite preparación.' unless request_state == 'pending' && request.record_id.to_i.zero?
 
-      res_check_facturas                    = Nota.check_facturas(params)
+      tipo_de_factura = TipoFactura.find_by_id(params[:tipo_factura_id] || params['tipo_factura_id'])
+      raise CreationError, 'No se encontró el tipo de nota indicado.' unless tipo_de_factura
 
-      if res_check_facturas.status_valid
-        data_facturas                       = res_check_facturas.get_data
+      lock_invoice_rows_and_validate_returns!(params)
+      check = Nota.check_facturas(params, is_electronica: true)
+      raise CreationError, check.get_msgs.to_a.join(' ') unless check.status_valid
 
-        res_secuencias                      = Nota.find_secuencias(params)
-
-        if res_secuencias.status_valid
-
-          data_secuencias                   = res_secuencias.get_data
-          num_factura_blank                 = Nota.where({numero_documento: data_secuencias[:numero_documento], tipo_factura_id: params[:tipo_factura_id] })
-
-          if num_factura_blank.blank?
-
-            res_valid                       = Response.new
-
-            if res_valid.status_valid
-
-              today_cuadre                  = CuadreCaja.blocks_documents_today?
-              nota                          = Nota.new
-
-              nota.cliente_id               = params[:cliente_id]
-              nota.user_id                  = get_current_user[:id]
-              nota.tipo_factura_id          = params[:tipo_factura_id]
-              nota.bruto                    = params[:bruto]
-              nota.itbis                    = params[:itbis]
-              nota.total                    = params[:total]
-              nota.numero_documento         = data_secuencias[:numero_documento]
-              nota.numero_comprobante       = data_secuencias[:numero_comprobante]
-              # Despues de un cuadre cerrado, notas/facturas/recibos comparten
-              # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-              nota.fecha_equivalente        = params[:fecha_equivalente] ? params[:fecha_equivalente] : today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now
-              nota.fecha_valida             = params[:fecha_valida]
-              nota.serie                    = params[:serie]
-              nota.estado                   = true
-              nota.no_cliente_nombre        = data_facturas[:no_cliente_nombre]
-              nota.no_cliente_direccion     = data_facturas[:no_cliente_direccion]
-              nota.no_cliente_rnc           = data_facturas[:no_cliente_rnc]
-              nota.valid?
-
-              dependencias                  = [ {modelo: FacturaAplicada, key_object: 'facturas_aplicadas', padre: nota} ]
-
-              res = crear_actualizar_dependencias(dependencias, params) { |key_object, dependencia_data|
-                nota.facturas_aplicadas     = dependencia_data if key_object == 'facturas_aplicadas'
-              }
-
-
-              if res.status_valid && nota.errors.empty? && nota.save!
-
-                nota.identificador          = Nota.makeIdentificador(nota)
-
-                if nota.save!
-                  @nota_created_locally = nota
-                  res_valid = persist_nota_details!(nota)
-                  res_valid = apply_nota_balances_and_stock!(nota, params, idempotency_key) if res_valid.status_valid
-                  res = res_valid unless res_valid.status_valid
-
-                  if res_valid.status_valid && @is_electronica && dgii_microservice_enabled?
-                    yield if block_given?
-                    @res_valid_dgii                 = DGII_MANAGER.send(nota)
-                    
-                    data_response_dgii              = @res_valid_dgii.get_data
-                    max_reintentos                  = 5
-                    reintentos                      = 0
-
-                    while !@res_valid_dgii.status_valid && data_response_dgii[:secuenciaUtilizada] == true && data_secuencias && reintentos < max_reintentos
-                      break unless reasignar_secuencia_dgii(nota, data_secuencias)
-
-                      reintentos += 1
-                      yield if block_given?
-                      @res_valid_dgii    = DGII_MANAGER.send(nota)
-                      data_response_dgii = @res_valid_dgii.get_data
-                    end
-
-                    if data_response_dgii[:secuenciaUtilizada]
-                      @increment_secuencia_comprobante = true
-                    end
-
-                    unless @res_valid_dgii.status_valid
-                      unless @increment_secuencia_comprobante
-                        res.add_msgs(@res_valid_dgii.get_msgs.to_a)
-                        res.set_status(HTTP_STATUS_CODE[:conflict])
-                      end
-                    end
-                  elsif res_valid.status_valid
-                    @increment_secuencia_comprobante = true
-                  end
-
-                  res_valid                 = res.status_valid ? Nota.update_secuencias(data_secuencias) : res
-
-                  if res_valid.status_valid
-                    res.set_data(nota, {all: true})
-
-                    realizando = nota.tipo_factura.descripcion
-                    res.add_msg("#{realizando} creada correctamente.")
-                  else
-                    res.set_status(HTTP_STATUS_CODE[:conflict])
-                  end
-
-                else
-                  res.add_msgs(res_valid.get_msgs.to_a)
-                  res.add_msgs(nota.errors.to_a)
-                  res.set_status(HTTP_STATUS_CODE[:conflict])
-                end
-
-              else
-                res.add_msgs(nota.errors.to_a)
-                res.set_status(HTTP_STATUS_CODE[:conflict])
-              end
-
-            else
-
-              res.add_msgs(res_valid.get_msgs.to_a)
-              res.set_status(HTTP_STATUS_CODE[:conflict])
-            end
-
-          else
-            res.add_msg('El número de nota ya existe.')
-            res.set_status(HTTP_STATUS_CODE[:conflict])
-          end
-
-        else
-          res.add_msgs(res_secuencias.get_msgs.to_a)
-          res.set_status(HTTP_STATUS_CODE[:conflict])
-        end
-
-      else
-        res.add_msgs(res_check_facturas.get_msgs.to_a)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
+      sequence_response = Nota.find_secuencias(params, tipo_de_factura: tipo_de_factura, is_electronica: true)
+      raise CreationError, sequence_response.get_msgs.to_a.join(' ') unless sequence_response.status_valid
+      sequences = sequence_response.get_data
+      paquete_comprobante = sequences[:actual_paquete_comprobante]
+      raise CreationError, 'No se puede reservar de forma segura la secuencia electrónica de esta nota.' unless paquete_comprobante && paquete_comprobante[:is_paquete]
+      if Nota.where(numero_documento: sequences[:numero_documento], tipo_factura_id: tipo_de_factura.id).exists?
+        raise CreationError, 'El número de nota ya existe.'
       end
 
-      raise ActiveRecord::Rollback unless res.status_valid
+      data_facturas = check.get_data
+      today_cuadre = CuadreCaja.blocks_documents_today?
+      nota = Nota.new(
+        cliente_id: params[:cliente_id] || params['cliente_id'],
+        user_id: get_current_user[:id],
+        tipo_factura_id: tipo_de_factura.id,
+        bruto: params[:bruto] || params['bruto'],
+        itbis: params[:itbis] || params['itbis'],
+        total: params[:total] || params['total'],
+        numero_documento: sequences[:numero_documento],
+        numero_comprobante: sequences[:numero_comprobante],
+        fecha_equivalente: params[:fecha_equivalente] || (today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now),
+        fecha_valida: params[:fecha_valida] || params['fecha_valida'],
+        serie: params[:serie] || params['serie'] || SerieFactura.electronica,
+        estado: false,
+        no_cliente_nombre: data_facturas[:no_cliente_nombre],
+        no_cliente_direccion: data_facturas[:no_cliente_direccion],
+        no_cliente_rnc: data_facturas[:no_cliente_rnc]
+      )
+
+      dependencies = [{ modelo: FacturaAplicada, key_object: 'facturas_aplicadas', padre: nota }]
+      dependency_response = crear_actualizar_dependencias(dependencies, params) do |key, values|
+        nota.facturas_aplicadas = values if key == 'facturas_aplicadas'
+      end
+      raise CreationError, dependency_response.get_msgs.to_a.join(' ') unless dependency_response.status_valid
+      raise CreationError, nota.errors.full_messages.to_sentence unless nota.errors.empty?
+      raise CreationError, nota.errors.full_messages.to_sentence unless nota.save
+
+      nota.identificador = Nota.makeIdentificador(nota)
+      raise CreationError, nota.errors.full_messages.to_sentence unless nota.save
+
+      detail_response = persist_nota_details!(nota)
+      raise CreationError, detail_response.get_msgs.to_a.join(' ') unless detail_response.status_valid
+
+      # Reserve both sequences before the external request so a concurrent note
+      # cannot reuse this e-NCF while the DGII call is in flight.
+      sequence_update = Nota.update_secuencias(sequences, increment_secuencia_comprobante: true)
+      raise CreationError, sequence_update.get_msgs.to_a.join(' ') unless sequence_update.status_valid
+
+      request.lock!
+      request.update!(
+        record_id: nota.id,
+        response_payload: { state: 'prepared', status: HTTP_STATUS_CODE[:conflict], data: nil, msg: [] }
+      )
+    end
+    nota
+  end
+
+  def self.enviar_nota_electronica_durable!(nota, request:, idempotency_key:)
+    can_submit = false
+    request.with_lock do
+      request_state = request.response_payload['state']
+      can_submit = request_state == 'prepared' ||
+        (request_state == 'retrying' && request.response_payload['retry_sequence_reserved'] == true)
+      if can_submit
+        request.update!(response_payload: request.response_payload.merge(
+          'state' => 'submitted', 'dgii_response' => nil, 'retry_sequence_reserved' => false
+        ))
+      end
+    end
+    return replay_nota_request(request, {}, idempotency_key, is_electronica: true) unless can_submit
+
+    response_dgii = DGII_MANAGER.send(nota) do |_document, _raw_response, data_response, result|
+      persist_dgii_response_receipt!(request, data_response, result)
+    end
+    data_dgii = response_dgii.get_data || {}
+
+    if !response_dgii.status_valid && data_dgii[:secuenciaUtilizada] == true &&
+       request.response_payload['sequence_retries'].to_i < 5
+      unless claim_dgii_sequence_retry!(request)
+        return replay_nota_request(request, {}, idempotency_key, is_electronica: true)
+      end
+
+      unless reasignar_secuencia_dgii_durable!(nota, request: request)
+        current_state = request.reload.response_payload['state']
+        return replay_nota_request(request, {}, idempotency_key, is_electronica: true) unless current_state == 'retrying'
+        return respuesta_conflicto('No se pudo reservar la siguiente secuencia fiscal; la nota queda bloqueada para revisión.')
+      end
+
+      return enviar_nota_electronica_durable!(nota.reload, request: request, idempotency_key: idempotency_key)
     end
 
-    if !@res_valid_dgii.nil? && !@res_valid_dgii.status_valid
-      @nota_dgii_commit_allowed = res.status_valid
-      res = @res_valid_dgii
+    nota.reload
+    if response_dgii.status_valid
+      accepted_receipt = false
+      request.with_lock do
+        case request.response_payload['state']
+        when 'submitted'
+          request.update!(response_payload: {
+            state: 'accepted_pending_apply', status: response_dgii.get_status,
+            data: data_dgii, msg: response_dgii.get_msgs,
+            dgii_response: {
+              known: true, accepted: true, status: response_dgii.get_status,
+              data: data_dgii, msg: response_dgii.get_msgs
+            }
+          })
+          accepted_receipt = true
+        when 'accepted_pending_apply', 'succeeded'
+          accepted_receipt = true
+        end
+      end
+      return replay_nota_request(request, {}, idempotency_key, is_electronica: true) if accepted_receipt
+      return replay_nota_request(request, {}, idempotency_key, is_electronica: true)
     end
 
-    return res
+    definitive = data_dgii[:estado].present? || data_dgii[:secuenciaUtilizada] == true
+    persistir_respuesta_dgii_en_nota!(
+      nota, data_dgii, messages: response_dgii.get_msgs,
+      default_status: definitive ? 'Rechazado' : 'Pendiente de confirmación', active: false
+    )
+    state = definitive ? 'failed' : 'uncertain'
+    request.with_lock do
+      if %w[submitted retrying].include?(request.response_payload['state'])
+        request.update!(response_payload: {
+          state: state, status: response_dgii.get_status, data: data_dgii,
+          msg: definitive ? response_dgii.get_msgs : ['El resultado de DGII es incierto; la nota queda bloqueada y no se reenviará.']
+        })
+      end
+    end
+    replay_nota_request(request, {}, idempotency_key, is_electronica: true)
+  rescue StandardError => error
+    Rails.logger.error("Fallo en envío durable de nota #{nota&.id}: #{error.message}")
+    reconciled_response = reconciliar_submission_receipt!(request: request, idempotency_key: idempotency_key)
+    return reconciled_response if reconciled_response
+
+    response = Response.new
+    response.add_msg('No se pudo confirmar el resultado de DGII. La nota queda bloqueada para evitar un envío duplicado; revise el estado antes de reintentar.')
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    request.with_lock do
+      current_state = request.response_payload['state']
+      request.update!(response_payload: request.response_payload.merge('state' => 'uncertain')) if current_state == 'submitted'
+    end
+    response
+  end
+
+  def self.persist_dgii_response_receipt!(request, data_response, result)
+    request.with_lock do
+      next unless request.response_payload['state'] == 'submitted'
+
+      request.update!(response_payload: request.response_payload.merge(
+        'dgii_response' => {
+          'known' => true,
+          'accepted' => result.status_valid,
+          'status' => result.get_status,
+          'data' => data_response,
+          'msg' => result.get_msgs
+        }
+      ))
+    end
+  end
+
+  def self.claim_dgii_sequence_retry!(request)
+    claimed = false
+    request.with_lock do
+      payload = request.response_payload
+      dgii = payload['dgii_response'] || {}
+      data = dgii['data'] || {}
+      if payload['state'] == 'submitted' && dgii['known'] && dgii['accepted'] == false && data['secuenciaUtilizada'] == true
+        request.update!(response_payload: payload.merge(
+          'state' => 'retrying', 'sequence_retries' => payload['sequence_retries'].to_i + 1
+        ))
+        claimed = true
+      end
+    end
+    claimed
+  rescue StandardError => error
+    Rails.logger.error("No se pudo reservar el reintento de secuencia DGII para request #{request.id}: #{error.message}")
+    false
+  end
+
+  def self.persistir_respuesta_dgii_en_nota!(nota, data, messages:, default_status:, active:)
+    response_data = data || {}
+    read_value = lambda do |key|
+      response_data[key.to_s].presence || response_data[key.to_sym].presence
+    end
+    nota.is_aceptada = read_value.call(:estado) || default_status
+    nota.dgii_message = Array(messages).join(' ').presence || nota.dgii_message
+    nota.fecha_hora_firma = read_value.call(:fecha_hora_firma) if read_value.call(:fecha_hora_firma)
+    nota.trackId = read_value.call(:trackId) if read_value.call(:trackId)
+    nota.security_code = read_value.call(:security_code) if read_value.call(:security_code)
+    nota.xml_file_name = read_value.call(:xml_file_name) if read_value.call(:xml_file_name)
+    nota.qr_url_dgii = read_value.call(:qr_url_dgii) if read_value.call(:qr_url_dgii)
+    nota.razon = read_value.call(:razon) if read_value.call(:razon)
+    nota.estado = active
+    nota.save!
+  end
+
+  def self.reasignar_secuencia_dgii_durable!(nota, request:)
+    success = false
+    Nota.transaction do
+      Inventario::Ledger.lock!
+      request.lock!
+      request_payload = request.response_payload
+      unless request_payload['state'] == 'retrying'
+        next
+      end
+      if request_payload['retry_sequence_reserved'] == true
+        success = true
+        next
+      end
+
+      paquete_response = SecuenciaComprobante.get_paquete_rnc_by_estado(nota.tipo_factura_id, true)
+      raise CreationError, paquete_response.get_msgs.to_a.join(' ') unless paquete_response.status_valid
+      paquete = paquete_response.get_data
+      next_secuencia = paquete.secuencia.to_i
+      comprobante = nota.numero_comprobante.to_s
+      nota.numero_comprobante = comprobante.sub(/\d{10}\z/, format('%010d', next_secuencia))
+      raise CreationError, nota.errors.full_messages.to_sentence unless nota.save
+
+      reserve_response = SecuenciaComprobante.aumentar_secuencia_comprobante(paquete.id) if paquete.is_paquete
+      raise CreationError, reserve_response.get_msgs.to_a.join(' ') if reserve_response && !reserve_response.status_valid
+      request.update!(response_payload: request_payload.merge(
+        'retry_sequence_reserved' => true,
+        'retry_numero_comprobante' => nota.numero_comprobante
+      ))
+      success = true
+    end
+    success
+  rescue StandardError => error
+    Rails.logger.error("No se pudo reservar una nueva secuencia DGII para nota #{nota.id}: #{error.message}")
+    false
+  end
+
+  def self.reconciliar_submission_receipt!(request:, idempotency_key:)
+    result = nil
+    request.with_lock do
+      next unless request.response_payload['state'] == 'submitted' && request.record_id.to_i.positive?
+
+      nota = Nota.find_by(id: request.record_id)
+      next unless nota
+
+      acceptance = nota.is_aceptada.to_s.downcase
+      fiscal_response = request.response_payload['dgii_response'] || {}
+      fiscal_data = fiscal_response['data'] || {}
+      accepted = fiscal_response['known'] && fiscal_response['accepted'] == true
+      rejected = fiscal_response['known'] && (
+        fiscal_data['estado'].to_s.downcase == 'rechazado' || fiscal_data['secuenciaUtilizada'] == true
+      )
+      if accepted || acceptance == 'aceptado'
+        request.update!(response_payload: {
+          state: 'accepted_pending_apply', status: fiscal_response['status'] || HTTP_STATUS_CODE[:ok],
+          data: fiscal_data, dgii_response: fiscal_response,
+          msg: fiscal_response['msg'] || ['DGII aceptó la nota; se reanudará la aplicación local sin reenviar.']
+        })
+        result = :accepted
+      elsif rejected
+        persistir_respuesta_dgii_en_nota!(
+          nota, fiscal_data, messages: fiscal_response['msg'], default_status: 'Rechazado', active: false
+        )
+        response = Response.new
+        response.add_msg(Array(fiscal_response['msg']).join(' ').presence || nota.dgii_message.presence || 'DGII rechazó la nota. No se aplicaron balances ni movimientos de inventario.')
+        response.set_status(HTTP_STATUS_CODE[:conflict])
+        request.update!(response_payload: {
+          state: 'failed', status: response.get_status, data: fiscal_data, msg: response.get_msgs
+        })
+        result = response
+      elsif fiscal_response['known']
+        persistir_respuesta_dgii_en_nota!(
+          nota, fiscal_data, messages: fiscal_response['msg'],
+          default_status: 'Pendiente de confirmación', active: false
+        )
+        request.update!(response_payload: request.response_payload.merge('state' => 'uncertain'))
+        result = nil
+      else
+        response = Response.new
+        response.add_msg('No hay evidencia fiscal durable para confirmar el resultado. La nota queda bloqueada y no se reenviará.')
+        response.set_status(HTTP_STATUS_CODE[:conflict])
+        result = response
+      end
+    end
+
+    return finalizar_nota_electronica_aceptada!(request: request, idempotency_key: idempotency_key) if result == :accepted
+    result
+  rescue StandardError => error
+    Rails.logger.error("No se pudo reconciliar receipt DGII para nota #{request.record_id}: #{error.message}")
+    nil
+  end
+
+  def self.finalizar_nota_electronica_aceptada!(request:, idempotency_key:)
+    response = Response.new
+    Nota.transaction do
+      Inventario::Ledger.lock!
+      request.lock!
+      if request.response_payload['state'] == 'succeeded'
+        payload = request.response_payload
+        response = Response.new(nil, payload['status'] || HTTP_STATUS_CODE[:ok], payload['data'], payload['msg'] || [])
+        next
+      end
+      raise CreationError, 'La nota no tiene un resultado aceptado pendiente de aplicar.' unless request.response_payload['state'] == 'accepted_pending_apply'
+
+      nota = Nota.lock.find(request.record_id)
+      dgii_response = request.response_payload['dgii_response'] || {}
+      dgii_data = dgii_response['data'] || {}
+      persistir_respuesta_dgii_en_nota!(
+        nota, dgii_data, messages: dgii_response['msg'], default_status: 'Aceptado', active: true
+      )
+      applied = apply_nota_balances_and_stock!(nota, {}, idempotency_key)
+      raise CreationError, applied.get_msgs.to_a.join(' ') unless applied.status_valid
+
+      estado_response = aplicar_estado_facturas_credito_confirmado!(nota)
+      raise CreationError, estado_response.get_msgs.to_a.join(' ') unless estado_response.status_valid
+
+      response.set_data(nota, { all: true })
+      response.add_msg("#{nota.tipo_factura.descripcion} creada correctamente.")
+      request.update!(response_payload: {
+        state: 'succeeded', status: response.get_status, data: response.get_data, msg: response.get_msgs
+      })
+    end
+    response
+  rescue StandardError => error
+    response.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    response
+  end
+
+  def self.create_nota_transaction(params, idempotency_key:)
+    tipo_de_factura = TipoFactura.find_by_id(params[:tipo_factura_id] || params['tipo_factura_id'])
+    return respuesta_conflicto('No se encontró el tipo de nota indicado.') unless tipo_de_factura
+
+    check = Nota.check_facturas(params, is_electronica: false)
+    return check unless check.status_valid
+
+    sequences_response = Nota.find_secuencias(params, tipo_de_factura: tipo_de_factura, is_electronica: false)
+    return sequences_response unless sequences_response.status_valid
+    sequences = sequences_response.get_data
+    if Nota.where(numero_documento: sequences[:numero_documento], tipo_factura_id: tipo_de_factura.id).exists?
+      return respuesta_conflicto('El número de nota ya existe.')
+    end
+
+    data_facturas = check.get_data
+    today_cuadre = CuadreCaja.blocks_documents_today?
+    nota = Nota.new(
+      cliente_id: params[:cliente_id] || params['cliente_id'],
+      user_id: get_current_user[:id],
+      tipo_factura_id: tipo_de_factura.id,
+      bruto: params[:bruto] || params['bruto'],
+      itbis: params[:itbis] || params['itbis'],
+      total: params[:total] || params['total'],
+      numero_documento: sequences[:numero_documento],
+      numero_comprobante: sequences[:numero_comprobante],
+      fecha_equivalente: params[:fecha_equivalente] || (today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now),
+      fecha_valida: params[:fecha_valida] || params['fecha_valida'],
+      serie: params[:serie] || params['serie'],
+      estado: true,
+      no_cliente_nombre: data_facturas[:no_cliente_nombre],
+      no_cliente_direccion: data_facturas[:no_cliente_direccion],
+      no_cliente_rnc: data_facturas[:no_cliente_rnc]
+    )
+
+    dependencies = [{ modelo: FacturaAplicada, key_object: 'facturas_aplicadas', padre: nota }]
+    dependency_response = crear_actualizar_dependencias(dependencies, params) do |key, values|
+      nota.facturas_aplicadas = values if key == 'facturas_aplicadas'
+    end
+    return dependency_response unless dependency_response.status_valid
+    return respuesta_conflicto(nota.errors.full_messages.to_sentence) unless nota.errors.empty?
+    return respuesta_conflicto(nota.errors.full_messages.to_sentence) unless nota.save
+
+    nota.identificador = Nota.makeIdentificador(nota)
+    return respuesta_conflicto(nota.errors.full_messages.to_sentence) unless nota.save
+
+    details_response = persist_nota_details!(nota)
+    return details_response unless details_response.status_valid
+
+    response = apply_nota_balances_and_stock!(nota, params, idempotency_key)
+    return response unless response.status_valid
+
+    sequence_response = Nota.update_secuencias(sequences, increment_secuencia_comprobante: true)
+    return sequence_response unless sequence_response.status_valid
+
+    response.set_data(nota, { all: true })
+    response.add_msg("#{nota.tipo_factura.descripcion} creada correctamente.")
+    response
+  end
+
+  def self.respuesta_conflicto(message)
+    response = Response.new
+    response.add_msg(message)
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    response
   end
 
   def self.lock_invoice_rows_and_validate_returns!(params)
@@ -285,6 +556,7 @@ class Nota < ApplicationRecord
     applications = params[:facturas_aplicadas] || params['facturas_aplicadas']
     raise CreationError, 'Debe especificar las facturas a aplicar.' unless applications.is_a?(Array) && applications.any?
     raise CreationError, 'La nota debe registrar aplicaciones nuevas, sin identificadores existentes.' if applications.any? { |row| row[:id].present? || row['id'].present? }
+    validar_totales_aplicaciones!(params[:total] || params['total'], applications)
 
     invoice_ids = applications.map { |row| (row[:cabecera_factura_id] || row['cabecera_factura_id']).to_i }.uniq.sort
     invoices = CabeceraFactura.where(id: invoice_ids).order(:id).lock.to_a
@@ -313,16 +585,20 @@ class Nota < ApplicationRecord
     end
 
     tipo_factura_id = params[:tipo_factura_id] || params['tipo_factura_id']
-    credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(tipo_factura_id.to_i)
+    credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(tipo_factura_id.to_s.to_i)
     return true unless credito
+
+    tipo_factura_id = params[:tipo_factura_id] || params['tipo_factura_id']
+    validar_creditos_acumulados!(applications, invoices) if [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(tipo_factura_id.to_s.to_i)
 
     # The ledger lock serializes note creation; these rows are also locked in
     # ascending ID order so existing active returns cannot race the ceiling check.
     existing_returns = DetalleFacturaNota.joins(factura_aplicada: :nota)
       .where(
         detalle_factura_id: source_detail_ids,
-        notas: { estado: true, tipo_factura_id: [TiposNotasId.credito, TiposNotasId.credito_electronica].compact }
+        notas: { tipo_factura_id: [TiposNotasId.credito, TiposNotasId.credito_electronica].compact }
       )
+      .where('(notas.estado = TRUE OR notas.id IN (?))', pending_credit_note_ids)
       .order('detalles_facturas_notas.id ASC').lock('FOR UPDATE OF detalles_facturas_notas').to_a
     returned_by_source = existing_returns.each_with_object(Hash.new { |hash, key| hash[key] = BigDecimal('0') }) do |detail, totals|
       raise CreationError, 'Una devolución anterior no conserva su cantidad en unidad base; se requiere revisión antes de agregar otra.' if detail.cantidad_en_unidades.blank?
@@ -356,6 +632,74 @@ class Nota < ApplicationRecord
     true
   end
 
+  def self.validar_totales_aplicaciones!(total_nota, applications)
+    total_aplicaciones = 0
+    applications.each do |application|
+      lineas = application[:detalles_facturas_notas] || application['detalles_facturas_notas'] || []
+      raise CreationError, 'Cada aplicación debe incluir una lista de detalles válida.' unless lineas.is_a?(Array)
+
+      total_aplicacion = centavos_nota!(application[:total] || application['total'], 'El importe de la factura aplicada')
+      total_detalles = lineas.sum do |linea|
+        centavos_nota!(linea[:total] || linea['total'], 'El importe de un detalle de nota')
+      end
+      unless total_aplicacion == total_detalles
+        raise CreationError, 'El total de cada aplicación debe coincidir con la suma de sus detalles, redondeada a centavos.'
+      end
+
+      total_aplicaciones += total_aplicacion
+    end
+
+    unless centavos_nota!(total_nota, 'El total de la nota') == total_aplicaciones
+      raise CreationError, 'El total de la nota debe coincidir con la suma de las facturas aplicadas, redondeada a centavos.'
+    end
+  end
+
+  def self.validar_creditos_acumulados!(applications, invoices)
+    credit_note_types = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact
+    invoices_by_id = invoices.index_by(&:id)
+    pending_by_invoice = Hash.new(0)
+    applications.each do |application|
+      invoice_id = (application[:cabecera_factura_id] || application['cabecera_factura_id']).to_i
+      factura = invoices_by_id[invoice_id]
+      next unless factura&.tipo.to_s.downcase == 'venta'
+
+      pending_by_invoice[invoice_id] += centavos_nota!(application[:total] || application['total'], 'El importe de la factura aplicada').abs
+    end
+    return true if pending_by_invoice.empty?
+
+    previous_by_invoice = Hash.new(0)
+    FacturaAplicada.joins(:nota)
+      .where(cabecera_factura_id: pending_by_invoice.keys, notas: { tipo_factura_id: credit_note_types })
+      .where('(notas.estado = TRUE OR notas.id IN (?))', pending_credit_note_ids)
+      .order(:id).lock('FOR UPDATE OF facturas_aplicadas').each do |application|
+        previous_by_invoice[application.cabecera_factura_id] += centavos_nota!(application.total, 'El crédito activo anterior').abs
+      end
+
+    pending_by_invoice.each do |invoice_id, pending_cents|
+      factura = invoices_by_id.fetch(invoice_id)
+      invoiced_cents = centavos_nota!(factura.total_factura, 'El total de la factura').abs
+      if previous_by_invoice[invoice_id] + pending_cents > invoiced_cents
+        raise CreationError, "El crédito activo acumulado supera el total de la factura de venta ##{invoice_id}."
+      end
+    end
+    true
+  end
+
+  def self.pending_credit_note_ids
+    Inventario::IdempotencyRequest.where(entity_type: 'nota', action: 'create')
+      .where("response_payload->>'state' IN (?)", %w[prepared submitted retrying accepted_pending_apply uncertain])
+      .where.not(record_id: 0).select(:record_id)
+  end
+
+  def self.centavos_nota!(value, label)
+    amount = BigDecimal(value.to_s)
+    raise CreationError, "#{label} debe ser un importe decimal finito." unless amount.finite?
+
+    (amount * 100).round(0, BigDecimal::ROUND_HALF_UP).to_i
+  rescue ArgumentError, TypeError, FloatDomainError
+    raise CreationError, "#{label} debe ser un importe decimal válido."
+  end
+
   def self.persist_nota_details!(nota)
     nota.facturas_aplicadas.each do |factura_aplicada|
       factura_aplicada.nota = nota
@@ -373,10 +717,38 @@ class Nota < ApplicationRecord
     response
   end
 
-  def self.replay_nota_request(request)
+  def self.replay_nota_request(request, params = {}, idempotency_key = nil, is_electronica: false)
     payload = request.response_payload
     state = payload['state']
     return Response.new(nil, payload['status'] || HTTP_STATUS_CODE[:ok], payload['data'], payload['msg'] || []) if %w[succeeded failed].include?(state)
+
+    if state == 'accepted_pending_apply'
+      return finalizar_nota_electronica_aceptada!(request: request, idempotency_key: idempotency_key)
+    end
+
+    if state == 'pending' && is_electronica && request.record_id.to_i.zero?
+      return create_nota_electronica_durable(params, request: request, idempotency_key: idempotency_key)
+    end
+
+    if state == 'prepared' && request.record_id.present? && request.record_id.to_i.positive?
+      return enviar_nota_electronica_durable!(Nota.find(request.record_id), request: request, idempotency_key: idempotency_key)
+    end
+
+    if state == 'retrying' && request.record_id.present? && request.record_id.to_i.positive?
+      nota = Nota.find(request.record_id)
+      unless request.response_payload['retry_sequence_reserved'] == true || reasignar_secuencia_dgii_durable!(nota, request: request)
+        response = Response.new
+        response.add_msg('No se pudo reservar la siguiente secuencia fiscal; la nota queda bloqueada para revisión.')
+        response.set_status(HTTP_STATUS_CODE[:conflict])
+        return response
+      end
+      return enviar_nota_electronica_durable!(nota.reload, request: request, idempotency_key: idempotency_key)
+    end
+
+    if state == 'submitted'
+      reconciled = reconciliar_submission_receipt!(request: request, idempotency_key: idempotency_key)
+      return reconciled if reconciled
+    end
 
     response = Response.new
     response.add_msg(
@@ -420,13 +792,6 @@ class Nota < ApplicationRecord
         }
       )
     end
-  end
-
-  def self.dgii_result_definitive_failure?
-    return false unless @res_valid_dgii && !@res_valid_dgii.status_valid
-
-    data = @res_valid_dgii.get_data
-    data.respond_to?(:[]) && (data[:estado].present? || data[:secuenciaUtilizada] == true)
   end
 
   def self.apply_nota_balances_and_stock!(nota, params, idempotency_key)
@@ -482,8 +847,36 @@ class Nota < ApplicationRecord
     response
   end
 
+  def self.aplicar_estado_facturas_credito_confirmado!(nota)
+    response = Response.new
+    credit_note_types = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact
+    return response unless credit_note_types.include?(nota.tipo_factura_id)
+
+    nota.facturas_aplicadas.includes(:cabecera_factura).each do |application|
+      factura = application.cabecera_factura
+      next unless factura.tipo.to_s.downcase == 'venta'
+
+      factura.estado = CabeceraFactura.estado_venta_tras_creditos(factura, nota)
+      unless factura.save!
+        response.add_msgs(factura.errors.to_a)
+        response.set_status(HTTP_STATUS_CODE[:conflict])
+        return response
+      end
+    end
+    response
+  rescue ActiveRecord::RecordInvalid => error
+    response.add_msgs(error.record.errors.to_a)
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    response
+  end
+
   private_class_method :lock_invoice_rows_and_validate_returns!, :persist_nota_details!, :apply_nota_balances_and_stock!,
-    :replay_nota_request, :persist_nota_request_result!, :finalize_nota_request!, :dgii_result_definitive_failure?
+    :respuesta_conflicto,
+    :reasignar_secuencia_dgii_durable!, :claim_dgii_sequence_retry!, :persist_dgii_response_receipt!, :persistir_respuesta_dgii_en_nota!, :reconciliar_submission_receipt!,
+    :validar_totales_aplicaciones!, :validar_creditos_acumulados!, :centavos_nota!,
+    :pending_credit_note_ids,
+    :aplicar_estado_facturas_credito_confirmado!,
+    :replay_nota_request, :persist_nota_request_result!, :finalize_nota_request!
 
   private_class_method def self.reasignar_secuencia_dgii(nota, data_secuencias)
     paquete = data_secuencias[:actual_paquete_comprobante]
@@ -519,7 +912,7 @@ class Nota < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.check_facturas(params)
+  def self.check_facturas(params, is_electronica: false)
     res            = Response.new
     obj_response   = {:no_cliente_nombre => nil, :no_cliente_direccion => nil, :no_cliente_rnc => nil, :is_same_client => true, :all_facturas_active => true }
 
@@ -560,7 +953,7 @@ class Nota < ApplicationRecord
 
         end
 
-        unless Nota.factura_permite_nota_electronica?(cabecera)
+        unless Nota.factura_permite_nota_electronica?(cabecera, is_electronica: is_electronica)
           obj_response[:facturas_validas_para_dgii] = false
           break
         end
@@ -579,8 +972,8 @@ class Nota < ApplicationRecord
     return res
   end
 
-  def self.factura_permite_nota_electronica?(factura)
-    return true unless @is_electronica
+  def self.factura_permite_nota_electronica?(factura, is_electronica: false)
+    return true unless is_electronica
 
     return false unless factura.numero_comprobante.present? && factura.fecha_equivalente.present?
     return true unless factura.serie == SerieFactura.electronica
@@ -598,7 +991,7 @@ class Nota < ApplicationRecord
 
   # ===================================================================================================================================================
 
-  def self.find_secuencias(params)
+  def self.find_secuencias(params, tipo_de_factura:, is_electronica:)
     res = Response.new
 
     data_secuencias = {
@@ -617,10 +1010,12 @@ class Nota < ApplicationRecord
     next_secuencia_comprobante                    = data_secuencias[:actual_paquete_comprobante][:secuencia]
 
 
-    data_secuencias[:actual_secuencia_nota]       = @tipo_de_factura.secuencia_factura
+    data_secuencias[:actual_secuencia_nota]       = tipo_de_factura.secuencia_factura
     data_secuencias[:numero_documento]            = data_secuencias[:actual_secuencia_nota][:secuencia] + 1
 
-    numero_comprobante                            = Nota.format_comprobante(next_secuencia_comprobante, params)
+    numero_comprobante                            = Nota.format_comprobante(
+      next_secuencia_comprobante, tipo_de_factura: tipo_de_factura, is_electronica: is_electronica
+    )
     data_secuencias[:numero_comprobante]          = numero_comprobante
 
     
@@ -631,16 +1026,10 @@ class Nota < ApplicationRecord
 
   # ===================================================================================================================================================
 
-  def self.format_comprobante(next_secuencia_comprobante, params)
-    comprobante = nil
-
-    serie_indicator                        = @is_electronica ? 'E' : 'B'
-    secuencial_length                      = @is_electronica ? '10' : '8'
-
-    # data_secuencias[:numero_comprobante]   = "B#{@tipo_de_factura.referencia}#{"%08d" % next_secuencia_comprobante}"
-    comprobante                            = "#{serie_indicator}#{@tipo_de_factura.referencia}#{"%0#{secuencial_length}d" % next_secuencia_comprobante}"
-
-    comprobante
+  def self.format_comprobante(next_secuencia_comprobante, tipo_de_factura:, is_electronica:)
+    serie_indicator = is_electronica ? 'E' : 'B'
+    secuencial_length = is_electronica ? '10' : '8'
+    "#{serie_indicator}#{tipo_de_factura.referencia}#{format("%0#{secuencial_length}d", next_secuencia_comprobante)}"
   end
 
   # ===================================================================================================================================================
@@ -666,19 +1055,12 @@ class Nota < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.update_secuencias(data_secuencias)
+  def self.update_secuencias(data_secuencias, increment_secuencia_comprobante:)
     res   = Response.new
 
     if data_secuencias[:actual_secuencia_nota].update({ secuencia: data_secuencias[:numero_documento] })
       res_aumento  = nil
-      puts " "
-      puts " "
-      puts " "
-      puts "@increment_secuencia_comprobante >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> ".red + " #{@increment_secuencia_comprobante}"
-      puts " "
-      puts " "
-      puts " "
-      if @increment_secuencia_comprobante
+      if increment_secuencia_comprobante
         res_aumento  = SecuenciaComprobante.aumentar_secuencia_comprobante(data_secuencias[:actual_paquete_comprobante][:id]) if data_secuencias[:actual_paquete_comprobante][:is_paquete]
       end
 
@@ -876,7 +1258,7 @@ class Nota < ApplicationRecord
     )
     create_payload = create_receipt&.response_payload || {}
     create_state = create_payload['state']
-    if %w[pending uncertain].include?(create_state)
+    if %w[pending prepared submitted retrying accepted_pending_apply uncertain].include?(create_state)
       raise Inventario::Idempotency::Conflict, 'La nota tiene una solicitud fiscal pendiente o incierta y no se puede anular hasta confirmar su estado.'
     end
 
