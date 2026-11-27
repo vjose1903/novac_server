@@ -500,6 +500,11 @@ G_CATALOGO_DEFAULT = [
     ]},
     { descripcion: "GASTOS FINANCIEROS",                           is_control: true, origen: "D", tipo: "N", cuentas_contables: [] }
   ]},
+
+  # 7
+  {descripcion: "COSTO DE VENTAS",      origen: "D", tipo: "N", cuentas_contables: [
+    { descripcion: "COSTO DE VENTAS GENERALES",                    is_control: true, origen: "D", tipo: "N", cuentas_contables: [] }
+  ]},
 ]
 
 G_CONFIG_ENTIDAD_CUENTA = [
@@ -516,4 +521,5 @@ G_CONFIG_ENTIDAD_CUENTA = [
   { descripcion: 'Descuentos de ventas',              key: 'descuento_ventas',   entidad: 'articulo',         is_nacional: true,    has_comun: true,  is_control: true,  has_individual: true,  has_categoria: true,  has_sub_categoria: true,   agrupacion_default: 'categoria', cuenta_contable_descripcion: 'DESCUENTOS SOBRE VENTAS GENERALES' },
   { descripcion: 'Compras',                           key: 'compras',            entidad: 'articulo',         is_nacional: true,    has_comun: true,  is_control: true,  has_individual: true,  has_categoria: true,  has_sub_categoria: true,   cuenta_contable_descripcion: 'COMPRAS GENERALES' },
   { descripcion: 'Descuentos de compras',             key: 'descuento_compras',  entidad: 'articulo',         is_nacional: true,    has_comun: true,  is_control: true,  has_individual: true,  has_categoria: true,  has_sub_categoria: true,   agrupacion_default: 'categoria', cuenta_contable_descripcion: 'DESCUENTOS SOBRE COMPRAS GENERALES' },
+  { descripcion: 'Costo de ventas',                   key: 'costo_ventas',       entidad: 'articulo',         is_nacional: true,    has_comun: true,  is_control: true,  has_individual: true,  has_categoria: true,  has_sub_categoria: true,   cuenta_contable_descripcion: 'COSTO DE VENTAS GENERALES' },
 ]

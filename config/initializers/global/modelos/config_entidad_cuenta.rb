@@ -9,7 +9,8 @@ module ConfigEntidadCuentaCont
     VENTAS:             'ventas',
     DESCUENTO_VENTAS:   'descuento_ventas',
     COMPRAS:            'compras',
-    DESCUENTO_COMPRAS:  'descuento_compras'
+    DESCUENTO_COMPRAS:  'descuento_compras',
+    COSTO_VENTAS:       'costo_ventas'
   }.with_indifferent_access
 
   # tipos de entidades
@@ -103,6 +104,10 @@ module ConfigEntidadCuentaCont
     def self.descuento_compras
       return KEYS[:DESCUENTO_COMPRAS]
     end
+
+    def self.costo_ventas
+      return KEYS[:COSTO_VENTAS]
+    end
   end
 
 #  --------------------------------------------------------------------------------
@@ -119,6 +124,7 @@ module ConfigEntidadCuentaCont
       descuento_ventas:   'Descuento sobre ventas',
       compras:            'Compras',
       descuento_compras:  'Descuento sobre compras',
+      costo_ventas:       'Costo de ventas',
     }.with_indifferent_access
 
 
