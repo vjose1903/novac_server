@@ -2,6 +2,7 @@ require 'bigdecimal'
 
 class CabeceraFactura < ApplicationRecord
   TOLERANCIA_IMPORTES_FACTURA = BigDecimal('0.01').freeze
+  MENSAJE_BLOQUEO_ASIENTO_PROCESADO = 'La factura tiene un asiento automático procesado y no se puede modificar, anular ni eliminar. Se requiere un flujo seguro de reversa antes de cambiarla; ese flujo todavía no está disponible.'.freeze
 
   attr_accessor :inventory_idempotency_key
 
@@ -238,7 +239,22 @@ class CabeceraFactura < ApplicationRecord
 
     return set_error_response(res, res_valid.get_msgs.to_a) unless res_valid.status_valid
 
-    success_create_response(cabecera_factura)
+    mensajes_contabilidad = begin
+      contabilizar_compra_si_aplica!(cabecera_factura)
+    rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+      Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
+      Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
+      Contabilidad::AsientosAutomaticos::PeriodoCerradoError,
+      Contabilidad::AsientosAutomaticos::ErrorPersistencia,
+      Contabilidad::AsientosAutomaticos::ConflictoIdempotenciaError,
+      ActiveRecord::RecordInvalid,
+      ArgumentError => error
+      return set_error_response(Response.new, "No se pudo crear el asiento automático de la compra; la operación de factura fue revertida. #{error.message}")
+    end
+
+    respuesta = success_create_response(cabecera_factura)
+    respuesta.add_msgs(mensajes_contabilidad)
+    respuesta
   end
 
   private_class_method def self.factura_existente?(params, data_secuencias)
@@ -611,6 +627,75 @@ class CabeceraFactura < ApplicationRecord
     res.set_data(cabecera_factura, { all: true, movimientos_viaje: true })
     res.add_msg("#{nombre_documento} creada correctamente.")
     res
+  end
+
+  private_class_method def self.contabilizar_compra_si_aplica!(factura)
+    return [] unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+
+    mensajes = []
+    credito = factura.condicion.to_s.downcase == 'crédito'
+    divisa_principal = factura.divisa
+    unless credito
+      mensajes << 'AVISO: la compra de contado quedó sin asiento automático; ese flujo aún no está integrado.'
+    end
+
+    unless divisa_principal&.estado
+      mensajes << 'AVISO: no se pudo confirmar la moneda principal de la compra; quedó sin asiento automático.'
+      return mensajes
+    end
+    unless divisa_principal.is_principal
+      mensajes << 'AVISO: la compra en moneda extranjera quedó sin asiento automático; ese flujo aún no está integrado.'
+      return mensajes
+    end
+    return mensajes unless credito
+
+    unless factura.tasa_aplicada.to_d == BigDecimal('1')
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura está en la moneda principal, pero su tasa histórica no es 1; no se puede contabilizar con seguridad.']
+    end
+
+    fecha = factura.fecha_equivalente&.to_date
+    raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura de compra no tiene una fecha efectiva válida para contabilizar.'] unless fecha
+
+    plantillas = PlantillaAsientoAutomatico.vigente('factura_compra', fecha).limit(2).to_a
+    if plantillas.empty?
+      mensajes << 'AVISO: la factura quedó sin asiento automático porque no hay una regla factura_compra publicada y vigente.'
+      return mensajes
+    end
+    if plantillas.length > 1
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Hay más de una versión publicada de factura_compra vigente para la fecha de la factura.']
+    end
+
+    tercero = factura.suplidor
+    detalles = factura.detalle_facturas.includes(:articulo).to_a
+    previsualizacion = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(
+      plantilla: plantillas.first,
+      factura: factura
+    )
+    unless previsualizacion[:puede_contabilizar]
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, [previsualizacion[:bloqueo]]
+    end
+
+    propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
+      plantilla: plantillas.first,
+      fecha: fecha,
+      evento_key: 'factura_compra',
+      origen_type: 'CabeceraFactura',
+      origen_id: factura.id,
+      revision: 1,
+      importes: {
+        total: factura.total_factura,
+        itbis: factura.itbis,
+        descuento_valor: factura.descuento
+      },
+      contexto: { tercero: tercero, entidad: tercero, detalles: detalles }
+    )
+    asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
+      propuesta: propuesta,
+      usuario_creador_id: factura.user_id,
+      comentario: "Factura de compra ##{factura.id}"
+    )
+    mensajes << "Asiento automático ##{asiento.id} creado para la factura de compra."
+    mensajes
   end
 
   private_class_method def self.nombre_documento
@@ -1076,6 +1161,14 @@ class CabeceraFactura < ApplicationRecord
     DetalleConduce.where(detalle_factura_id: detalle_ids).exists?
   end
 
+  def tiene_asiento_automatico_procesado?
+    return false unless persisted?
+
+    ContabilizacionAutomatica.where(origen_type: self.class.base_class.name, origen_id: id)
+      .where.not(procesado_at: nil)
+      .exists?
+  end
+
     # ====================================================================================================
   def self.verificate_can_update_factura(id)
     res            = Response.new
@@ -1084,6 +1177,12 @@ class CabeceraFactura < ApplicationRecord
 
     if factura
       msg_             = nil
+
+      if factura.tiene_asiento_automatico_procesado?
+        res.add_msg(MENSAJE_BLOQUEO_ASIENTO_PROCESADO)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
 
       if factura.tiene_conduces_relacionados?
         mensaje = factura.tiene_conduces_activos? ?
@@ -1928,7 +2027,12 @@ class CabeceraFactura < ApplicationRecord
         Inventario::Ledger.lock!
         documento.lock!
 
-        if %w[anular delete].include?(params[:tipo].to_s) && documento.tipo.to_s.downcase == 'venta'
+        if documento.tiene_asiento_automatico_procesado?
+          documento.errors.add(:base, MENSAJE_BLOQUEO_ASIENTO_PROCESADO)
+          success_deleted = false
+        end
+
+        if success_deleted && %w[anular delete].include?(params[:tipo].to_s) && documento.tipo.to_s.downcase == 'venta'
           documento.errors.add(:base, 'Las facturas de venta solo se pueden anular mediante una nota de crédito por el valor total de la factura.')
           success_deleted = false
         end

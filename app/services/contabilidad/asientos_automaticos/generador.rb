@@ -46,14 +46,14 @@ module Contabilidad
         end
         propuesta_lineas = lineas.flat_map do |linea|
           if ambito(linea) == 'detalle'
-            detalles_contexto.filter_map do |detalle|
+            detalles_contexto.map do |detalle|
               articulo = detalle.articulo
               monto = resolver_importe!(linea, importes, detalle)
               next if omitir_linea?(linea, monto)
 
               contexto_linea = contexto.merge(entidad: articulo, origen_detalle: detalle)
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)
-            end
+            end.compact
           else
             monto = resolver_importe!(linea, importes)
             next [] if omitir_linea?(linea, monto)
