@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_27_130000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_27_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -705,7 +705,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_130000) do
     t.bigint "articulo_id"
     t.string "evento_salida_factura_adelantada"
     t.float "cantidad"
-    t.float "cantidad_en_unidades"
+    t.decimal "cantidad_en_unidades", precision: 30, scale: 12
     t.string "unidad"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
@@ -720,11 +720,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_130000) do
     t.string "unidad"
     t.float "total"
     t.float "cantidad"
-    t.float "cantidad_en_unidades"
+    t.decimal "cantidad_en_unidades", precision: 30, scale: 12
     t.float "itbis"
     t.float "precio"
     t.float "costo"
-    t.float "retirado"
+    t.decimal "retirado", precision: 30, scale: 12
     t.float "retirado_en_venta"
     t.float "descuento_valor"
     t.float "descuento_porciento"

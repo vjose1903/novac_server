@@ -2,6 +2,9 @@ class DetalleFactura < ApplicationRecord
   belongs_to :cabecera_factura
   belongs_to :articulo
 
+  validates :cantidad_en_unidades, presence: { message: 'Cantidad en unidades no puede estar vacía.' },
+    numericality: { greater_than: 0, message: 'Cantidad en unidades debe ser mayor a 0.' }
+
   has_one :detalles_facturas_notas
 
   # ===================================================================================================================================================

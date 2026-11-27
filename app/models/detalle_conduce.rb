@@ -12,7 +12,7 @@ class DetalleConduce < ApplicationRecord
   validates :unidad,      presence: { :message => "Medida no puede estar vacío." }
 
 
-  def self.crear_actualizar_detalle_conduce(params, padre, is_save=false)
+  def self.crear_actualizar_detalle_conduce(params, padre, is_save=false, idempotency_key: nil)
     res = Response.new
 
     if params["id"].present? && padre.respond_to?(:id) && padre.id.present?
@@ -32,35 +32,50 @@ class DetalleConduce < ApplicationRecord
       return res
     end
 
+    if is_save && detalle_original && detalle_original.detalle_factura_id.to_s != params['detalle_factura_id'].to_s
+      res.add_msg('No se puede cambiar la factura vinculada a un detalle existente. Anule el conduce y registre uno nuevo.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
     detalle_conduce.detalle_factura_id     = params["detalle_factura_id"]
     detalle_conduce.articulo_id            = params["articulo_id"]
     detalle_conduce.cantidad               = params["cantidad"]
     detalle_conduce.cantidad_en_unidades   = params["cantidad_en_unidades"]
     detalle_conduce.unidad                 = params["unidad"]
+    detalle_conduce.cabecera_conduce       = padre if is_save
 
     detalle_conduce.valid?
 
     detalle_conduce.errors.delete(:cabecera_conduce) if !is_save
 
-    if is_save && detalle_original && detalle_conduce.errors.empty?
-      conduce_original = detalle_original.cabecera_conduce
-      res_reversion = MovimientosInventario.movimientos_de_inventario(
+    if is_save && detalle_conduce.errors.empty?
+      res_reversion = detalle_conduce.revertir_movimiento_activo!(
         detalle_anterior,
-        "+",
-        conduce_original.fecha_equivalente.strftime("%d/%m/%Y"),
-        'conduce',
-        conduce_original
-      )
-      unless res_reversion.status_valid
+        padre,
+        idempotency_key: idempotency_key
+      ) if detalle_original
+      unless res_reversion.nil? || res_reversion.status_valid
         res.add_msgs(res_reversion.get_msgs.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+
+      unless detalle_conduce.save
+        res.add_msgs(detalle_conduce.errors.to_a)
         res.set_status(HTTP_STATUS_CODE[:conflict])
         return res
       end
     end
 
-    res_proceso                            = detalle_conduce.procesos_detalle(params, padre)
+    res_proceso = detalle_conduce.procesos_detalle(
+      params,
+      padre,
+      idempotency_key: idempotency_key,
+      evento: detalle_original ? 'conduce_edicion_salida' : 'conduce_salida'
+    )
 
-    if res_proceso.status_valid && detalle_conduce.errors.empty? && (!is_save || (is_save && detalle_conduce.save!))
+    if res_proceso.status_valid && detalle_conduce.errors.empty?
       res.set_data(detalle_conduce)
     else
       res.add_msgs(res_proceso.get_msgs.to_a)
@@ -92,7 +107,7 @@ class DetalleConduce < ApplicationRecord
 
     # ===================================================================================================================================================
 
-  def procesos_detalle(params, padre)
+  def procesos_detalle(params, padre, idempotency_key: nil, evento: 'conduce_salida')
     res = Response.new
 
     if self.detalle_factura_id
@@ -121,6 +136,11 @@ class DetalleConduce < ApplicationRecord
           end
 
           self.evento_salida_factura_adelantada = evento
+          unless save
+            res.add_msgs(errors.to_a)
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            return res
+          end
 
           begin
             retirado_despues = Inventario::EventoSalidaFacturaAdelantada.retirado_despues_de_despacho!(detalle_factura, cantidad_en_unidades)
@@ -130,22 +150,63 @@ class DetalleConduce < ApplicationRecord
             return res
           end
 
-          detalle_factura.retirado = retirado_despues.to_f
+          detalle_factura.retirado = retirado_despues
           detalle_factura.save!
 
-          if evento == 'al_conducir'
-            res_movimiento = MovimientosInventario.movimientos_de_inventario(params, "-", padre.fecha_equivalente.strftime("%d/%m/%Y"), 'conduce', padre)
-            unless res_movimiento.status_valid
-              res.add_msgs(res_movimiento.get_msgs.to_a)
-              res.set_status(HTTP_STATUS_CODE[:conflict])
-            end
+          cantidad_fisica = evento == 'al_conducir' ? cantidad_en_unidades : BigDecimal('0')
+          res_movimiento = registrar_movimiento_fisico(
+            cantidad_fisica,
+            '-',
+            padre,
+            params,
+            idempotency_key: idempotency_key,
+            evento: evento == 'al_conducir' ? evento : 'conduce_documental'
+          )
+          unless res_movimiento.status_valid
+            res.add_msgs(res_movimiento.get_msgs.to_a)
+            res.set_status(HTTP_STATUS_CODE[:conflict])
           end
         end
         return res
       end
+
+      factura.lock!
+      detalle_factura.with_lock do
+        unless factura.estado?
+          res.add_msg('No se puede asociar un conduce a una factura anulada.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
+        unless articulo_id == detalle_factura.articulo_id
+          res.add_msg('El artículo del conduce debe coincidir con el artículo de la factura.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
+
+        res_movimiento = registrar_movimiento_fisico(
+          BigDecimal('0'),
+          '-',
+          padre,
+          params,
+          idempotency_key: idempotency_key,
+          evento: 'conduce_documental_factura'
+        )
+        unless res_movimiento.status_valid
+          res.add_msgs(res_movimiento.get_msgs.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+        end
+      end
+      return res
     end
 
-    res_movimiento = MovimientosInventario.movimientos_de_inventario(params, "-", padre.fecha_equivalente.strftime("%d/%m/%Y"), 'conduce', padre)
+    res_movimiento = registrar_movimiento_fisico(
+      cantidad_en_unidades,
+      '-',
+      padre,
+      params,
+      idempotency_key: idempotency_key,
+      evento: evento
+    )
     unless res_movimiento.status_valid
       res.add_msgs(res_movimiento.get_msgs.to_a)
       res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -173,19 +234,17 @@ class DetalleConduce < ApplicationRecord
           return res
         end
 
-        detalle_factura.retirado = retirado_despues.to_f
+        detalle_factura.retirado = retirado_despues
         detalle_factura.save!
 
-        if evento == 'al_conducir'
-          res_movimiento = MovimientosInventario.movimientos_de_inventario(self, "+", DateTime.now.strftime("%d/%m/%Y"), 'conduce', conduce)
-          unless res_movimiento.status_valid
-            res.add_msgs(res_movimiento.get_msgs.to_a)
-            res.set_status(HTTP_STATUS_CODE[:conflict])
-          end
+        res_movimiento = revertir_movimiento_conduce!(conduce, evento)
+        unless res_movimiento.status_valid
+          res.add_msgs(res_movimiento.get_msgs.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
         end
       end
     else
-      res_movimiento = MovimientosInventario.movimientos_de_inventario(self, "+", DateTime.now.strftime("%d/%m/%Y"), 'conduce', conduce)
+      res_movimiento = revertir_movimiento_conduce!(conduce, nil)
       unless res_movimiento.status_valid
         res.add_msgs(res_movimiento.get_msgs.to_a)
         res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -193,6 +252,107 @@ class DetalleConduce < ApplicationRecord
     end
 
     return res
+  end
+
+  def revertir_movimiento_activo!(detalle_snapshot, conduce, idempotency_key:)
+    movimiento_original = movimiento_conduce_activo
+    if movimiento_original
+      registrar_reversa_movimiento!(movimiento_original, conduce, "conduce:#{idempotency_key}:reverse:#{id}")
+    else
+      return Response.new if detalle_snapshot.articulo && !inventariable_articulo?(detalle_snapshot.articulo)
+
+      respuesta = Response.new
+      respuesta.add_msg('No se puede editar este conduce histórico porque no tiene un movimiento físico fuente enlazado. Registre un conduce nuevo y solicite revisión del historial antes de corregirlo.')
+      respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+      respuesta
+    end
+  end
+
+  private
+
+  def registrar_movimiento_fisico(cantidad, operador, padre, params, idempotency_key:, evento:)
+    payload = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
+    movimiento = attributes.deep_stringify_keys.merge(payload.deep_stringify_keys.slice('vende_sin_inventario'))
+    movimiento['cantidad_en_unidades'] = cantidad
+    movimiento['articulo_id'] = articulo_id
+    fingerprint = Inventario::Idempotency.fingerprint(
+      {
+        conduce_id: padre.id,
+        detalle_id: id,
+        articulo_id: articulo_id,
+        cantidad_en_unidades: cantidad.to_s,
+        evento: evento,
+        detalle_factura_id: detalle_factura_id,
+        actor_id: get_current_user[:id]
+      }
+    )
+    MovimientosInventario.movimientos_de_inventario(
+      movimiento,
+      operador,
+      padre.fecha_equivalente,
+      'conduce',
+      padre,
+      origen: padre,
+      detalle_origen: self,
+      evento: evento,
+      request_key: idempotency_key.present? ? "conduce:#{idempotency_key}:line:#{id}" : nil,
+      request_fingerprint: idempotency_key.present? ? fingerprint : nil,
+      vende_sin_inventario: payload['vende_sin_inventario'] || payload[:vende_sin_inventario]
+    )
+  end
+
+  def revertir_movimiento_conduce!(conduce, evento)
+    movimiento_original = movimiento_conduce_activo
+    if movimiento_original
+      reversa_key = "conduce:cancel:#{conduce.id}:detail:#{id}:movement:#{movimiento_original.id}"
+      registrar_reversa_movimiento!(movimiento_original, conduce, reversa_key)
+    elsif evento == 'al_facturar'
+      # La salida pertenece a la factura; el conduce histórico no debe reponerla.
+      Response.new
+    else
+      return Response.new if articulo && !inventariable_articulo?(articulo)
+
+      respuesta = Response.new
+      respuesta.add_msg('No se puede anular este conduce histórico porque no tiene un movimiento físico fuente enlazado. El documento se mantiene activo para evitar alterar incorrectamente la existencia; solicite revisión del historial.')
+      respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+      respuesta
+    end
+  end
+
+  def inventariable_articulo?(registro_articulo)
+    registro_articulo && registro_articulo.nombre != 'Transporte' && registro_articulo.tipo_articulo&.tipo != TipoArticuloType.servicio
+  end
+
+  def movimiento_conduce_activo
+    MovimientosInventario.where(
+      origen_detalle_type: self.class.name,
+      origen_detalle_id: id,
+      reversa_de_id: nil
+    ).where("evento LIKE 'conduce_%'").order(id: :desc).detect { |movimiento| !movimiento.reversa.present? }
+  end
+
+  def registrar_reversa_movimiento!(movimiento, conduce, request_key)
+    operador_original = OperadoresMovimiento.return_operador(movimiento.accion)
+    operador = operador_original == '+' ? '-' : '+'
+    fingerprint = Inventario::Idempotency.fingerprint(
+      conduce_id: conduce.id,
+      detalle_id: id,
+      reversa_de_id: movimiento.id,
+      actor_id: get_current_user[:id]
+    )
+    MovimientosInventario.movimientos_de_inventario(
+      movimiento,
+      operador,
+      DateTime.now,
+      'conduce',
+      conduce,
+      origen: movimiento.origen || conduce,
+      detalle_origen: movimiento.origen_detalle || self,
+      reversa_de: movimiento,
+      evento: 'conduce_reversa',
+      request_key: request_key,
+      request_fingerprint: fingerprint
+    )
   end
 
 end

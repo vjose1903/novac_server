@@ -26,15 +26,6 @@ class CabeceraConduce < ApplicationRecord
 
   def self.create_update_conduce(params, is_save=false)
     res = Response.new
-    if params["id"].present?
-      conduce_existente = CabeceraConduce.includes(detalle_conduces: { detalle_factura: :cabecera_factura }).find_by(id: params["id"])
-      if conduce_existente&.detalle_conduces&.any? { |detalle| detalle.detalle_factura&.cabecera_factura&.is_adelantada? }
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-        res.add_msg('Un conduce vinculado a facturas adelantadas no se puede editar porque cambiaría el despacho registrado. Anúlelo y registre uno nuevo.')
-        return res
-      end
-    end
-
     tipo_factura_id = TipoFacturaManagement.get_by_key(TiposFacturasKey.conduce)&.id
     unless tipo_factura_id
       res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -42,74 +33,137 @@ class CabeceraConduce < ApplicationRecord
       return res
     end
 
-    CabeceraConduce.transaction do
+    operation = read_param(params, :id).present? ? 'update' : 'create'
+    begin
+      idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :cabecera_conduce)
+      fingerprint = Inventario::Idempotency.fingerprint(
+        Inventario::Idempotency.payload_from(params, wrapper: :cabecera_conduce).merge(
+          'actor_id' => get_current_user[:id],
+          'record_id' => read_param(params, :id).presence&.to_i
+        )
+      )
 
-      conduce                      = CabeceraConduce.where(:id => params["id"]).first_or_initialize
-      conduce.lock! if conduce.persisted?
-
-      if conduce.persisted? && params["detalle_conduces"].is_a?(Array)
-        ids_actuales = conduce.detalle_conduces.lock.order(:id).pluck(:id)
-        ids_enviados = detalle_ids_enviados(params["detalle_conduces"])
-        ids_duplicados = ids_detalle_duplicados(params["detalle_conduces"])
-        if ids_duplicados.any?
-          res.add_msg('El detalle de un conduce no puede enviarse más de una vez en la misma edición.')
-          res.set_status(HTTP_STATUS_CODE[:conflict])
-          transaction_rollback
+      CabeceraConduce.transaction do
+        Inventario::Ledger.lock!
+        if (request = Inventario::Idempotency.find_request!(
+          entity_type: 'cabecera_conduce', action: operation, key: idempotency_key, fingerprint: fingerprint
+        ))
+          res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+          res.add_msg('Conduce ya procesado; se devolvió la respuesta original.')
+          next
         end
 
-        ids_ajenos = detalle_ids_ajenos(ids_actuales, params["detalle_conduces"])
-        if ids_ajenos.any?
-          res.add_msg('No se pueden mover detalles desde otro conduce. Verifique los artículos del documento.')
-          res.set_status(HTTP_STATUS_CODE[:conflict])
-          transaction_rollback
+        conduce = read_param(params, :id).present? ? CabeceraConduce.lock.find_by(id: read_param(params, :id)) : CabeceraConduce.new
+        unless conduce
+          res.add_msg('No se encontró el conduce que intenta actualizar.')
+          res.set_status(HTTP_STATUS_CODE[:not_found])
+          raise ActiveRecord::Rollback
         end
 
-        ids_omitidos = ids_actuales - ids_enviados
-        if ids_omitidos.any?
-          res.add_msg('No se pueden quitar detalles de un conduce al editarlo porque cambiaría el historial de inventario. Anule el conduce completo y registre uno nuevo.')
+        if conduce.persisted? && !conduce.estado?
+          res.add_msg('No se puede editar un conduce anulado. Registre un nuevo conduce si necesita corregir el despacho.')
           res.set_status(HTTP_STATUS_CODE[:conflict])
-          transaction_rollback
+          raise ActiveRecord::Rollback
         end
+
+        if conduce.persisted? && conduce.detalle_conduces.includes(detalle_factura: :cabecera_factura).any? { |detalle|
+          detalle.detalle_factura&.cabecera_factura&.is_adelantada?
+        }
+          res.add_msg('Un conduce vinculado a facturas adelantadas no se puede editar porque cambiaría el despacho registrado. Anúlelo y registre uno nuevo.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          raise ActiveRecord::Rollback
+        end
+
+        detalles_payload = read_param(params, :detalle_conduces)
+        if !detalles_payload.is_a?(Array) || detalles_payload.empty?
+          res.add_msg('Debe enviar por lo menos un artículo para registrar el conduce.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          raise ActiveRecord::Rollback
+        end
+
+        if conduce.persisted?
+          ids_actuales = conduce.detalle_conduces.lock.order(:id).pluck(:id)
+          ids_enviados = detalle_ids_enviados(detalles_payload)
+          if ids_detalle_duplicados(detalles_payload).any?
+            res.add_msg('El detalle de un conduce no puede enviarse más de una vez en la misma edición.')
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            raise ActiveRecord::Rollback
+          end
+          if detalle_ids_ajenos(ids_actuales, detalles_payload).any?
+            res.add_msg('No se pueden mover detalles desde otro conduce. Verifique los artículos del documento.')
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            raise ActiveRecord::Rollback
+          end
+          if (ids_actuales - ids_enviados).any?
+            res.add_msg('No se pueden quitar detalles de un conduce al editarlo porque cambiaría el historial de inventario. Anúlelo y registre uno nuevo.')
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            raise ActiveRecord::Rollback
+          end
+        end
+
+        conduce.numero_conduce    = SecuenciaFactura.find_secuencia(tipo_factura_id)
+        conduce.fecha_equivalente = read_param(params, :fecha_equivalente).presence || DateTime.now
+        conduce.cliente_id        = read_param(params, :cliente_id)
+        conduce.user_id           = get_current_user[:id]
+        conduce.estado            = true
+
+        unless conduce.valid? && conduce.save
+          res.add_msgs(conduce.errors.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          raise ActiveRecord::Rollback
+        end
+
+        detalles_payload.each do |detalle_params|
+          res_detalle = DetalleConduce.crear_actualizar_detalle_conduce(
+            detalle_params,
+            conduce,
+            true,
+            idempotency_key: "#{operation}:#{idempotency_key}"
+          )
+          unless res_detalle.status_valid
+            res.add_msgs(res_detalle.get_msgs.to_a)
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            raise ActiveRecord::Rollback
+          end
+        end
+
+        secuencia_resultado = updateSecuencias(tipo_factura_id)
+        unless secuencia_resultado.status_valid
+          res.add_msgs(secuencia_resultado.get_msgs.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          raise ActiveRecord::Rollback
+        end
+
+        conduce.reload
+        conduce.association(:detalle_conduces).reset
+        res = Response.new
+        res.set_data(conduce, { all: true })
+        res.add_msg("Conduce #{operation == 'create' ? 'creado' : 'actualizado'} correctamente.")
+        response_payload = res.get_data
+        Inventario::Idempotency.store_request!(
+          entity_type: 'cabecera_conduce',
+          action: operation,
+          key: idempotency_key,
+          fingerprint: fingerprint,
+          record_id: conduce.id,
+          actor_id: get_current_user[:id],
+          response_payload: response_payload
+        )
       end
-
-      conduce.numero_conduce       = SecuenciaFactura.find_secuencia(tipo_factura_id)
-      conduce.fecha_equivalente    = params["fecha_equivalente"] ? params["fecha_equivalente"] : DateTime.now
-      conduce.cliente_id           = params["cliente_id"]
-      conduce.user_id              = get_current_user[:id]
-			conduce.estado               = true
-
-      conduce.valid?
-
-      dependencias = [
-        {modelo: DetalleConduce, key_object: "detalle_conduces", padre: conduce},
-      ]
-
-      res = crear_actualizar_dependencias(dependencias, params) { |key_object, dependencia_data|
-        conduce.detalle_conduces   = dependencia_data if key_object == 'detalle_conduces'
-      }
-
-      if res.status_valid && conduce.errors.empty? && (!is_save || (is_save && conduce.save!))
-
-        result                     = updateSecuencias(tipo_factura_id)
-
-        if result.status_valid
-          res.set_data(conduce, {all: true})
-          action = params["id"] ? 'actualizado' : 'creado'
-          res.add_msg("Conduce #{action} correctamente.")
-
-        else
-          res.add_msgs(result.get_msgs.to_a)
-          res.set_status(HTTP_STATUS.conflict)
-        end
-
+    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict => error
+      res.add_msg(error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    rescue ActiveRecord::RecordNotUnique
+      request = Inventario::IdempotencyRequest.find_by(entity_type: 'cabecera_conduce', action: operation, idempotency_key: idempotency_key)
+      if request && request.request_fingerprint == fingerprint
+        res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+        res.add_msg('Conduce ya procesado; se devolvió la respuesta original.')
       else
-        res.add_msgs(conduce.errors.to_a)
-        res.set_status(HTTP_STATUS.conflict)
+        res.add_msg('La clave de idempotencia ya se utilizó con datos distintos.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
       end
-
-      transaction_rollback if !conduce.errors.empty? || !res.status_valid
     end
-    return res
+    res
   end
 
 	# =========================================================================================================================================================
@@ -137,6 +191,7 @@ class CabeceraConduce < ApplicationRecord
 	def self.revertir(conduce_a_anular)
 		res                 = Response.new
 		CabeceraConduce.transaction do
+      Inventario::Ledger.lock!
 			conduce_a_anular.lock!
 			unless conduce_a_anular.estado?
 				res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -193,5 +248,12 @@ class CabeceraConduce < ApplicationRecord
 
   private_class_method def self.ids_detalle_duplicados(detalles_payload)
     detalle_ids_enviados(detalles_payload).tally.filter_map { |id, cantidad| id if cantidad > 1 }
+  end
+
+  private_class_method def self.read_param(params, key)
+    return nil unless params.respond_to?(:key?)
+    return params[key] if params.key?(key)
+
+    params[key.to_s]
   end
 end

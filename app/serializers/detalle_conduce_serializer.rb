@@ -22,12 +22,17 @@ class DetalleConduceSerializer < ActiveModel::Serializer
       articulo: ->(_record) { serializer.articulo },
       descripcion: ->(_record) { serializer.descripcion },
       unidad: ->(_record) { serializer.unidad },
-      peso_saco: ->(_record) { serializer.peso_saco }
+      peso_saco: ->(_record) { serializer.peso_saco },
+      cantidad_en_unidades: ->(_record) { serializer.cantidad_en_unidades }
     }
   end
 
   def articulo
     object.articulo.nombre
+  end
+
+  def cantidad_en_unidades
+    object.cantidad_en_unidades&.to_f
   end
   
   def descripcion

@@ -28,6 +28,16 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   attribute :articulo_estado,                            if: Proc.new { self.get_param('all') || self.get_param('articulo_estado') }
   attribute :actual_price,                               if: Proc.new { self.get_param('actual_price') }
 
+  # La API conserva el contrato numérico que consume el frontend aunque la
+  # persistencia use NUMERIC para comparar cantidades sin aritmética binaria.
+  def cantidad_en_unidades
+    object.cantidad_en_unidades&.to_f
+  end
+
+  def retirado
+    object.retirado&.to_f
+  end
+
   ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
 
   def articulo
