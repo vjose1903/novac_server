@@ -21,6 +21,7 @@ class HistoricoProduccionsController < ApplicationController
     replay = false
     response_payload = nil
     HistoricoProduccion.transaction do
+      Inventario::Ledger.lock!
       if (request = Inventario::Idempotency.find_request!(
         entity_type: 'historico_produccion', action: 'create', key: idempotency_key, fingerprint: fingerprint
       ))
@@ -82,6 +83,7 @@ class HistoricoProduccionsController < ApplicationController
     )
     response_payload = nil
     HistoricoProduccion.transaction do
+      Inventario::Ledger.lock!
       if (request = Inventario::Idempotency.find_request!(
         entity_type: 'historico_produccion', action: 'update', key: idempotency_key, fingerprint: fingerprint
       ))
@@ -141,6 +143,7 @@ class HistoricoProduccionsController < ApplicationController
     )
     response_payload = nil
     HistoricoProduccion.transaction do
+      Inventario::Ledger.lock!
       if (request = Inventario::Idempotency.find_request!(
         entity_type: 'historico_produccion', action: 'delete', key: idempotency_key, fingerprint: fingerprint
       ))

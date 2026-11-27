@@ -4,7 +4,13 @@
 
 Este flujo captura el saldo físico inicial por artículo y el costo unitario funcional indicado por el contador. No infiere el costo desde `articulos.costo_principal`. La aprobación crea una foto inicial en `saldos_inventario_valorizados`, un movimiento inicial inmutable en `movimientos_inventario_valorizados` y sincroniza `articulos.existencia` para compatibilidad con pantallas existentes.
 
-El saldo valorizado refleja únicamente la apertura inicial mientras las compras, ventas y producción sigan usando los movimientos anteriores sin valoración. No debe presentarse como el saldo valorizado actual ni como soporte de costo promedio/COGS completo hasta integrar esos flujos.
+La existencia del artículo se sincroniza desde cero o desde el saldo previo mediante un movimiento físico que registra únicamente la diferencia entre el valor actual y el objetivo aprobado. Si la diferencia es cero, no se crea un movimiento físico vacío. El saldo valorizado y el movimiento de apertura se guardan en la misma transacción; si falla la sincronización física, también se revierte la aprobación.
+
+La cantidad física y la existencia del artículo usan `NUMERIC(30,12)` para conservar hasta 18 dígitos enteros y 12 decimales. La salida del serializer de artículos y cantidades calculadas conserva el contrato JSON numérico anterior; cálculos y persistencia del backend usan `BigDecimal`.
+
+La migración de precisión no permite rollback automático porque volver a `float`/`integer` podría destruir fracciones ya registradas.
+
+El saldo valorizado refleja únicamente la apertura inicial mientras las compras, ventas y producción sigan usando los movimientos físicos anteriores sin valoración. No debe presentarse como el saldo valorizado actual ni como soporte de costo promedio/COGS completo hasta integrar esos flujos.
 
 ## Permiso
 

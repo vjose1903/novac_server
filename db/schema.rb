@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_27_110000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_27_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -32,7 +32,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_110000) do
     t.string "nombre"
     t.float "costo_principal"
     t.float "precio_principal"
-    t.float "existencia"
+    t.decimal "existencia", precision: 30, scale: 12
     t.integer "aviso_existencia"
     t.string "codigo"
     t.date "fecha_ingreso"
@@ -1166,7 +1166,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_110000) do
     t.string "tipo_salida"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
-    t.integer "cantidad_en_unidades"
+    t.decimal "cantidad_en_unidades", precision: 30, scale: 12
     t.index ["articulo_id"], name: "index_movimientos_inventarios_on_articulo_id"
     t.index ["user_id"], name: "index_movimientos_inventarios_on_user_id"
   end

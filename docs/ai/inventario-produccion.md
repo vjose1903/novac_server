@@ -8,6 +8,8 @@ La actualización revierte las cantidades del snapshot anterior y luego aplica e
 
 Las producciones previas al snapshot de ingredientes no se pueden actualizar ni eliminar: no hay información confiable para reconstruir el consumo. Los movimientos físicos legacy no se migran ni se infiere su desglose.
 
+Las rutas que aplican movimientos físicos obtienen primero el advisory lock común `Inventario::Ledger`, y luego bloquean los artículos en orden ascendente de ID. La apertura, el alta inicial de artículos y producción/histórico siguen este orden para que una aprobación no se cruce con una escritura concurrente.
+
 ## Producción histórica
 
 `POST /historico_produccions` requiere `ingredientes` además de `historico_produccion`. Alta guarda el snapshot y aplica consumos/producción en la misma transacción. Edición y eliminación revierten las cantidades guardadas antes de modificar o borrar. Los registros históricos existentes sin snapshot quedan bloqueados para edición/eliminación.

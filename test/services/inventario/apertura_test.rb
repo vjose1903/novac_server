@@ -193,13 +193,21 @@ class InventarioAperturaTest < ActiveSupport::TestCase
       assert_same apertura, result
       assert_equal 1, state[:saldos].length
       assert_equal 1, state[:movimientos].length
+      assert_equal 1, state[:physical].length
       assert_includes state[:locks], 'LOCK TABLE articulos IN SHARE ROW EXCLUSIVE MODE'
-      assert_equal 5.5, articulo.existencia
+      assert_equal BigDecimal('5.5'), articulo.existencia
       assert_equal 'aprobada', apertura.estado
 
       assert_same apertura, @service.aprobar!(apertura: apertura, request_key: 'approval-key', actor: nil)
       assert_equal 1, state[:movimientos].length
     end
+  end
+
+  test 'aprobación sincroniza la existencia por movimiento físico y no asigna el saldo directamente' do
+    source = File.read(Rails.root.join('app/services/inventario/apertura.rb'))
+
+    assert_includes source, 'Inventario::MovimientoFisico.sincronizar_existencia!'
+    refute_match(/articulo\.update_columns\(existencia:/, source)
   end
 
   test 'no persiste parcialmente si falla el guardado final de la apertura' do
@@ -284,7 +292,7 @@ class InventarioAperturaTest < ActiveSupport::TestCase
   end
 
   def with_aprobacion_stubs(apertura, articulo, period_error: nil)
-    state = { saldos: [], movimientos: [], locks: [] }
+    state = { saldos: [], movimientos: [], physical: [], locks: [] }
     relation = RelationStub.new([articulo])
     database = Object.new
     database.define_singleton_method(:execute) do |sql|
@@ -299,6 +307,7 @@ class InventarioAperturaTest < ActiveSupport::TestCase
       rescue StandardError
         state[:saldos].clear
         state[:movimientos].clear
+        state[:physical].clear
         articulo.existencia = old_stock
         articulo.updated_at = old_updated_at
         raise
@@ -323,7 +332,13 @@ class InventarioAperturaTest < ActiveSupport::TestCase
                     state[:movimientos] << attrs
                     attrs
                   end) do
-                    yield state
+                    Inventario::MovimientoFisico.stub(:sincronizar_existencia!, lambda { |articulo:, existencia_objetivo:, **attrs|
+                      state[:physical] << { articulo_id: articulo.id, existencia_objetivo: existencia_objetivo, attrs: attrs }
+                      articulo.existencia = existencia_objetivo
+                      Response.new
+                    }) do
+                      yield state
+                    end
                   end
                 end
               end

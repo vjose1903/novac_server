@@ -1,40 +1,124 @@
+require 'bigdecimal'
+
 module Inventario
   class MovimientoFisico
+    PRECISION_CANTIDAD = 12
+    LIMITE_CANTIDAD = BigDecimal('1000000000000000000')
+
+    class Error < StandardError; end
+
     def self.aplicar(movimiento:, operador:, fecha_movimiento:, accion:, padre:)
-      res = Response.new
+      respuesta = Response.new
+      cantidad = normalizar_cantidad(movimiento['cantidad_en_unidades'])
 
       MovimientosInventario.transaction do
-        articulo = Articulo.lock.find_by(id: movimiento["articulo_id"])
-        next unless articulo
+        Inventario::Ledger.lock!
+        articulo = Articulo.lock.find_by(id: movimiento['articulo_id'])
+        next unless articulo && inventariable?(articulo)
+        next if cantidad.zero?
 
-        tipo_articulo = articulo.tipo_articulo
-        next unless articulo.nombre != 'Transporte' && tipo_articulo.tipo != TipoArticuloType.servicio
-
-        nueva_existencia = calcular_existencia(articulo, movimiento, operador)
-        nueva_existencia = 0 if vende_sin_inventario?(movimiento, nueva_existencia)
-        if operador == '-' && nueva_existencia < 0
-          res.add_msg("Cantidad introducida para el articulo << #{articulo.nombre.titleize} >> excede la cantidad disponible en inventario. ")
-          res.set_status(HTTP_STATUS_CODE[:conflict])
-          raise ActiveRecord::Rollback
-        end
-
-        registro = construir_movimiento(movimiento, operador, fecha_movimiento, accion, padre)
-        registro.save!
-
-        articulo.existencia = nueva_existencia
-        unless articulo.save
-          res.add_msgs(articulo.errors.to_a)
-          res.set_status(HTTP_STATUS_CODE[:conflict])
-          raise ActiveRecord::Rollback
-        end
+        aplicar_bajo_lock!(
+          articulo: articulo,
+          movimiento: movimiento.merge('cantidad_en_unidades' => cantidad),
+          cantidad: cantidad,
+          operador: operador,
+          fecha_movimiento: fecha_movimiento,
+          accion: accion,
+          padre: padre,
+          respuesta: respuesta
+        )
       end
 
-      res
+      respuesta
+    rescue Error, ArgumentError, TypeError => error
+      respuesta ||= Response.new
+      respuesta.add_msg(error.message.presence || 'La cantidad del movimiento no es válida.')
+      respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+      respuesta
     end
 
+    # Replaces an absolute stock count while recording only its delta. The ledger
+    # advisory lock is shared with opening approval and ordinary stock movements.
+    def self.sincronizar_existencia!(articulo:, existencia_objetivo:, fecha_movimiento:, accion:, padre:, motivo:)
+      respuesta = Response.new
+      objetivo = normalizar_cantidad(existencia_objetivo)
+
+      MovimientosInventario.transaction do
+        Inventario::Ledger.lock!
+        articulo_bloqueado = Articulo.lock.find_by(id: articulo.id)
+        raise Error, 'El artículo ya no existe.' unless articulo_bloqueado
+        next unless inventariable?(articulo_bloqueado)
+
+        actual = normalizar_cantidad(articulo_bloqueado.existencia || 0)
+        delta = calcular_delta(actual, objetivo)
+        # A zero difference is a valid synchronization; it does not create a
+        # zero-quantity history row or touch articulo.updated_at.
+        next if delta.zero?
+
+        operador = delta.positive? ? '+' : '-'
+        cantidad = delta.abs
+        movimiento = {
+          'articulo_id' => articulo_bloqueado.id,
+          'cantidad_en_unidades' => cantidad,
+          'cantidad' => cantidad,
+          'medida' => articulo_bloqueado.medida || 'Unidad',
+          'motivo' => motivo
+        }
+
+        aplicar_bajo_lock!(
+          articulo: articulo_bloqueado,
+          movimiento: movimiento,
+          cantidad: cantidad,
+          operador: operador,
+          fecha_movimiento: fecha_movimiento,
+          accion: accion,
+          padre: padre,
+          respuesta: respuesta
+        )
+      end
+
+      respuesta
+    rescue Error, ArgumentError, TypeError => error
+      respuesta ||= Response.new
+      respuesta.add_msg(error.message.presence || 'La cantidad del movimiento no es válida.')
+      respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+      respuesta
+    end
+
+    def self.normalizar_cantidad(value)
+      raise Error, 'La cantidad del movimiento es obligatoria.' if value.nil? || value.to_s.strip.empty?
+
+      begin
+        cantidad = BigDecimal(value.to_s)
+      rescue ArgumentError
+        raise Error, 'La cantidad del movimiento debe ser un decimal válido.'
+      end
+      raise Error, 'La cantidad del movimiento debe ser un número finito no negativo.' unless cantidad.finite? && cantidad >= 0
+
+      cantidad = cantidad.round(PRECISION_CANTIDAD, BigDecimal::ROUND_HALF_UP)
+      raise Error, "La cantidad del movimiento excede el rango NUMERIC(30,#{PRECISION_CANTIDAD})." if cantidad >= LIMITE_CANTIDAD
+
+      cantidad
+    end
+
+    def self.cantidad_normalizada(value)
+      normalizar_cantidad(value)
+    end
+
+    def self.calcular_delta(existencia_actual, existencia_objetivo)
+      normalizar_cantidad(existencia_objetivo) - normalizar_cantidad(existencia_actual)
+    end
+    private_class_method :normalizar_cantidad
+
     def self.calcular_existencia(articulo, movimiento, operador)
-      cantidad = movimiento["cantidad_en_unidades"].to_f
-      operador == "+" ? articulo.existencia + cantidad : articulo.existencia - cantidad
+      cantidad = normalizar_cantidad(movimiento['cantidad_en_unidades'])
+      existencia = normalizar_cantidad(articulo.existencia || 0)
+      nueva_existencia = operador == '+' ? existencia + cantidad : existencia - cantidad
+      if nueva_existencia >= LIMITE_CANTIDAD
+        raise Error, "La existencia resultante excede el rango NUMERIC(30,#{PRECISION_CANTIDAD})."
+      end
+
+      nueva_existencia
     end
     private_class_method :calcular_existencia
 
@@ -43,15 +127,41 @@ module Inventario
     end
     private_class_method :vende_sin_inventario?
 
-    def self.construir_movimiento(movimiento, operador, fecha_movimiento, accion, padre)
+    def self.inventariable?(articulo)
+      articulo.nombre != 'Transporte' && articulo.tipo_articulo.tipo != TipoArticuloType.servicio
+    end
+    private_class_method :inventariable?
+
+    def self.aplicar_bajo_lock!(articulo:, movimiento:, cantidad:, operador:, fecha_movimiento:, accion:, padre:, respuesta:)
+      nueva_existencia = calcular_existencia(articulo, movimiento, operador)
+      nueva_existencia = BigDecimal('0') if vende_sin_inventario?(movimiento, nueva_existencia)
+      if operador == '-' && nueva_existencia < 0
+        respuesta.add_msg("Cantidad introducida para el articulo << #{articulo.nombre.titleize} >> excede la cantidad disponible en inventario. ")
+        respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback
+      end
+
+      registro = construir_movimiento(movimiento, operador, fecha_movimiento, accion, padre, cantidad)
+      registro.save!
+
+      articulo.existencia = nueva_existencia
+      unless articulo.save
+        respuesta.add_msgs(articulo.errors.to_a)
+        respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback
+      end
+    end
+    private_class_method :aplicar_bajo_lock!
+
+    def self.construir_movimiento(movimiento, operador, fecha_movimiento, accion, padre, cantidad)
       MovimientosInventario.new(
-        user_id: get_current_user["id"],
-        articulo_id: movimiento["articulo_id"],
-        cantidad: movimiento["cantidad"],
-        cantidad_en_unidades: movimiento["cantidad_en_unidades"],
+        user_id: get_current_user['id'],
+        articulo_id: movimiento['articulo_id'],
+        cantidad: movimiento['cantidad'],
+        cantidad_en_unidades: cantidad,
         accion: OperadoresMovimiento.return_tipo(operador),
         motivo: motivo(operador, fecha_movimiento, accion, padre, movimiento),
-        medida: movimiento["medida"] || movimiento["unidad"],
+        medida: movimiento['medida'] || movimiento['unidad'],
         tipo_salida: accion == 'movimiento' ? movimiento['tipo_salida'] : nil
       )
     end

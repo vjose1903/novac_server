@@ -33,6 +33,7 @@ class Produccion < ApplicationRecord
 
     begin
       Produccion.transaction do
+        Inventario::Ledger.lock!
         if (request = Inventario::Idempotency.find_request!(
           entity_type: 'produccion', action: accion_idempotente, key: idempotency_key, fingerprint: fingerprint
         ))
@@ -148,6 +149,7 @@ class Produccion < ApplicationRecord
       )
 
       Produccion.transaction do
+        Inventario::Ledger.lock!
         if (request = Inventario::Idempotency.find_request!(
           entity_type: 'produccion', action: 'delete', key: idempotency_key, fingerprint: fingerprint
         ))

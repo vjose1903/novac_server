@@ -37,7 +37,7 @@ class ArticuloSerializer < ActiveModel::Serializer
   end
 
   def cantidades
-    Articulo.cantidades_calculadas(object)
+    Articulo.cantidades_calculadas(object).transform_values { |cantidad| cantidad.respond_to?(:to_f) ? cantidad.to_f : cantidad }
   end
 
 
@@ -161,6 +161,9 @@ class ArticuloSerializer < ActiveModel::Serializer
       medida: ->(_articulo) { serializer.medida },
       otros_costos: ->(_articulo) { serializer.otros_costos },
       precio_principal: ->(_articulo) { serializer.precio_principal },
+      # Preserve the existing JSON number contract for Angular forms; database
+      # arithmetic remains decimal and is not converted to Float in the service.
+      existencia: ->(articulo) { articulo.existencia&.to_f },
       contenido_articulos: ->(_articulo) { serializer.contenido_articulos },
       formulas_productos_terminados: ->(_articulo) { serializer.formulas_productos_terminados },
       descripcion: ->(_articulo) { serializer.descripcion },

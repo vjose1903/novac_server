@@ -22,7 +22,8 @@ class ProductionStockSnapshotContractTest < ActiveSupport::TestCase
 
   test 'el flujo normal de actualización de artículos no asigna existencia' do
     source = File.read(Rails.root.join('app/models/articulo.rb'))
-    assert_includes source, 'articulo.existencia = params[:existencia] if articulo.new_record?'
+    assert_includes source, "articulo.existencia                       = BigDecimal('0') if nuevo_articulo"
+    assert_includes source, 'Inventario::MovimientoFisico.aplicar('
   end
 
   test 'el controller historico guarda snapshot en alta y bloquea reversos sin desglose' do
@@ -96,6 +97,15 @@ class ProductionStockSnapshotContractTest < ActiveSupport::TestCase
     historical_delete = historical_controller.index('def destroy')
     assert_operator historical_controller.index("action: 'update'", historical_update), :<, historical_controller.index('reverse_inventory_movements!', historical_update)
     assert_operator historical_controller.index("action: 'delete'", historical_delete), :<, historical_controller.index('reverse_inventory_movements!', historical_delete)
+  end
+
+  test 'producción e histórico adquieren lock del ledger antes de bloquear artículos' do
+    production = File.read(Rails.root.join('app/models/produccion.rb'))
+    historical_controller = File.read(Rails.root.join('app/controllers/historico_produccions_controller.rb'))
+
+    assert_operator production.index('Inventario::Ledger.lock!'), :<, production.index('bloquear_articulos_en_orden!')
+    assert_operator historical_controller.index('Inventario::Ledger.lock!'), :<, historical_controller.index('lock_stock_articles!')
+    assert_includes File.read(Rails.root.join('app/services/inventario/movimiento_fisico.rb')), 'Inventario::Ledger.lock!'
   end
 
   test 'la producción rechaza detalles repetidos y IDs que no pertenecen al registro' do

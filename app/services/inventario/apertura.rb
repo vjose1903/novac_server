@@ -162,7 +162,17 @@ module Inventario
               valor_funcional: detalle.valor_funcional
             })
           )
-          articulo.update_columns(existencia: saldo.cantidad_base.to_f, updated_at: Time.current)
+          respuesta_stock = Inventario::MovimientoFisico.sincronizar_existencia!(
+            articulo: articulo,
+            existencia_objetivo: saldo.cantidad_base,
+            fecha_movimiento: apertura.fecha_corte.strftime('%d/%m/%Y'),
+            accion: 'movimiento',
+            padre: nil,
+            motivo: "Sincronización de existencia por apertura de inventario ##{apertura.id}"
+          )
+          unless respuesta_stock.status_valid
+            raise Error, respuesta_stock.get_msgs.join(' ').presence || 'No se pudo sincronizar la existencia del artículo.'
+          end
         end
 
         apertura.update!(

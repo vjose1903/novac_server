@@ -63,6 +63,21 @@ class Articulo < ApplicationRecord
 
 
       articulo                                  = Articulo.where(:id => params[:id]).first_or_initialize
+      nuevo_articulo                            = articulo.new_record?
+      existencia_inicial                        = BigDecimal('0')
+      if nuevo_articulo
+        # Serialize article creation with opening approval before inserting a row,
+        # keeping the shared order: ledger advisory lock, then article/table locks.
+        Inventario::Ledger.lock!
+        begin
+          valor_existencia = params[:existencia].blank? ? '0' : params[:existencia]
+          existencia_inicial = Inventario::MovimientoFisico.cantidad_normalizada(valor_existencia)
+        rescue Inventario::MovimientoFisico::Error, ArgumentError, TypeError => error
+          res.add_msg(error.message.presence || 'La existencia inicial no es válida.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
+      end
 
       articulo.tipo_articulo_id                 = params[:tipo_articulo_id]
       articulo.sub_tipo_articulo_id             = params[:sub_tipo_articulo_id]
@@ -73,7 +88,7 @@ class Articulo < ApplicationRecord
       articulo.medida_alerta                    = params[:medida_alerta]
       # La existencia de un artículo existente se modifica desde movimientos de inventario,
       # nunca desde el formulario general, cuyo valor puede estar desactualizado.
-      articulo.existencia                       = params[:existencia] if articulo.new_record?
+      articulo.existencia                       = BigDecimal('0') if nuevo_articulo
       articulo.codigo                           = params[:codigo]
       articulo.fecha_ingreso                    = params[:fecha_ingreso] if params[:id].nil?
       articulo.medida                           = params[:medida]
@@ -126,6 +141,28 @@ class Articulo < ApplicationRecord
         }
 
         res = articulo.set_contenido_referencia_and_codigo() if res.status_valid && articulo.errors.empty? && articulo.save!
+
+        if res.status_valid && nuevo_articulo && existencia_inicial.positive? && articulo.nombre != 'Transporte' && articulo.tipo_articulo&.tipo != TipoArticuloType.servicio
+          res_movimiento = Inventario::MovimientoFisico.aplicar(
+            movimiento: {
+              'articulo_id' => articulo.id,
+              'cantidad' => existencia_inicial,
+              'cantidad_en_unidades' => existencia_inicial,
+              'medida' => articulo.medida || 'Unidad',
+              'motivo' => 'Existencia inicial al registrar artículo'
+            },
+            operador: '+',
+            fecha_movimiento: Date.current.strftime('%d/%m/%Y'),
+            accion: 'movimiento',
+            padre: nil
+          )
+          unless res_movimiento.status_valid
+            res.add_msgs(res_movimiento.get_msgs.to_a)
+            res.set_status(res_movimiento.get_status)
+            transaction_rollback
+          end
+          articulo.reload
+        end
 
 
         if res.status_valid

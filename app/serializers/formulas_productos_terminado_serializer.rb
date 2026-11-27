@@ -18,7 +18,14 @@ class FormulasProductosTerminadoSerializer < ActiveModel::Serializer
   def self.readers
     {
       nombre: ->(formula) { articulo_combo_object(formula)&.nombre },
-      existencia: ->(formula) { (combo = articulo_combo_object(formula)) ? Articulo.cantidades_calculadas(combo) : {} },
+      existencia: ->(formula) {
+        combo = articulo_combo_object(formula)
+        if combo
+          Articulo.cantidades_calculadas(combo).transform_values { |cantidad| cantidad.respond_to?(:to_f) ? cantidad.to_f : cantidad }
+        else
+          {}
+        end
+      },
       contenido: ->(formula) { (combo = articulo_combo_object(formula)) ? Articulo.contenidos_calculados(combo) : {} }
     }
   end
