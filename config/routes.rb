@@ -215,6 +215,7 @@ Rails.application.routes.draw do
     collection do
       # cabecera facturas
       patch "custom/update/:id"                                   => "cabecera_facturas#update"
+      post "custom/delete"                                        => "cabecera_facturas#delete_documento_idempotente"
       get "custom/:ruta_complemento"                              => "cabecera_facturas#custom_route"
       get "cliente/:cliente_id/pagada/:pagada"                    => "cabecera_facturas#getFacturasByClienteIdAndEstado"
       get "cliente/:id"                                           => "cabecera_facturas#getFacturasByClienteId"

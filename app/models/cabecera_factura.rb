@@ -2064,6 +2064,84 @@ class CabeceraFactura < ApplicationRecord
 
 
   # =====================================================================================================================
+  def self.delete_documento_idempotente(params)
+    res = Response.new
+    begin
+      idempotency_key = Inventario::Idempotency.key_from(params)
+      id_values = params[:id].presence || params[:ids].presence
+      ids = id_values.to_s.split(',').map(&:strip).reject(&:blank?)
+      raise Inventario::Idempotency::Error, 'Debe enviar una sola factura por solicitud.' unless ids.length == 1 && ids.first.match?(/\A\d+\z/)
+      factura_id = ids.first.to_i
+      fingerprint = Inventario::Idempotency.fingerprint(
+        Inventario::Idempotency.payload_from(params).merge('actor_id' => get_current_user[:id], 'record_id' => factura_id)
+      )
+
+      CabeceraFactura.transaction do
+        Inventario::Ledger.lock!
+        if (request = Inventario::Idempotency.find_request!(
+          entity_type: 'cabecera_factura', action: 'cancel', key: idempotency_key, fingerprint: fingerprint
+        ))
+          res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
+          res.add_msg('Solicitud ya procesada; se devolvió la respuesta original.')
+          next
+        end
+
+        factura = CabeceraFactura.lock.find_by(id: factura_id)
+        raise Inventario::CompraValorizada::Error, 'No se encontró la factura solicitada.' unless factura
+        raise Inventario::CompraValorizada::Error, 'Esta acción idempotente solo está habilitada para facturas de compra.' unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+
+        if MovimientoInventarioValorizado.exists?(origen_type: 'CabeceraFactura', origen_id: factura.id)
+          key_token = Digest::SHA256.hexdigest(idempotency_key)[0, 24]
+          Inventario::CompraValorizada.anular!(
+            factura: factura,
+            fecha_efectiva: Date.current,
+            request_key: key_token
+          )
+          response_data = { success: [factura.as_json], error: [] }.with_indifferent_access
+        else
+          legacy_response = delete_documentos({ ids: factura.id.to_s, tipo: 'delete' })
+          legacy_data = legacy_response.get_data || {}
+          if legacy_data[:error].present? || legacy_data['error'].present?
+            messages = Array(legacy_data[:error] || legacy_data['error']).flat_map do |documento|
+              documento.respond_to?(:errors) ? documento.errors.full_messages : []
+            end
+            raise Inventario::CompraValorizada::Error, messages.join(' ').presence || 'No se pudo eliminar la factura de compra.'
+          end
+          response_data = {
+            success: Array(legacy_data[:success] || legacy_data['success']).map { |documento| documento.respond_to?(:as_json) ? documento.as_json : documento },
+            error: []
+          }.with_indifferent_access
+        end
+
+        res.set_data(response_data)
+        Inventario::Idempotency.store_request!(
+          entity_type: 'cabecera_factura',
+          action: 'cancel',
+          key: idempotency_key,
+          fingerprint: fingerprint,
+          record_id: factura_id,
+          actor_id: get_current_user[:id],
+          response_payload: res.get_data
+        )
+      end
+    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict, Inventario::CompraValorizada::Error => error
+      res.add_msg(error.message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.set_data({ success: [], error: [{ id: params[:id] || params[:ids], errors: [error.message] }] })
+    rescue ActiveRecord::RecordNotUnique
+      res.add_msg('La clave de idempotencia ya fue utilizada; reintente con la misma solicitud.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.set_data({ success: [], error: [{ id: params[:id] || params[:ids], errors: res.get_msgs }] })
+    rescue ActiveRecord::RecordInvalid => error
+      message = error.record.errors.full_messages.to_sentence.presence || 'No se pudo completar la anulación de la factura.'
+      res.add_msg(message)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.set_data({ success: [], error: [{ id: params[:id] || params[:ids], errors: [message] }] })
+    end
+    res
+  end
+
+  # =====================================================================================================================
   def self.delete_documentos(params)
     res                 = Response.new
 
@@ -2101,7 +2179,7 @@ class CabeceraFactura < ApplicationRecord
 
         if success_deleted && documento.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
            MovimientoInventarioValorizado.exists?(origen_type: 'CabeceraFactura', origen_id: documento.id)
-          documento.errors.add(:base, 'La compra tiene movimientos valorizados y no puede anularse ni eliminarse. Primero debe existir un flujo seguro de reversa y reproceso.')
+          documento.errors.add(:base, 'La compra tiene movimientos valorizados. Use POST /cabecera_facturas/custom/delete con idempotency_key para solicitar una anulación compensatoria; la ruta GET heredada permanece bloqueada.')
           success_deleted = false
         end
 

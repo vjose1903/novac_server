@@ -182,7 +182,7 @@ class DetalleFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
-  def self.anular_detalles(detalle, documento, destruir: true, idempotency_key: nil)
+  def self.anular_detalles(detalle, documento, destruir: true, idempotency_key: nil, fecha_efectiva: nil)
     res              = Response.new
     cotizacion = documento.tipo == TiposFacturasDescripcion.cotizacion
     devolucion_preventa = documento.pre_factura.present? && detalle.is_devuelto? && !detalle.is_defectuoso?
@@ -228,7 +228,7 @@ class DetalleFactura < ApplicationRecord
         res_movimiento = MovimientosInventario.movimientos_de_inventario(
           detalle,
           operador,
-          documento.fecha_equivalente,
+          fecha_efectiva || documento.fecha_equivalente,
           'factura',
           documento,
           origen: documento,

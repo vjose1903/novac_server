@@ -116,12 +116,13 @@ module Inventario
     def serializar_movimiento_fisico(movimiento, vinculos, compras, articulo_id)
       clave = clave_movimiento_fisico(movimiento)
       vinculo = vinculos[:unicos][clave]
+      vinculo ||= contraparte_reversa_fisica(movimiento, articulo_id) if movimiento.reversa_de_id.present?
       estado, causa = if legado?(movimiento)
         ['legado', 'El movimiento fue marcado como histórico; no se reconstruye su documento origen.']
-      elsif movimiento.reversa_de_id.present?
-        ['no_verificable', 'La reversa se mantiene sin emparejar hasta verificar el vínculo entre sus movimientos originales.']
       elsif vinculo
         ['vinculado', nil]
+      elsif movimiento.reversa_de_id.present?
+        ['no_verificable', 'No se pudo verificar que ambas reversas apunten a movimientos originales emparejados entre sí.']
       elsif vinculos[:ambiguos][clave]
         ['no_verificable', 'Hay más de una contraparte posible con la misma identidad; no se elige una automáticamente.']
       elsif compra_fisica?(movimiento, compras, articulo_id)
@@ -152,10 +153,11 @@ module Inventario
     def serializar_movimiento_valorizado(movimiento, vinculos)
       clave = clave_movimiento_valorizado(movimiento)
       vinculo = vinculos[:unicos][clave]
-      estado, causa = if movimiento.reversa_de_id.present?
-        ['no_verificable', 'La reversa se mantiene sin emparejar hasta verificar el vínculo entre sus movimientos originales.']
-      elsif vinculo
+      vinculo ||= contraparte_reversa_valorizada(movimiento, movimiento.articulo_id) if movimiento.reversa_de_id.present?
+      estado, causa = if vinculo
         ['vinculado', nil]
+      elsif movimiento.reversa_de_id.present?
+        ['no_verificable', 'No se pudo verificar que ambas reversas apunten a movimientos originales emparejados entre sí.']
       elsif vinculos[:ambiguos][clave]
         ['no_verificable', 'Hay más de una contraparte posible con la misma identidad; no se elige una automáticamente.']
       elsif identidad_completa?(movimiento)
@@ -181,6 +183,104 @@ module Inventario
         movimiento_fisico_id: vinculo&.id,
         causa: causa
       }
+    end
+
+    def contraparte_reversa_fisica(movimiento, articulo_id)
+      original_fisico = MovimientosInventario.find_by(id: movimiento.reversa_de_id, articulo_id: articulo_id)
+      return nil unless original_fisico && original_fisico.reversa_de_id.nil? &&
+        original_fisico.origen_type == movimiento.origen_type && original_fisico.origen_id == movimiento.origen_id &&
+        original_fisico.origen_detalle_type == movimiento.origen_detalle_type && original_fisico.origen_detalle_id == movimiento.origen_detalle_id &&
+        original_fisico.cantidad_en_unidades.to_d == movimiento.cantidad_en_unidades.to_d &&
+        OperadoresMovimiento.return_operador(original_fisico.accion) != OperadoresMovimiento.return_operador(movimiento.accion)
+
+      pareja_original = buscar_pareja_original_unica(
+        articulo_id: articulo_id,
+        origen_type: original_fisico.origen_type,
+        origen_id: original_fisico.origen_id,
+        detalle_type: original_fisico.origen_detalle_type,
+        detalle_id: original_fisico.origen_detalle_id,
+        cantidad: original_fisico.cantidad_en_unidades,
+        accion_fisica: OperadoresMovimiento.return_operador(original_fisico.accion)
+      )
+      return nil unless pareja_original && pareja_original[:fisico].id == original_fisico.id
+
+      original_valorizado = pareja_original[:valorizado]
+
+      candidatas = MovimientoInventarioValorizado.where(
+        articulo_id: articulo_id,
+        reversa_de_id: original_valorizado.id
+      ).limit(2).to_a
+      return nil unless candidatas.length == 1
+
+      candidata = candidatas.first
+      return nil unless candidata.tipo == 'reversa' &&
+        candidata.origen_type == movimiento.origen_type && candidata.origen_id == movimiento.origen_id &&
+        candidata.origen_detalle_type == movimiento.origen_detalle_type && candidata.origen_detalle_id == movimiento.origen_detalle_id &&
+        candidata.cantidad_base.to_d == movimiento.cantidad_en_unidades.to_d &&
+        candidata.direccion == (original_valorizado.direccion == 'entrada' ? 'salida' : 'entrada')
+
+      candidata
+    end
+
+    def contraparte_reversa_valorizada(movimiento, articulo_id)
+      original_valorizado = MovimientoInventarioValorizado.find_by(id: movimiento.reversa_de_id, articulo_id: articulo_id)
+      return nil unless original_valorizado && original_valorizado.reversa_de_id.nil? &&
+        original_valorizado.origen_type == movimiento.origen_type && original_valorizado.origen_id == movimiento.origen_id &&
+        original_valorizado.origen_detalle_type == movimiento.origen_detalle_type && original_valorizado.origen_detalle_id == movimiento.origen_detalle_id &&
+        original_valorizado.cantidad_base.to_d == movimiento.cantidad_base.to_d && original_valorizado.direccion != movimiento.direccion
+
+      pareja_original = buscar_pareja_original_unica(
+        articulo_id: articulo_id,
+        origen_type: original_valorizado.origen_type,
+        origen_id: original_valorizado.origen_id,
+        detalle_type: original_valorizado.origen_detalle_type,
+        detalle_id: original_valorizado.origen_detalle_id,
+        cantidad: original_valorizado.cantidad_base,
+        accion_fisica: original_valorizado.direccion == 'entrada' ? '+' : '-'
+      )
+      return nil unless pareja_original && pareja_original[:valorizado].id == original_valorizado.id
+
+      original_fisico = pareja_original[:fisico]
+
+      candidatas = MovimientosInventario.where(
+        articulo_id: articulo_id,
+        reversa_de_id: original_fisico.id
+      ).limit(2).to_a
+      return nil unless candidatas.length == 1
+
+      candidata = candidatas.first
+      return nil unless candidata.origen_type == movimiento.origen_type && candidata.origen_id == movimiento.origen_id &&
+        candidata.origen_detalle_type == movimiento.origen_detalle_type && candidata.origen_detalle_id == movimiento.origen_detalle_id &&
+        candidata.cantidad_en_unidades.to_d == movimiento.cantidad_base.to_d &&
+        OperadoresMovimiento.return_operador(candidata.accion) == (OperadoresMovimiento.return_operador(original_fisico.accion) == '+' ? '-' : '+')
+
+      candidata
+    end
+
+    # Busca la pareja original usando la identidad persistida completa, sin
+    # depender de que esos registros aparezcan en la página que se serializa.
+    def buscar_pareja_original_unica(articulo_id:, origen_type:, origen_id:, detalle_type:, detalle_id:, cantidad:, accion_fisica:)
+      return nil if origen_type.blank? || origen_id.blank? || detalle_type.blank? || detalle_id.blank?
+
+      identidad = {
+        articulo_id: articulo_id,
+        origen_type: origen_type,
+        origen_id: origen_id,
+        origen_detalle_type: detalle_type,
+        origen_detalle_id: detalle_id,
+        reversa_de_id: nil
+      }
+      fisicos = MovimientosInventario.where(identidad)
+        .where(cantidad_en_unidades: cantidad, accion: OperadoresMovimiento.return_tipo(accion_fisica))
+        .limit(2).to_a
+      direccion_valorizada = accion_fisica == '+' ? 'entrada' : 'salida'
+      valorizados = MovimientoInventarioValorizado.where(identidad)
+        .where(cantidad_base: cantidad, direccion: direccion_valorizada)
+        .where.not(tipo: 'reversa')
+        .limit(2).to_a
+      return nil unless fisicos.length == 1 && valorizados.length == 1
+
+      { fisico: fisicos.first, valorizado: valorizados.first }
     end
 
     def contrapartes_valorizadas(articulo_id, movimientos)

@@ -112,6 +112,117 @@ module Inventario
       raise Error, error.message
     end
 
+    # Anula una compra valorizada sin borrar sus fuentes. Las contrapartidas
+    # física y valorizada se registran con referencia a sus movimientos originales.
+    def self.anular!(factura:, fecha_efectiva:, request_key:)
+      raise Error, 'Solo se pueden compensar facturas de compra.' unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+      raise Error, 'La factura de compra ya está anulada.' unless factura.estado == true
+      raise Error, 'La factura tiene un asiento automático procesado; primero necesita un flujo seguro de reversa del asiento.' if factura.tiene_asiento_automatico_procesado?
+      raise Error, 'La factura tiene conduces relacionados; anule primero los conduces antes de compensar la compra.' if factura.tiene_conduces_relacionados?
+      raise Error, 'La compra tiene pagos o recibos relacionados; su reversa todavía no está disponible.' if factura.metodos_de_pago.exists? || factura.detalle_recibos.exists? || factura.pago_factura_detalles.exists?
+      raise Error, 'La compra tiene aplicaciones en notas; su reversa todavía no está disponible.' if factura.facturas_aplicadas.exists?
+
+      fecha = Date.parse(fecha_efectiva.to_s)
+      PeriodoFiscal.with_open_period_for!(fecha)
+      fecha_factura = factura.fecha_equivalente&.to_date
+      raise Error, 'La factura no tiene una fecha efectiva válida para compensar la compra.' unless fecha_factura
+      raise Error, 'La fecha efectiva de anulación no puede ser anterior a la factura.' if fecha < fecha_factura
+      actor_id = get_current_user[:id]
+      actor = User.find_by(id: actor_id)
+      raise Error, 'El usuario autenticado no está disponible para registrar las reversas.' unless actor
+
+      detalles = factura.detalle_facturas.includes(:articulo).order(:id).to_a
+      raise Error, 'No se puede verificar una línea de compra porque el artículo relacionado ya no existe.' if detalles.any? { |detalle| detalle.articulo.nil? }
+      raise Error, 'No se puede verificar la clasificación de uno de los artículos de compra.' if detalles.any? { |detalle| detalle.articulo.tipo_articulo.nil? }
+      inventariables = detalles.select { |detalle| MovimientoFisico.inventariable?(detalle.articulo) }
+      raise Error, 'La factura no tiene líneas de inventario valorizables.' if inventariables.empty?
+      if inventariables.group_by(&:articulo_id).any? { |_articulo_id, lineas| lineas.length > 1 }
+        raise Error, 'No se puede anular la compra automáticamente: hay más de una línea del mismo artículo y el ledger no permite verificar una única entrada por artículo.'
+      end
+
+      ledger_rows = MovimientoInventarioValorizado.where(origen_type: 'CabeceraFactura', origen_id: factura.id).order(:id).to_a
+      fisicos_factura = MovimientosInventario.where(origen_type: 'CabeceraFactura', origen_id: factura.id).order(:id).to_a
+      originales_valorizados = {}
+
+      inventariables.each do |detalle|
+        articulo_id = detalle.articulo_id
+        valorizados = ledger_rows.select do |movimiento|
+          movimiento.origen_detalle_type == 'DetalleFactura' && movimiento.origen_detalle_id == detalle.id &&
+            movimiento.articulo_id == articulo_id && movimiento.tipo == 'compra' && movimiento.direccion == 'entrada' && movimiento.reversa_de_id.nil?
+        end
+        fisicos = fisicos_factura.select do |movimiento|
+          movimiento.origen_detalle_type == 'DetalleFactura' && movimiento.origen_detalle_id == detalle.id &&
+            movimiento.articulo_id == articulo_id && movimiento.evento == 'factura_entrada' && movimiento.reversa_de_id.nil?
+        end
+
+        unless valorizados.length == 1 && fisicos.length == 1
+          raise Error, "No se puede anular la compra: la línea #{detalle.id} no tiene exactamente un movimiento físico y uno valorizado enlazados."
+        end
+
+        valorizado = valorizados.first
+        fisico = fisicos.first
+        cantidad = detalle.cantidad_en_unidades.to_d
+        raise Error, "No se puede verificar la fecha efectiva del movimiento físico de la línea #{detalle.id}." if fisico.fecha_efectiva.blank?
+        if fecha < valorizado.fecha_efectiva || fecha < fisico.fecha_efectiva.to_date
+          raise Error, "La fecha efectiva de anulación es anterior al movimiento enlazado de la línea #{detalle.id}."
+        end
+        unless valorizado.cantidad_base.to_d == cantidad && fisico.cantidad_en_unidades.to_d == cantidad
+          raise Error, "No se puede anular la compra: la cantidad de los movimientos enlazados a la línea #{detalle.id} no coincide."
+        end
+        unless OperadoresMovimiento.return_operador(fisico.accion) == '+'
+          raise Error, "No se puede anular la compra: el movimiento físico de la línea #{detalle.id} no tiene dirección de entrada."
+        end
+        raise Error, "No se puede anular la compra: el movimiento valorizado de la línea #{detalle.id} ya tiene una reversa." if valorizado.reverso.present?
+        raise Error, "No se puede anular la compra: el movimiento físico de la línea #{detalle.id} ya tiene una reversa." if fisico.reversa.present?
+
+        ultimo_valorizado = MovimientoInventarioValorizado.where(articulo_id: articulo_id).order(fecha_efectiva: :desc, id: :desc).first
+        raise Error, "No se puede anular la compra: la línea #{detalle.id} ya no es el último movimiento valorizado del artículo." unless ultimo_valorizado&.id == valorizado.id
+
+        movimientos_articulo = MovimientosInventario.where(articulo_id: articulo_id).where.not(id: fisico.id)
+        if movimientos_articulo.where(fecha_efectiva: nil).exists?
+          raise Error, "No se puede verificar la secuencia física del artículo de la línea #{detalle.id}; hay movimientos sin fecha efectiva."
+        end
+        if movimientos_articulo.where(
+          'fecha_efectiva > :fecha OR (fecha_efectiva::date = :fecha_dia AND id > :id)',
+          fecha: fisico.fecha_efectiva,
+          fecha_dia: fisico.fecha_efectiva.to_date,
+          id: fisico.id
+        ).exists?
+          raise Error, "No se puede anular la compra: el artículo de la línea #{detalle.id} tiene movimientos físicos posteriores sin un flujo de reproceso seguro."
+        end
+
+        originales_valorizados[detalle.id] = valorizado
+      end
+
+      # No se permite ocultar filas vinculadas a la factura que no hayan entrado
+      # en la verificación exacta por detalle.
+      unless ledger_rows.length == inventariables.length && fisicos_factura.length == inventariables.length
+        raise Error, 'No se puede anular la compra: existen movimientos adicionales o no verificables enlazados a la factura.'
+      end
+
+      inventariables.each do |detalle|
+        res_fisico = DetalleFactura.anular_detalles(
+          detalle, factura, destruir: false, idempotency_key: request_key, fecha_efectiva: fecha
+        )
+        raise Error, res_fisico.get_msgs.to_a.join(' ').presence || 'No se pudo crear la reversa física de inventario.' unless res_fisico.status_valid
+
+        LedgerValorizado.revertir!(
+          movimiento: originales_valorizados.fetch(detalle.id),
+          fecha_efectiva: fecha,
+          actor: actor,
+          request_key: "compra-cancel:#{factura.id}:#{detalle.id}:#{request_key}"
+        )
+      end
+
+      factura.estado = false
+      factura.save!
+      factura
+    rescue ArgumentError, TypeError, Date::Error
+      raise Error, 'La fecha efectiva de anulación no es válida.'
+    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, MovimientoFisico::Error => error
+      raise Error, error.message
+    end
+
     def self.decimal!(value, message)
       number = BigDecimal(value.to_s)
       raise Error, message unless number.finite?

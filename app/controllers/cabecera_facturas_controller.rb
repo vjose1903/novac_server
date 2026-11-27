@@ -44,6 +44,10 @@ class CabeceraFacturasController < ApplicationController
     resultado.send_response self
   end
 
+  def delete_documento_idempotente
+    CabeceraFactura.delete_documento_idempotente(params).send_response self
+  end
+
   def remplace_encf
     resultado = CabeceraFactura.encf_remplace(@cabecera_factura)
     resultado.send_response self
