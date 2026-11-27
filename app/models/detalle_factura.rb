@@ -105,18 +105,18 @@ class DetalleFactura < ApplicationRecord
   # ===================================================================================================================================================
   def self.anular_detalles(detalle, documento, destruir: true)
     res              = Response.new
-    articulo         = detalle.articulo
-    operacion        = documento.tipo == TiposFacturasDescripcion.compra.downcase ? '-' : '+'
-
     reversar_existencia = !documento.is_adelantada? || Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(documento)
 
     if reversar_existencia
-      mov = eval "#{articulo.existencia} #{operacion} #{detalle.cantidad_en_unidades.to_f}"
-      unless articulo.update({ existencia: mov })
-        res.add_msgs(articulo.errors.to_a)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-        return res
-      end
+      operador = documento.tipo == TiposFacturasDescripcion.compra.downcase ? '-' : '+'
+      res_movimiento = MovimientosInventario.movimientos_de_inventario(
+        detalle,
+        operador,
+        documento.fecha_equivalente,
+        'factura',
+        documento
+      )
+      return res_movimiento unless res_movimiento.status_valid
     end
 
     if destruir && !detalle.destroy

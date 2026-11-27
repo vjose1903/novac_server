@@ -15,7 +15,22 @@ class DetalleConduce < ApplicationRecord
   def self.crear_actualizar_detalle_conduce(params, padre, is_save=false)
     res = Response.new
 
-    detalle_conduce                        = DetalleConduce.where(:id => params["id"]).first_or_initialize
+    if params["id"].present? && padre.respond_to?(:id) && padre.id.present?
+      detalle_original = DetalleConduce.lock.find_by(id: params["id"], cabecera_conduce_id: padre.id)
+    end
+    if is_save && params["id"].present? && detalle_original.nil?
+      res.add_msg('El detalle indicado no pertenece a este conduce o ya no existe.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    detalle_anterior = detalle_original&.dup
+    detalle_conduce  = detalle_original || DetalleConduce.new
+
+    if is_save && detalle_original && detalle_original.detalle_factura&.cabecera_factura&.is_adelantada?
+      res.add_msg('Un conduce vinculado a una factura adelantada no se puede editar. Anúlelo y registre uno nuevo.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
 
     detalle_conduce.detalle_factura_id     = params["detalle_factura_id"]
     detalle_conduce.articulo_id            = params["articulo_id"]
@@ -26,6 +41,22 @@ class DetalleConduce < ApplicationRecord
     detalle_conduce.valid?
 
     detalle_conduce.errors.delete(:cabecera_conduce) if !is_save
+
+    if is_save && detalle_original && detalle_conduce.errors.empty?
+      conduce_original = detalle_original.cabecera_conduce
+      res_reversion = MovimientosInventario.movimientos_de_inventario(
+        detalle_anterior,
+        "+",
+        conduce_original.fecha_equivalente.strftime("%d/%m/%Y"),
+        'conduce',
+        conduce_original
+      )
+      unless res_reversion.status_valid
+        res.add_msgs(res_reversion.get_msgs.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+    end
 
     res_proceso                            = detalle_conduce.procesos_detalle(params, padre)
 

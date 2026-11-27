@@ -21,7 +21,10 @@ class MovimientosInventariosController < ApplicationController
 
   # DELETE /movimientos_inventarios/1
   def destroy
-    @movimientos_inventario.destroy
+    resultado = Response.new
+    resultado.add_msg('Los movimientos de inventario son parte del historial. Registre un movimiento compensatorio para corregirlo; no se puede borrar.')
+    resultado.set_status(HTTP_STATUS_CODE[:conflict])
+    resultado.send_response self
   end
 
   private

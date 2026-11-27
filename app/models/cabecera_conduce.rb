@@ -45,6 +45,32 @@ class CabeceraConduce < ApplicationRecord
     CabeceraConduce.transaction do
 
       conduce                      = CabeceraConduce.where(:id => params["id"]).first_or_initialize
+      conduce.lock! if conduce.persisted?
+
+      if conduce.persisted? && params["detalle_conduces"].is_a?(Array)
+        ids_actuales = conduce.detalle_conduces.lock.order(:id).pluck(:id)
+        ids_enviados = detalle_ids_enviados(params["detalle_conduces"])
+        ids_duplicados = ids_detalle_duplicados(params["detalle_conduces"])
+        if ids_duplicados.any?
+          res.add_msg('El detalle de un conduce no puede enviarse más de una vez en la misma edición.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
+
+        ids_ajenos = detalle_ids_ajenos(ids_actuales, params["detalle_conduces"])
+        if ids_ajenos.any?
+          res.add_msg('No se pueden mover detalles desde otro conduce. Verifique los artículos del documento.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
+
+        ids_omitidos = ids_actuales - ids_enviados
+        if ids_omitidos.any?
+          res.add_msg('No se pueden quitar detalles de un conduce al editarlo porque cambiaría el historial de inventario. Anule el conduce completo y registre uno nuevo.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
+      end
 
       conduce.numero_conduce       = SecuenciaFactura.find_secuencia(tipo_factura_id)
       conduce.fecha_equivalente    = params["fecha_equivalente"] ? params["fecha_equivalente"] : DateTime.now
@@ -153,4 +179,19 @@ class CabeceraConduce < ApplicationRecord
 
 		return res_valid
 	end
+
+  private_class_method def self.detalle_ids_enviados(detalles_payload)
+    detalles_payload.filter_map do |detalle|
+      id = detalle["id"] || detalle[:id]
+      id.to_i if id.present?
+    end
+  end
+
+  private_class_method def self.detalle_ids_ajenos(ids_actuales, detalles_payload)
+    detalle_ids_enviados(detalles_payload) - ids_actuales
+  end
+
+  private_class_method def self.ids_detalle_duplicados(detalles_payload)
+    detalle_ids_enviados(detalles_payload).tally.filter_map { |id, cantidad| id if cantidad > 1 }
+  end
 end

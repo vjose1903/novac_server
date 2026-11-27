@@ -134,6 +134,7 @@ module Inventario
       {
         costeo_compras_habilitado: false,
         politicas_capturadas_sin_aplicar: true,
+        movimientos_fisicos_centralizados: false,
         flujos_integrados: {
           apertura_inicial: true,
           salida_fisica_factura_adelantada: true,
@@ -143,7 +144,7 @@ module Inventario
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'La política de salida física de facturas adelantadas ya rige el inventario legacy. Falta integrar y validar su valoración y el ledger de compras, ventas, devoluciones y controles de inventario.'
+        motivo: 'La política de salida física de facturas adelantadas ya rige el inventario legacy. Algunos movimientos físicos pasan por el helper central, pero producción, historiales de producción y edición directa del artículo aún escriben existencias fuera de él; por eso no se habilita costeo ni se declara centralizado todo el inventario.'
       }
     end
 

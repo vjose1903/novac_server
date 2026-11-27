@@ -33,6 +33,7 @@ class ConfiguracionesInventarioCosteoControllerTest < ActionDispatch::Integratio
     assert_equal false, data.fetch('configuracion_completa')
     assert_equal 'no_disponible', data.fetch('estado_calculo')
     assert_equal false, data.dig('capacidades', 'costeo_compras_habilitado')
+    assert_equal false, data.dig('capacidades', 'movimientos_fisicos_centralizados')
     assert_nil data.dig('configuracion', 'itbis_recuperable')
     assert_nil data.dig('configuracion', 'evento_salida_factura_adelantada')
     assert_equal %w[al_facturar al_conducir], data.dig('opciones', 'evento_salida_factura_adelantada').map { |opcion| opcion.fetch('value') }
@@ -62,6 +63,7 @@ class ConfiguracionesInventarioCosteoControllerTest < ActionDispatch::Integratio
     assert_equal 'valor_compra', data.dig('configuracion', 'base_prorrateo')
     assert_equal 'al_conducir', data.dig('configuracion', 'evento_salida_factura_adelantada')
     assert_equal false, data.dig('capacidades', 'costeo_compras_habilitado')
+    assert_equal false, data.dig('capacidades', 'movimientos_fisicos_centralizados')
 
     get '/configuracion_inventario_costeo', headers: { 'X-Empresa-Id' => 'externa' }, as: :json
     assert_response :success

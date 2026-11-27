@@ -46,6 +46,8 @@ GET y PUT mantienen `{ data, msg }`. `data` contiene:
 
 `costeo_compras_habilitado` permanece `false` independientemente de qué políticas se guarden. Solo se podrá habilitar en una implementación posterior, tras integrar y validar ledger de compras, salidas de ventas, devoluciones, promedio móvil y control de stock negativo. Si se mezclan impuestos recuperables y no recuperables por factura o línea, cada importe debe clasificarse antes de habilitar costeo. Guardar una política no debe inducir a pensar que ya modifica asientos o costos.
 
+La capacidad `movimientos_fisicos_centralizados` también permanece `false`: facturas, conduces, notas y ajustes usan el helper de movimientos físicos, pero los flujos de producción, historial de producción y edición directa de existencia del artículo aún cambian stock fuera de ese helper. La edición de conduces normales y anulación de detalles de factura registran compensaciones; el historial de ajustes no se puede borrar físicamente. Esto todavía no garantiza origen estructurado por línea ni ledger valorizado completo.
+
 ## Escritura y concurrencia
 
 PUT recibe `configuracion_inventario_costeo` con `expected_revision` y cero o más campos de política. Los campos omitidos conservan su valor; `null` los deja sin configurar. Una instalación sin fila crea el singleton con `expected_revision: 0`. No se aceptan IDs externos de empresa. La revisión se incrementa en cada escritura confirmada.
