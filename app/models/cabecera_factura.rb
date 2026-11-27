@@ -1883,6 +1883,11 @@ class CabeceraFactura < ApplicationRecord
         Inventario::Ledger.lock!
         documento.lock!
 
+        if %w[anular delete].include?(params[:tipo].to_s) && documento.tipo.to_s.downcase == 'venta'
+          documento.errors.add(:base, 'Las facturas de venta solo se pueden anular mediante una nota de crédito por el valor total de la factura.')
+          success_deleted = false
+        end
+
         if params[:tipo] == 'anular' && !documento.estado
           documento.errors.add(:base, 'El documento ya está anulado.')
           success_deleted = false
@@ -1998,7 +2003,17 @@ class CabeceraFactura < ApplicationRecord
     total_en_contra_factura    = factura.get_total_modificado_por_notas(TiposNotas.credito) + (factura_aplicada[:total].to_d).abs
 
     factura.balance      = eval "#{factura.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
-    factura.estado       = false if (total_en_favor_factura - total_en_contra_factura) < 1
+    if factura.tipo.to_s.downcase == 'venta'
+      # Una venta solo queda anulada cuando las notas de crédito activas cubren
+      # el importe fiscal completo. La regla antigua descontaba ITBIS después
+      # de 30 días y podía anularla con una nota parcial.
+      if nota.tipo_nota == TiposNotas.credito
+        total_creditos = factura.get_total_modificado_por_notas(TiposNotas.credito).to_d + factura_aplicada[:total].to_d.abs
+        factura.estado = total_creditos < factura.total_factura.to_d
+      end
+    else
+      factura.estado = false if (total_en_favor_factura - total_en_contra_factura) < 1
+    end
     factura.tiene_nota   = true
 
     unless factura.save!

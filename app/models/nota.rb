@@ -949,6 +949,12 @@ class Nota < ApplicationRecord
   end
 
   def self.recalcular_estado_factura_tras_anulacion!(factura)
+    if factura.tipo.to_s.downcase == 'venta'
+      total_creditos = factura.get_total_modificado_por_notas(TiposNotas.credito).to_d
+      factura.estado = total_creditos < factura.total_factura.to_d
+      return
+    end
+
     dias_desde_emision = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
     total_en_favor = factura.total_factura.to_d + factura.get_total_modificado_por_notas(TiposNotas.debito).to_d
     total_en_favor -= factura.itbis.to_d if dias_desde_emision >= 30
