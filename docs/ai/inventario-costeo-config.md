@@ -6,6 +6,10 @@ Esta configuración es una fila singleton por instalación. El sistema tiene una
 
 La política de costeo decidida para el sistema es promedio ponderado móvil. No se presenta como selector. Las decisiones siguientes no tienen valor inicial y las debe escoger alguien que conozca la contabilidad de la empresa. La configuración general se guarda en PostgreSQL. Las entradas valorizadas aplican parte de las políticas a compras inventariables nuevas bajo los requisitos descritos abajo; ventas, devoluciones, correcciones y COGS permanecen deshabilitados.
 
+El catálogo predeterminado usa el grupo 5 `COSTO DE VENTAS` y conserva el grupo 6 `GASTOS`; no crea un grupo 7 ni renumera el grupo 6. Dentro del grupo 5 se generan los controles `COSTO DE VENTAS GENERALES`, `COMPRAS GENERALES` y `DESCUENTOS SOBRE COMPRAS GENERALES`; los tres conservan su mapeo independiente en `G_CONFIG_ENTIDAD_CUENTA`. La regla `articulo/costo_ventas` permite configurar cuentas por artículo, tipo o subtipo con el esquema común existente; no fija una agrupación.
+
+En un entorno con datos de catálogo sintéticos, después de limpiar transaccionalmente solo el catálogo y sus relaciones contables (sin borrar artículos, tipos/subtipos ni otros registros generales), la estructura se vuelve a crear con `POST /catalogo_de_cuentas/create_default`. Ese endpoint solo crea el catálogo predeterminado si todavía no existen grupos activos. Esta estructura prepara las cuentas, pero no crea movimientos WAC ni asientos de COGS; falta integrar la salida valorizada y su contabilización atómica.
+
 ## Permiso y rutas
 
 - `GET /configuracion_inventario_costeo`: requiere sesión y `configuracion_inventario_costeo_read_one`.

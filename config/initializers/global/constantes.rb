@@ -466,9 +466,10 @@ G_CATALOGO_DEFAULT = [
 		]},
 
 		# 5
-		{descripcion: "COMPRAS",              origen: "D", tipo: "N", cuentas_contables: [
-			{ descripcion: "COMPRAS GENERALES",                          is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
-			{ descripcion: "DESCUENTOS SOBRE COMPRAS GENERALES",                   is_control: true, origen: "C", tipo: "N", cuentas_contables: [] },
+		{descripcion: "COSTO DE VENTAS",      origen: "D", tipo: "N", cuentas_contables: [
+			{ descripcion: "COSTO DE VENTAS GENERALES",                    is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
+			{ descripcion: "COMPRAS GENERALES",                            is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
+			{ descripcion: "DESCUENTOS SOBRE COMPRAS GENERALES",            is_control: true, origen: "C", tipo: "N", cuentas_contables: [] },
   ]},
 
   # 6
@@ -501,10 +502,6 @@ G_CATALOGO_DEFAULT = [
     { descripcion: "GASTOS FINANCIEROS",                           is_control: true, origen: "D", tipo: "N", cuentas_contables: [] }
   ]},
 
-  # 7
-  {descripcion: "COSTO DE VENTAS",      origen: "D", tipo: "N", cuentas_contables: [
-    { descripcion: "COSTO DE VENTAS GENERALES",                    is_control: true, origen: "D", tipo: "N", cuentas_contables: [] }
-  ]},
 ]
 
 G_CONFIG_ENTIDAD_CUENTA = [
