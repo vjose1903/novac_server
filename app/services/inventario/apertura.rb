@@ -3,7 +3,7 @@ require 'bigdecimal'
 module Inventario
   class Apertura
     ARTICULO_EXCLUIDO = 'Transporte'.freeze
-    DECIMALES_CANTIDAD = 6
+    DECIMALES_CANTIDAD = 12
     DECIMALES_COSTO = 10
     DECIMALES_VALOR = 8
 
@@ -129,39 +129,20 @@ module Inventario
 
         articulos.each do |articulo|
           detalle = detalles.fetch(articulo.id)
-          saldo = SaldoInventarioValorizado.create!(
+          resultado_valorizado = Inventario::LedgerValorizado.registrar!(
             articulo: articulo,
-            cantidad_base: detalle.cantidad_base,
-            valor_funcional: detalle.valor_funcional,
-            costo_promedio_funcional: detalle.costo_unitario_funcional
-          )
-          MovimientoInventarioValorizado.create!(
-            articulo: articulo,
-            apertura_inventario_detalle: detalle,
             origen: apertura,
             origen_detalle: detalle,
+            apertura_inventario_detalle: detalle,
             fecha_efectiva: apertura.fecha_corte,
             tipo: 'apertura',
             direccion: 'entrada',
             cantidad_base: detalle.cantidad_base,
             costo_unitario_funcional: detalle.costo_unitario_funcional,
-            valor_funcional: detalle.valor_funcional,
-            user: actor,
-            request_key: "#{key}:#{articulo.id}",
-            request_fingerprint: Inventario::Ledger.fingerprint({
-              source_type: 'AperturaInventario',
-              source_id: apertura.id,
-              source_detail_type: 'AperturaInventarioDetalle',
-              source_detail_id: detalle.id,
-              articulo_id: articulo.id,
-              fecha_efectiva: apertura.fecha_corte,
-              tipo: 'apertura',
-              direccion: 'entrada',
-              cantidad_base: detalle.cantidad_base,
-              costo_unitario_funcional: detalle.costo_unitario_funcional,
-              valor_funcional: detalle.valor_funcional
-            })
+            actor: actor,
+            request_key: "apertura:#{Inventario::Ledger.fingerprint({ apertura_id: apertura.id, approval_request_key: key, articulo_id: articulo.id })}"
           )
+          saldo = resultado_valorizado.saldo
           respuesta_stock = Inventario::MovimientoFisico.sincronizar_existencia!(
             articulo: articulo,
             existencia_objetivo: saldo.cantidad_base,
@@ -183,6 +164,8 @@ module Inventario
         )
         apertura
       end
+    rescue Inventario::LedgerValorizado::Error => error
+      raise Error, error.message
     end
 
     def serializar_apertura(apertura)
@@ -243,9 +226,10 @@ module Inventario
         raise Error, "El costo del artículo #{articulo_id} excede la precisión permitida." if precision_excede?(costo, DECIMALES_COSTO)
         raise Error, "La existencia de referencia del artículo #{articulo_id} excede el rango permitido." if excede_rango?(existencia_snapshot, 18)
         raise Error, "La existencia de referencia del artículo #{articulo_id} excede la precisión permitida." if precision_excede?(existencia_snapshot, 12)
-        raise Error, "La cantidad del artículo #{articulo_id} excede el rango NUMERIC(20,6)." if excede_rango?(cantidad, 14)
+        raise Error, "La cantidad del artículo #{articulo_id} excede el rango NUMERIC(30,12)." if excede_rango?(cantidad, 18)
         raise Error, "El costo del artículo #{articulo_id} excede el rango NUMERIC(24,10)." if excede_rango?(costo, 14)
         raise Error, "El costo debe ser cero cuando la cantidad del artículo #{articulo_id} sea cero." if cantidad.zero? && !costo.zero?
+        raise Error, "El costo debe ser mayor que cero cuando la cantidad del artículo #{articulo_id} sea positiva." if cantidad.positive? && !costo.positive?
         valor = (cantidad * costo).round(DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)
         raise Error, "El valor funcional del artículo #{articulo_id} excede el rango NUMERIC(24,8)." if excede_rango?(valor, 16)
 

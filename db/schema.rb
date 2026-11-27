@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_27_160000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_27_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1632,8 +1632,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_160000) do
   create_table "apertura_inventario_detalles", force: :cascade do |t|
     t.bigint "apertura_inventario_id", null: false
     t.bigint "articulo_id", null: false
-    t.decimal "cantidad_base", precision: 20, scale: 6, null: false
-    t.decimal "costo_unitario_funcional", precision: 24, scale: 10, null: false
+    t.decimal "cantidad_base", precision: 30, scale: 12, null: false
+    t.decimal "costo_unitario_funcional", precision: 41, scale: 27, null: false
     t.decimal "valor_funcional", precision: 24, scale: 8, null: false
     t.decimal "existencia_snapshot", precision: 30, scale: 12, null: false
     t.datetime "articulo_updated_at_snapshot", null: false
@@ -1646,7 +1646,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_160000) do
 
   create_table "saldos_inventario_valorizados", force: :cascade do |t|
     t.bigint "articulo_id", null: false
-    t.decimal "cantidad_base", precision: 20, scale: 6, default: "0.0", null: false
+    t.decimal "cantidad_base", precision: 30, scale: 12, default: "0.0", null: false
     t.decimal "valor_funcional", precision: 24, scale: 8, default: "0.0", null: false
     t.decimal "costo_promedio_funcional", precision: 26, scale: 12, default: "0.0", null: false
     t.datetime "created_at", null: false
@@ -1666,8 +1666,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_160000) do
     t.bigint "reversa_de_id"
     t.date "fecha_efectiva", null: false
     t.string "tipo", default: "apertura", null: false
-    t.decimal "cantidad_base", precision: 20, scale: 6, null: false
-    t.decimal "costo_unitario_funcional", precision: 24, scale: 10, null: false
+    t.decimal "cantidad_base", precision: 30, scale: 12, null: false
+    t.decimal "costo_unitario_funcional", precision: 41, scale: 27, null: false
     t.decimal "valor_funcional", precision: 24, scale: 8, null: false
     t.bigint "user_id", null: false
     t.string "request_key", null: false
