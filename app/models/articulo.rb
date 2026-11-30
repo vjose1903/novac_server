@@ -77,6 +77,22 @@ class Articulo < ApplicationRecord
           res.set_status(HTTP_STATUS_CODE[:conflict])
           transaction_rollback
         end
+
+        tipo_param = TipoArticulo.find_by(id: params[:tipo_articulo_id])
+        if existencia_inicial.positive? && params[:nombre].to_s != 'Transporte' &&
+            tipo_param&.tipo != TipoArticuloType.servicio && AperturaInventario.exists?(estado: 'aprobada')
+          configuracion = ConfiguracionInventarioCosteo.find_by(singleton_key: Inventario::ConfiguracionCosteo::SINGLETON_KEY)
+          mensaje = if configuracion&.existencia_inicial_articulo == 'compra_inicial'
+            'El artículo posterior a la apertura debe registrarse con existencia cero y recibir su saldo mediante una compra.'
+          elsif configuracion&.existencia_inicial_articulo == 'ajuste_aprobado_con_costo'
+            'La política elegida requiere un ajuste inicial aprobado con costo; ese flujo todavía no está disponible. Registre el artículo con existencia cero.'
+          else
+            'Configure cómo registrar la existencia inicial de artículos posteriores a la apertura y registre este artículo con existencia cero.'
+          end
+          res.add_msg(mensaje)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
       end
 
       articulo.tipo_articulo_id                 = params[:tipo_articulo_id]

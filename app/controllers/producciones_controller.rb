@@ -1,9 +1,10 @@
 class ProduccionesController < ApplicationController
-  before_action :set_produccion, only: [:show]
+  before_action :set_produccion, only: [:show, :revertir]
+  before_action :authorize_reversion!, only: [:revertir]
 
   # GET /producciones
   def index
-    producciones = Produccion.all.includes(:user, detalles_produccion: :ingredientes_produccion)
+    producciones = Produccion.all.includes(:user, :reversion, detalles_produccion: :ingredientes_produccion)
     return Response.new(params, nil, producciones, nil, {all: true}).send_response self
   end
 
@@ -16,6 +17,10 @@ class ProduccionesController < ApplicationController
     arg = params["arg"]
     resultado = Produccion.filtrarProduccion(arg, parse_pagination_params(params))
     resultado.send_response self
+  end
+
+  def revertir
+    Produccion.revertir!(params[:id], params, actor: get_current_user).send_response self
   end
 
 
@@ -51,5 +56,19 @@ class ProduccionesController < ApplicationController
     @produccion = respuesta.get_data
 
     return respuesta.send_response self if @produccion.nil?
+  end
+
+  def authorize_reversion!
+    unless current_user
+      render json: { data: nil, msg: ['Para revertir una producción debe iniciar sesión.'] }, status: :unauthorized
+      return
+    end
+    autorizado = current_user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'produccion' }, acciones: { descripcion: 'revertir' })
+      .exists?
+    return if autorizado
+
+    render json: { data: nil, msg: ['No tiene permiso para revertir producciones.'] }, status: :forbidden
   end
 end

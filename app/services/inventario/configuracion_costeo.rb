@@ -33,12 +33,28 @@ module Inventario
       ],
       inventario_negativo: [
         { value: 'bloquear', label: 'Bloquear el movimiento', example: 'Una venta que supere las existencias disponibles no se registra.' },
-        { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido', example: 'La salida deja existencias negativas temporalmente y usa el último costo registrado.' },
-        { value: 'permitir_costo_provisional_cero', label: 'Permitir con costo provisional cero', example: 'La salida se registra con costo cero y queda pendiente de regularización.' }
+        { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido · pendiente', example: 'Pendiente de implementación. El sistema conserva esta selección, pero rechaza la salida cuando produciría inventario negativo.', disabled: true },
+        { value: 'permitir_costo_provisional_cero', label: 'Permitir con costo provisional cero · pendiente', example: 'Pendiente de implementación. El sistema conserva esta selección, pero rechaza la salida cuando produciría inventario negativo.', disabled: true }
+      ],
+      orden_regularizacion_faltantes: [
+        { value: 'mas_antiguo_primero', label: 'Regularizar el faltante más antiguo primero', example: 'La próxima recepción cubre primero la venta que lleva más tiempo pendiente (FIFO).' },
+        { value: 'mas_reciente_primero', label: 'Regularizar el faltante más reciente primero', example: 'La próxima recepción cubre primero la venta más reciente que quedó pendiente (LIFO).' }
+      ],
+      tratamiento_faltantes_cierre: [
+        { value: 'bloquear_cierre_con_faltantes', label: 'Bloquear el cierre mientras queden faltantes', example: 'El mes o ejercicio no puede cerrarse hasta regularizar todas las cantidades pendientes.' },
+        { value: 'arrastrar_faltantes_abiertos', label: 'Arrastrar faltantes pendientes al siguiente período', example: 'El período puede cerrarse y los faltantes siguen abiertos para asignarse a futuras recepciones, conservando la fecha y el origen.' }
       ],
       evento_salida_factura_adelantada: [
-        { value: 'al_facturar', label: 'Descontar al facturar', example: 'La factura adelanta la salida y el conduce vinculado solo documenta la entrega; no vuelve a descontar existencia.' },
-        { value: 'al_conducir', label: 'Descontar al conducir', example: 'La factura adelantada no mueve existencia; el conduce descuenta cuando el artículo sale físicamente.' }
+        { value: 'al_facturar', label: 'Descontar al facturar', example: 'La factura adelanta la salida y el conduce vinculado solo documenta la entrega; no vuelve a descontar existencia. Con contabilidad activa, el sistema también registra WAC y costo de ventas.' },
+        { value: 'al_conducir', label: 'Descontar al conducir', example: 'La factura adelantada no mueve existencia; cada conduce vinculado descuenta y valoriza la cantidad despachada. Las notas de crédito asignan lo devuelto a despachos concretos para conservar la trazabilidad del costo.' }
+      ],
+      existencia_inicial_articulo: [
+        { value: 'ajuste_aprobado_con_costo', label: 'Ajuste aprobado con costo explícito', example: 'Un responsable registra cantidad física, costo unitario en moneda funcional y cuenta de contrapartida; al aprobar, el sistema incorpora esa existencia al promedio ponderado y genera su asiento.' },
+        { value: 'compra_inicial', label: 'Registrar la existencia mediante una compra', example: 'El artículo se crea con existencia cero y el saldo entra al inventario al recibir y contabilizar la primera factura de compra del suplidor.' }
+      ],
+      cogs_conduce_independiente: [
+        { value: 'al_conducir', label: 'Reconocer costo de venta al despachar', example: 'Al despachar, debita Costo de ventas (grupo 5) y acredita Inventario (grupo 1) por el costo WAC. La factura posterior reconoce la venta y la cuenta por cobrar sin repetir COGS. El despacho y el ingreso pueden quedar en períodos distintos.' },
+        { value: 'al_facturar', label: 'Reconocer el costo al facturar', example: 'Si despachas el 30 de noviembre y facturas el 2 de diciembre, el despacho reduce WAC y registra débito a Mercancía entregada no facturada (activo del grupo 1) y crédito a Inventario (grupo 1). Al facturar en diciembre, reclasifica con débito a Costo de ventas (grupo 5) y crédito a esa cuenta transitoria. La factura no vuelve a sacar unidades ni a reducir WAC/COGS por el despacho: la salida de inventario ocurre una sola vez. Las cuentas se configuran dentro de los grupos normales 1–6; no se crea grupo 7 ni se fija una cuenta por defecto.' }
       ]
     }.freeze
 
@@ -49,21 +65,42 @@ module Inventario
       devoluciones_venta: 'el tratamiento de devoluciones de venta',
       compras_retroactivas: 'el tratamiento de compras retroactivas',
       inventario_negativo: 'la política de inventario negativo',
-      evento_salida_factura_adelantada: 'el momento de descontar existencia en una factura adelantada'
+      evento_salida_factura_adelantada: 'el momento de descontar existencia en una factura adelantada',
+      existencia_inicial_articulo: 'la forma de incorporar existencias de artículos nuevos después de aprobar la apertura',
+      orden_regularizacion_faltantes: 'el orden para asignar futuras recepciones a los faltantes',
+      tratamiento_faltantes_cierre: 'el tratamiento de faltantes pendientes al cerrar un período'
     }.freeze
 
     class Error < StandardError; end
     class ConflictoRevision < StandardError; end
 
+    def self.mensaje_bloqueo_salida_negativa
+      politica = ConfiguracionInventarioCosteo.find_by(singleton_key: SINGLETON_KEY)&.inventario_negativo
+      case politica
+      when nil, ''
+        'Configure una política de inventario negativo antes de permitir una salida que supere las existencias disponibles.'
+      when 'bloquear'
+        'La política de inventario negativo está configurada para bloquear la salida que supere las existencias disponibles.'
+      when 'permitir_con_ultimo_costo', 'permitir_costo_provisional_cero'
+        'La política de inventario negativo seleccionada todavía no está disponible. La salida se bloqueó y no se registraron cambios.'
+      else
+        'La política de inventario negativo no es reconocida. La salida se bloqueó y no se registraron cambios.'
+      end
+    end
+
+    def self.costo_ventas_factura_adelantada_al_conducir_habilitado?
+      true
+    end
+
     def mostrar
       configuracion = ConfiguracionInventarioCosteo.find_by(singleton_key: SINGLETON_KEY)
       {
         configuracion: serializar(configuracion),
-        configuracion_completa: configuracion&.configurada? || false,
+        configuracion_completa: configuracion_operativamente_completa?(configuracion),
         estado_calculo: 'no_disponible',
         diagnosticos: diagnosticos(configuracion),
         opciones: OPCIONES,
-        capacidades: capacidades
+        capacidades: capacidades(configuracion)
       }
     end
 
@@ -73,6 +110,7 @@ module Inventario
       desconocidos = atributos.keys.map(&:to_sym) - %i[
         expected_revision itbis_recuperable cargos_indirectos base_prorrateo
         devoluciones_compra devoluciones_venta compras_retroactivas inventario_negativo evento_salida_factura_adelantada
+        existencia_inicial_articulo cogs_conduce_independiente orden_regularizacion_faltantes tratamiento_faltantes_cierre
       ]
       raise Error, "Campos de configuración desconocidos: #{desconocidos.join(', ')}." if desconocidos.any?
 
@@ -89,6 +127,14 @@ module Inventario
           next unless atributos.key?(campo)
 
           valor = atributos[campo]
+          if campo == :inventario_negativo &&
+              %w[permitir_con_ultimo_costo permitir_costo_provisional_cero].include?(valor) &&
+              configuracion.public_send(campo) != valor
+            raise Error, 'Esta política de inventario negativo está guardada, pero todavía no está disponible para uso operativo.'
+          end
+          if campo == :cogs_conduce_independiente && valor == 'al_facturar'
+            raise Error, 'La política al_facturar aún no está habilitada: falta integrar la factura normal, las notas de crédito y sus reversas con snapshots históricos.'
+          end
           unless valor.nil? || OPCIONES.fetch(campo).any? { |opcion| opcion[:value] == valor }
             raise Error, "La política #{campo} no tiene un valor permitido."
           end
@@ -105,25 +151,40 @@ module Inventario
 
     def diagnosticos(configuracion)
       faltantes = ETIQUETAS.filter_map do |campo, etiqueta|
-        next if campo == :devoluciones_venta
+        next if %i[devoluciones_venta existencia_inicial_articulo orden_regularizacion_faltantes tratamiento_faltantes_cierre].include?(campo)
 
         "Debe escoger #{etiqueta}." if configuracion.nil? || configuracion.public_send(campo).blank?
       end
       if configuracion&.cargos_indirectos == 'capitalizar_prorrateados' && configuracion.base_prorrateo.blank?
         faltantes << 'Debe escoger la base para prorratear fletes y cargos.'
       end
+      if configuracion&.inventario_negativo == 'permitir_costo_provisional_cero'
+        faltantes << 'Debe escoger el orden para asignar futuras recepciones a los faltantes.' if configuracion.orden_regularizacion_faltantes.blank?
+        faltantes << 'Debe escoger qué hacer con faltantes pendientes al cerrar un período.' if configuracion.tratamiento_faltantes_cierre.blank?
+      end
       faltantes << 'Las facturas de compra nuevas pueden actualizar el saldo valorizado cuando la configuración esté completa, exista una apertura aprobada y los cargos indirectos se registren como gasto.'
       faltantes << 'Las compras con cargos indirectos configurados para capitalización se bloquean porque su prorrateo aún no está implementado.'
       faltantes << 'La edición, anulación, reproceso retroactivo y devolución de compras valorizadas aún no están habilitados.'
+      faltantes << 'Las facturas normales bloquean la venta si la salida física no cubre toda la cantidad facturada; las opciones de inventario negativo todavía no se aplican.'
+      faltantes << 'Las ventas con artículos inventariables requieren una plantilla factura_venta_costo_ventas publicada y las cuentas de costo de ventas e inventario configuradas.'
       if configuracion&.devoluciones_venta.blank?
-        faltantes << 'La política de devoluciones de venta aún no está definida; no es necesaria para el costeo actual de compras y no se aplica a movimientos ni asientos.'
+        faltantes << 'Debe definir la política de devolución de venta antes de aceptar una devolución inventariable con salida WAC. Esta opción no es necesaria para el costeo de compras.'
       else
-        faltantes << 'La política de devoluciones de venta solo se captura para que el contador defina el criterio; aún no se aplica a movimientos ni asientos.'
+        faltantes << 'La política de devolución de venta se aplica a notas de crédito vinculadas a una salida WAC; se requiere asiento COGS histórico y la plantilla de nota debe incluir los roles costo_ventas e inventario.'
       end
       faltantes << 'La política de ITBIS se aplica de forma uniforme a cada factura; las facturas que mezclen importes recuperables y no recuperables requieren clasificación por línea.'
       faltantes << 'El tratamiento del ITBIS solo se exige al registrar una compra inventariable con ITBIS positivo. Si todas sus líneas inventariables tienen ITBIS en cero, puede dejar esta opción sin configurar.'
       faltantes << 'La bandera maestra calcular_itbis se guarda en Firebase y Rails no puede verificarla; la aplicación actual usa el ITBIS enviado por línea. La validación contra esa bandera y la clasificación fiscal por línea siguen pendientes.'
       faltantes << 'Debe escoger el momento de descontar existencias para evitar descontar dos veces una factura adelantada y su conduce vinculado.' if configuracion.nil? || configuracion.evento_salida_factura_adelantada.blank?
+      if configuracion&.existencia_inicial_articulo == 'compra_inicial'
+        faltantes << 'La política Compra inicial permite que la primera factura de compra cree el saldo WAC cero del artículo posterior a la apertura cuando el historial y la existencia física coinciden.'
+      elsif configuracion&.existencia_inicial_articulo == 'ajuste_aprobado_con_costo'
+        faltantes << 'La política elegida requiere un ajuste inicial aprobado. Para aprobarlo debe existir una plantilla vigente de ajuste inicial con débito de inventario por artículo y una cuenta fija de contrapartida.'
+      else
+        faltantes << 'Debe definir cómo registrar la existencia inicial positiva de artículos posteriores a la apertura.'
+      end
+      faltantes << 'Si una compra inicial se revierte y el saldo queda en cero, reiniciarlo requiere seleccionar la política Compra inicial. Registre los artículos con existencia cero.'
+      faltantes << 'Las ventas normales, facturas adelantadas con salida al facturar, devoluciones de venta y conduces independientes al_conducir valorizan el costo con promedio móvil con límites documentados. El modo al_facturar independiente sigue bloqueado; devoluciones de compra y ajustes posteriores requieren sus propios flujos valorizados.'
       faltantes
     end
 
@@ -139,21 +200,39 @@ module Inventario
         devoluciones_venta: configuracion&.devoluciones_venta,
         compras_retroactivas: configuracion&.compras_retroactivas,
         inventario_negativo: configuracion&.inventario_negativo,
+        orden_regularizacion_faltantes: configuracion&.orden_regularizacion_faltantes,
+        tratamiento_faltantes_cierre: configuracion&.tratamiento_faltantes_cierre,
         evento_salida_factura_adelantada: configuracion&.evento_salida_factura_adelantada,
+        existencia_inicial_articulo: configuracion&.existencia_inicial_articulo,
+        cogs_conduce_independiente: configuracion&.cogs_conduce_independiente,
         revision: configuracion&.revision || 0,
         actualizado_por_id: configuracion&.user_actualizacion_id,
         updated_at: configuracion&.updated_at
       }
     end
 
-    def capacidades
+    def capacidades(configuracion)
+      compra_inicial_habilitada = configuracion&.existencia_inicial_articulo == 'compra_inicial'
       {
         costeo_compras_habilitado: false,
+        costo_ventas_factura_normal_habilitado: true,
+        costo_ventas_factura_adelantada_al_facturar_habilitado: true,
+        costo_ventas_factura_adelantada_al_conducir_habilitado: self.class.costo_ventas_factura_adelantada_al_conducir_habilitado?,
+        salida_valorizada_conduce_independiente_habilitada: true,
+        salida_valorizada_conduce_independiente_al_conducir_habilitada: true,
+        salida_valorizada_conduce_independiente_al_facturar_habilitada: false,
+        cogs_conduce_independiente_habilitado: true,
+        cogs_conduce_independiente_estado: 'parcial',
+        cogs_conduce_independiente_al_conducir_habilitado: true,
+        cogs_conduce_independiente_al_facturar_habilitado: false,
         compras_nuevas_valorizadas: true,
         correccion_y_reproceso_compras_habilitados: false,
         cargos_indirectos_prorrateados_habilitados: false,
         itbis_mixto_por_linea_habilitado: false,
-        devoluciones_venta: false,
+        devoluciones_venta: true,
+        existencia_inicial_articulo: true,
+        compra_inicial_articulo_habilitada: compra_inicial_habilitada,
+        ajuste_inicial_aprobado_habilitado: true,
         calcular_itbis_frontend_only: true,
         enforcement_itbis_linea_pendiente: true,
         politicas_capturadas_sin_aplicar: true,
@@ -161,17 +240,33 @@ module Inventario
         flujos_integrados: {
           apertura_inicial: true,
           salida_fisica_factura_adelantada: true,
+          salida_wac_factura_adelantada_al_facturar: true,
+          salida_wac_factura_adelantada_al_conducir: self.class.costo_ventas_factura_adelantada_al_conducir_habilitado?,
+          costo_ventas_factura_adelantada_al_facturar: true,
+          costo_ventas_factura_adelantada_al_conducir: self.class.costo_ventas_factura_adelantada_al_conducir_habilitado?,
+          cogs_factura_adelantada_al_facturar: true,
+          cogs_conduce_independiente: true,
+          cogs_conduce_independiente_al_conducir: true,
+          cogs_conduce_independiente_al_facturar: false,
           ledger_compras: true,
           edicion_y_reversa_compras: false,
-          devoluciones_venta: false,
+          devoluciones_venta: true,
           devoluciones_compra: false,
-          salidas_ventas: false,
+          salidas_ventas: true,
+          costo_ventas_factura_normal: true,
+          existencia_inicial_articulo: true,
+          compra_inicial_articulo: compra_inicial_habilitada,
+          ajuste_inicial_aprobado_articulo: true,
           devoluciones: false,
           control_stock_negativo: false,
           promedio_ponderado_movil: false
         },
-        motivo: 'Las facturas de compra nuevas pueden registrar entradas valorizadas, sin prorratear cargos indirectos y solo con configuración completa y apertura aprobada. No se permiten ediciones, anulaciones ni reprocesos de esas compras. La política de devoluciones de venta solo se captura; no se aplica. Ventas, devoluciones y COGS siguen deshabilitados; por eso el costeo integral y los movimientos físicos centralizados permanecen deshabilitados.'
+        motivo: 'Los conduces independientes están habilitados parcialmente solo con política al_conducir: registran salida física/WAC y, si el snapshot contable estaba activo, COGS contra inventario. La factura normal puede asignar esos despachos a crédito sin repetir salida/COGS; las notas y reversiones soportan únicamente fuentes verificables y bloquean movimientos posteriores no reversibles. Se excluyen conduces históricos ambiguos y facturas externas, eCF, contado o con pagos/recibos. El modo independiente al_facturar sigue bloqueado. Las facturas normales y las facturas adelantadas con salida al facturar o al conducir valorizan sus cantidades con promedio móvil; con contabilidad activa requieren plantilla COGS publicada. Devoluciones de compra, producción y ajustes posteriores aún requieren sus propios flujos. Las compras siguen sin prorratear cargos indirectos y no permiten edición, anulación ni reproceso; por eso el costeo integral permanece deshabilitado.'
       }
+    end
+
+    def configuracion_operativamente_completa?(configuracion)
+      configuracion&.configurada? || false
     end
 
     private

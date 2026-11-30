@@ -6,10 +6,14 @@ module Inventario
 
     OPCIONES = ConfiguracionInventarioCosteo::EVENTO_SALIDA_FACTURA_ADELANTADA
 
-    def self.capturar_para_factura!
+    def self.capturar_para_factura!(articulo_ids: [])
       evento = ConfiguracionInventarioCosteo.find_by(singleton_key: 'principal')&.evento_salida_factura_adelantada
       unless OPCIONES.include?(evento)
         raise Error, 'Configure cuándo se descuenta el inventario de una factura adelantada antes de registrar la factura.'
+      end
+      if evento == 'al_conducir' &&
+          !ConfiguracionCosteo.costo_ventas_factura_adelantada_al_conducir_habilitado?
+        raise Error, 'La política “Al conducir” todavía no está habilitada para nuevas facturas. Seleccione “Al facturar”; los documentos existentes conservan su política registrada.'
       end
 
       evento

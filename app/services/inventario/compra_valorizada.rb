@@ -4,8 +4,8 @@ module Inventario
   class CompraValorizada
     class Error < StandardError; end
 
-    def self.validar_configuracion!(requiere_itbis: false)
-      configuracion = ConfiguracionInventarioCosteo.find_by(singleton_key: ConfiguracionCosteo::SINGLETON_KEY)
+    def self.validar_configuracion!(requiere_itbis: false, configuracion: nil)
+      configuracion ||= ConfiguracionInventarioCosteo.find_by(singleton_key: ConfiguracionCosteo::SINGLETON_KEY)
       unless configuracion&.configurada?
         raise Error, 'No se puede valorizar la compra: complete la configuración de costeo de inventario antes de registrar facturas de compra.'
       end
@@ -19,6 +19,15 @@ module Inventario
       end
 
       configuracion
+    end
+
+    def self.bloquear_configuracion_para_transaccion!
+      unless ActiveRecord::Base.connection.transaction_open?
+        raise Error, 'La compra debe mantener la configuración de costeo bloqueada dentro de su transacción.'
+      end
+
+      Contabilidad::AdvisoryLock.acquire!(ConfiguracionCosteo::LOCK_KEY)
+      ConfiguracionInventarioCosteo.lock.find_by(singleton_key: ConfiguracionCosteo::SINGLETON_KEY)
     end
 
     def self.cantidad_base!(detalle, articulo: nil, cantidad_comercial: nil, unidad: nil, cantidad_en_unidades: nil)
@@ -57,7 +66,7 @@ module Inventario
       raise Error, 'La cantidad o el factor de conversión de la compra no es un número decimal válido.'
     end
 
-    def self.registrar!(factura:, detalle:, request_key:)
+    def self.registrar!(factura:, detalle:, request_key:, configuracion: nil)
       return unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
       articulo = detalle.articulo
       return unless MovimientoFisico.inventariable?(articulo)
@@ -71,7 +80,9 @@ module Inventario
       itbis = decimal!(detalle.itbis.presence || 0, 'El ITBIS de la línea de compra no es válido.')
       raise Error, 'El descuento y el ITBIS de la compra no pueden ser negativos.' if descuento.negative? || itbis.negative?
 
-      configuracion = validar_configuracion!(requiere_itbis: itbis.positive?)
+      configuracion ||= bloquear_configuracion_para_transaccion!
+      configuracion = validar_configuracion!(requiere_itbis: itbis.positive?, configuracion: configuracion)
+      factura.inventario_costeo_configuracion_snapshot ||= configuracion if factura.respond_to?(:inventario_costeo_configuracion_snapshot)
 
       importe_neto = (costo_comercial * cantidad_comercial) - descuento
       raise Error, 'El descuento de la línea de compra no puede superar su costo bruto.' unless importe_neto.positive?
@@ -121,6 +132,9 @@ module Inventario
       raise Error, 'La factura tiene conduces relacionados; anule primero los conduces antes de compensar la compra.' if factura.tiene_conduces_relacionados?
       raise Error, 'La compra tiene pagos o recibos relacionados; su reversa todavía no está disponible.' if factura.metodos_de_pago.exists? || factura.detalle_recibos.exists? || factura.pago_factura_detalles.exists?
       raise Error, 'La compra tiene aplicaciones en notas; su reversa todavía no está disponible.' if factura.facturas_aplicadas.exists?
+      if AsignacionRegularizacionFaltante.activas_para_facturas?([factura.id])
+        raise Error, 'La compra tiene faltantes regularizados pendientes de reversa exacta; no se puede anular hasta compensar sus movimientos físicos, WAC y contables.'
+      end
 
       fecha = Date.parse(fecha_efectiva.to_s)
       PeriodoFiscal.with_open_period_for!(fecha)

@@ -62,13 +62,13 @@ module Inventario
       valorizados_pagina = offset >= total_valorizados ? [] : valorizados.offset(offset).limit(por_pagina).to_a
       vinculos_fisicos = contrapartes_valorizadas(articulo.id, fisicos_pagina)
       vinculos_valorizados = contrapartes_fisicas(articulo.id, valorizados_pagina)
-      compras = compras_con_detalles(fisicos_pagina)
+      facturas = facturas_con_detalles(fisicos_pagina)
 
       {
         articulo: resumen_articulo(articulo, saldo, total_fisicos, total_valorizados),
         movimientos_fisicos: {
           registros: fisicos_pagina.map do |movimiento|
-            serializar_movimiento_fisico(movimiento, vinculos_fisicos, compras, articulo.id)
+            serializar_movimiento_fisico(movimiento, vinculos_fisicos, facturas, articulo.id)
           end,
           paginacion: metadatos_paginacion(pagina, por_pagina, total_fisicos)
         },
@@ -113,7 +113,7 @@ module Inventario
       }
     end
 
-    def serializar_movimiento_fisico(movimiento, vinculos, compras, articulo_id)
+    def serializar_movimiento_fisico(movimiento, vinculos, facturas, articulo_id)
       clave = clave_movimiento_fisico(movimiento)
       vinculo = vinculos[:unicos][clave]
       vinculo ||= contraparte_reversa_fisica(movimiento, articulo_id) if movimiento.reversa_de_id.present?
@@ -125,8 +125,10 @@ module Inventario
         ['no_verificable', 'No se pudo verificar que ambas reversas apunten a movimientos originales emparejados entre sí.']
       elsif vinculos[:ambiguos][clave]
         ['no_verificable', 'Hay más de una contraparte posible con la misma identidad; no se elige una automáticamente.']
-      elsif compra_fisica?(movimiento, compras, articulo_id)
+      elsif compra_fisica?(movimiento, facturas, articulo_id)
         ['sin_contraparte_valorizada', 'La entrada física de compra tiene identidad de origen, pero no existe movimiento valorizado coincidente.']
+      elsif venta_fisica?(movimiento, facturas, articulo_id)
+        ['sin_contraparte_valorizada', 'La salida física de venta tiene identidad de origen, pero no existe movimiento valorizado coincidente.']
       elsif identidad_completa?(movimiento)
         ['no_verificable', 'No existe contraparte valorizada exacta; el evento no pertenece a un flujo con conciliación automática verificable.']
       else
@@ -383,7 +385,7 @@ module Inventario
         movimiento.origen_detalle_type.present? && movimiento.origen_detalle_id.present?
     end
 
-    def compras_con_detalles(movimientos)
+    def facturas_con_detalles(movimientos)
       ids_cabeceras = movimientos.select do |movimiento|
         movimiento.origen_type == 'CabeceraFactura' && movimiento.origen_id.present?
       end.map(&:origen_id).uniq
@@ -392,12 +394,12 @@ module Inventario
       end.map(&:origen_detalle_id).uniq
 
       facturas = CabeceraFactura.where(id: ids_cabeceras).pluck(:id, :tipo).each_with_object({}) do |(id, tipo), mapa|
-        mapa[id] = tipo.to_s.downcase == TiposFacturasDescripcion.compra.to_s.downcase
+        mapa[id] = tipo.to_s.downcase
       end
       detalles = DetalleFactura.where(id: ids_detalles).pluck(:id, :cabecera_factura_id, :articulo_id).each_with_object({}) do |(id, cabecera_id, articulo_id), mapa|
         mapa[id] = [cabecera_id, articulo_id]
       end
-      { facturas: facturas, detalles: detalles }
+      { tipos: facturas, detalles: detalles }
     end
 
     def compra_fisica?(movimiento, compras, articulo_id)
@@ -407,7 +409,18 @@ module Inventario
         movimiento.origen_id.present? && movimiento.origen_detalle_id.present?
 
       detalle = compras[:detalles][movimiento.origen_detalle_id]
-      compras[:facturas][movimiento.origen_id] == true &&
+      compras[:tipos][movimiento.origen_id] == TiposFacturasDescripcion.compra.to_s.downcase &&
+        detalle == [movimiento.origen_id, articulo_id] && movimiento.cantidad_en_unidades.to_d.positive?
+    end
+
+    def venta_fisica?(movimiento, facturas, articulo_id)
+      return false unless movimiento.evento == 'factura_salida' &&
+        OperadoresMovimiento.return_operador(movimiento.accion) == '-' &&
+        movimiento.origen_type == 'CabeceraFactura' && movimiento.origen_detalle_type == 'DetalleFactura' &&
+        movimiento.origen_id.present? && movimiento.origen_detalle_id.present?
+
+      detalle = facturas[:detalles][movimiento.origen_detalle_id]
+      facturas[:tipos][movimiento.origen_id] == 'venta' &&
         detalle == [movimiento.origen_id, articulo_id] && movimiento.cantidad_en_unidades.to_d.positive?
     end
 
@@ -440,8 +453,8 @@ module Inventario
     def diagnosticos_generales
       [
         'El reporte no reconstruye costos históricos ni crea o corrige movimientos.',
-        'Las salidas de ventas y el costo de ventas (COGS) todavía no se integran al ledger valorizado.',
-        'Las notas de crédito y sus devoluciones físicas todavía no tienen flujo de valorización integrado.',
+        'Las facturas normales de venta y las devoluciones de notas de crédito emparejan sus movimientos físicos con WAC por origen, detalle, cantidad y dirección; conduces, facturas adelantadas, devoluciones de compra y producción todavía requieren valoración propia.',
+        'Una devolución de venta legacy sin salida WAC de origen queda sin valorización verificable; la cancelación de una nota bloquea si el sufijo del ledger tiene movimientos posteriores no compensados o intercalados.',
         'Las aperturas físicas legacy o sin vínculo estructurado no se emparejan por fecha, texto ni cantidad; se reportan como no verificables.'
       ]
     end

@@ -47,6 +47,7 @@ class HistoricoProduccion < ApplicationRecord
 
   def apply_inventory_movements!
     ensure_stock_article!(articulo)
+    bloquear_si_articulos_valorizados!(articulos_involucrados)
     ingredientes.includes(:articulo).each do |item|
       apply_stock_movement!(item.articulo, item.cantidad_en_unidades, '-', "Consumo de ingrediente en producción histórica ##{id}")
     end
@@ -57,6 +58,7 @@ class HistoricoProduccion < ApplicationRecord
     raise ProductionStockError, 'El registro histórico no conserva los ingredientes para revertir el inventario.' unless ingredientes.exists?
 
     ensure_stock_article!(articulo)
+    bloquear_si_articulos_valorizados!(articulos_involucrados)
     ingredientes.includes(:articulo).each do |item|
       ensure_stock_article!(item.articulo)
       apply_stock_movement!(item.articulo, item.cantidad_en_unidades, '+', "Reverso de ingrediente de producción histórica ##{id}")
@@ -99,5 +101,15 @@ class HistoricoProduccion < ApplicationRecord
 
   def apply_stock_movement!(item, amount, operator, reason)
     DetalleProduccion.apply_physical_movement!(item, amount, operator, reason, created_at || Time.current)
+  end
+
+  def articulos_involucrados
+    [articulo_id, *ingredientes.pluck(:articulo_id)].compact.uniq
+  end
+
+  def bloquear_si_articulos_valorizados!(ids)
+    return unless MovimientoInventarioValorizado.where(articulo_id: ids).exists?
+
+    raise ProductionStockError, 'La producción histórica no puede mover inventario de artículos con ledger WAC porque no cuenta con valoración ni asientos de transferencia.'
   end
 end
