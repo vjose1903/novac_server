@@ -68,6 +68,8 @@ Rails.application.routes.draw do
   get '/configuracion_flujo_efectivo' => 'configuraciones_flujos_efectivos#show'
   post '/configuracion_flujo_efectivo' => 'configuraciones_flujos_efectivos#create'
   get '/configuracion_flujo_efectivo/diagnostico' => 'configuraciones_flujos_efectivos#diagnostico'
+  get '/configuracion_liquidacion_transferencias' => 'configuraciones_liquidacion_transferencias#show'
+  post '/configuracion_liquidacion_transferencias' => 'configuraciones_liquidacion_transferencias#create'
   get '/diagnostico_conciliacion_inventario' => 'diagnosticos_inventario#conciliacion'
   get '/apertura_inventario' => 'aperturas_inventarios#show'
   post '/apertura_inventario' => 'aperturas_inventarios#create'
@@ -359,6 +361,12 @@ Rails.application.routes.draw do
     collection do
       get "filtro/:arg" => "transferencias#getTransferenciasFiltradas"
       delete "anular/:id" => "transferencias#anularTransferencia"
+    end
+    member do
+      get :liquidaciones
+      post :liquidar_salida
+      post :liquidar_entrada
+      post 'liquidaciones/:liquidacion_id/revertir' => 'transferencias#revertir_liquidacion', as: :revertir_liquidacion
     end
   end
 

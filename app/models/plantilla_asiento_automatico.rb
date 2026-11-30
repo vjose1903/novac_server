@@ -100,6 +100,28 @@ class PlantillaAsientoAutomatico < ApplicationRecord
             linea.cuenta_contable_id.nil? && linea.configuracion_entidad_cuenta_id.nil?
         end && inventario.first.lado == 'debito' && cogs.first.lado == 'credito'
     end
+    if %w[transferencia_salida transferencia_entrada].include?(key)
+      roles_esperados = key == 'transferencia_salida' ?
+        { 'cuenta_transito' => ['debito', 'cuenta_fija'], 'banco_origen' => ['credito', 'cuenta_bancaria'] } :
+        { 'banco_destino' => ['debito', 'cuenta_bancaria'], 'cuenta_transito' => ['credito', 'cuenta_fija'] }
+      lineas_transferencia_validas = lineas.length == 2 && roles_esperados.all? do |rol, (lado, selector)|
+          linea = lineas.find { |item| item.rol_contable_semantico == rol }
+          linea && linea.ambito == 'documento' && linea.lado == lado && linea.importe_key == 'total' &&
+            linea.selector_tipo == selector && linea.omitir_si_cero == false &&
+            (rol == 'cuenta_transito' ? linea.selector_key == 'cuenta_transito' && linea.cuenta_contable_id.present? : linea.selector_key == rol)
+      end
+      errores << 'La plantilla de liquidación debe tener exactamente dos líneas: cuenta de tránsito y banco correspondiente.' unless lineas_transferencia_validas
+      errores << 'La línea del banco debe elegir la cuenta bancaria desde la transferencia, sin cuenta fija ni configuración de entidad.' if
+        lineas.any? { |linea| linea.selector_tipo == 'cuenta_bancaria' && linea.cuenta_contable_id.present? }
+      transito_elegible = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_transito' }.all? do |linea|
+          cuenta = linea.cuenta_contable
+          control = cuenta&.cuenta_control
+          cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+            cuenta.grupo_cuenta&.grupo.to_i == 1 && control&.estado? && control.is_control == true &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+      end
+      errores << 'La línea de tránsito debe usar una cuenta auxiliar fija del grupo 1.' unless transito_elegible
+    end
     if key == 'conduce_independiente_costo_diferido'
       debit = lineas.select { |linea| linea.rol_contable_semantico == 'mercancia_entregada_no_facturada' }
       credit = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }

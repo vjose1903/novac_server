@@ -74,6 +74,18 @@ module Contabilidad
         version: 1,
         nombre: 'Transferencia de inventario por producción',
         descripcion: 'Borrador inicial. Configure el débito al inventario del producto terminado y el crédito al inventario de cada ingrediente usando valor WAC. No incluye mano de obra, costos indirectos ni mermas.'
+      },
+      {
+        key: 'transferencia_salida',
+        version: 1,
+        nombre: 'Liquidación de salida de transferencia bancaria',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito a la cuenta de tránsito publicada y crédito al banco origen.'
+      },
+      {
+        key: 'transferencia_entrada',
+        version: 1,
+        nombre: 'Liquidación de entrada de transferencia bancaria',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito al banco destino y crédito a la cuenta de tránsito publicada.'
       }
     ].freeze
 

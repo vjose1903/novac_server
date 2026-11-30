@@ -6,6 +6,10 @@ class Transferencia < ApplicationRecord
   belongs_to :user_creador,                  class_name: 'User',           optional: false
   belongs_to :user_anulador,                 class_name: 'User',           optional: true
   belongs_to :last_user_update,              class_name: 'User',           optional: true
+  has_many :liquidaciones_transferencias, dependent: :restrict_with_error
+
+  validate :proteger_estructura_contable_liquidada
+  before_destroy :proteger_eliminacion_liquidada
 
 
   # =========================================================================================================================================================
@@ -54,7 +58,7 @@ class Transferencia < ApplicationRecord
 
       unless cuenta_bancaria_origen.nil? || !cuenta_bancaria_origen.estado
 
-        transferencia               = Transferencia.where(:id => params[:id]).first_or_create
+        transferencia               = Transferencia.where(:id => params[:id]).lock.first_or_create
 
         transferencia.cuenta_bancaria_origen_id   = params[:cuenta_bancaria_origen_id]
         transferencia.cuenta_bancaria_destino_id  = params[:cuenta_bancaria_destino_id]
@@ -147,19 +151,53 @@ class Transferencia < ApplicationRecord
 
   def anular_registro()
     res                        = Response.new
+    Transferencia.transaction do
+      lock!
+      if liquidaciones_transferencias.any? { |liquidacion| !liquidacion.revertida? }
+        res.add_msg('La transferencia tiene una pierna liquidada sin reversa; debe revertirla antes de anular el registro.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      else
+        self.user_anulador_id      = get_current_user[:id]
+        self.fecha_anulacion       = DateTime.now
+        self.estado                = false
 
-    self.user_anulador_id      = get_current_user[:id]
-    self.fecha_anulacion       = DateTime.now
-    self.estado                = false
-
-    if self.save!
-      res.add_msg("Transferencia anulada correctamente.")
-    else
-      res.add_msg("error anulando transferencia.")
-      res.set_status(HTTP_STATUS_CODE[:conflict])
+        if self.save!
+          res.add_msg("Transferencia anulada correctamente.")
+        else
+          res.add_msg("error anulando transferencia.")
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+        end
+      end
     end
 
     return res
+  end
+
+  private
+
+  def proteger_estructura_contable_liquidada
+    return unless liquidaciones_transferencias.exists?
+
+    campos_protegidos = %w[
+      cuenta_bancaria_origen_id cuenta_bancaria_destino_id divisa_id monto monto_local tasa
+      fecha_equivalente nombre_banco_tercero cuenta_bancaria_tercero
+    ]
+    cambios = changes_to_save.keys & campos_protegidos
+    if will_save_change_to_estado? && estado?
+      errors.add(:estado, 'una transferencia liquidada no se puede reactivar.')
+      return
+    end
+    cambios << 'estado' if will_save_change_to_estado? && liquidaciones_transferencias.any? { |liquidacion| !liquidacion.revertida? }
+    return if cambios.empty?
+
+    errors.add(:base, 'Los datos bancarios y financieros de una transferencia con liquidaciones son inmutables; debe revertir las piernas antes de anularla.')
+  end
+
+  def proteger_eliminacion_liquidada
+    return unless liquidaciones_transferencias.exists?
+
+    errors.add(:base, 'No se puede eliminar una transferencia con liquidaciones contables.')
+    throw(:abort)
   end
 
 end

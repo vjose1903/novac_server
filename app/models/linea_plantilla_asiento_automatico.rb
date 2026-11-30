@@ -1,7 +1,7 @@
 class LineaPlantillaAsientoAutomatico < ApplicationRecord
   self.table_name = 'lineas_plantillas_asientos_automaticos'
 
-  SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen].freeze
+  SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen cuenta_bancaria].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
   AMBITOS_VALIDOS = %w[documento detalle pago aplicacion].freeze
   FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
@@ -17,7 +17,9 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     'factura_venta_costo_conduce_independiente_directo' => { 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
     'regularizacion_faltante_compra' => { 'costo_ventas_faltante' => 'costo_ventas', 'inventario_compra_fuente' => 'inventario' },
     'nota_credito_venta' => { 'ingreso_ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas', 'itbis_ventas' => 'itbis_ventas', 'cuenta_por_cobrar' => 'cuenta_por_cobrar', 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
-    'nota_credito_reversion_regularizacion_faltante' => { 'inventario' => 'inventario', 'costo_ventas' => 'costo_ventas' }
+    'nota_credito_reversion_regularizacion_faltante' => { 'inventario' => 'inventario', 'costo_ventas' => 'costo_ventas' },
+    'transferencia_salida' => { 'cuenta_transito' => 'cuenta_transito', 'banco_origen' => 'banco_origen' },
+    'transferencia_entrada' => { 'banco_destino' => 'banco_destino', 'cuenta_transito' => 'cuenta_transito' }
   }.freeze
 
   belongs_to :plantilla_asiento_automatico, inverse_of: :lineas_plantillas_asientos_automaticos
@@ -97,6 +99,9 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
        selector_tipo == 'cuenta_origen' && importe_key == 'valor_funcional'
       return selector_key.to_s if %w[inventario costo_ventas].include?(selector_key.to_s)
     end
+    if %w[transferencia_salida transferencia_entrada].include?(evento) && ambito == 'documento' && importe_key == 'total'
+      return selector_key.to_s if %w[cuenta_transito banco_origen banco_destino].include?(selector_key.to_s)
+    end
 
     nil
   end
@@ -118,6 +123,10 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       }.fetch(rol)
     elsif plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante'
       { 'inventario' => 'debito', 'costo_ventas' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'transferencia_salida'
+      { 'cuenta_transito' => 'debito', 'banco_origen' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'transferencia_entrada'
+      { 'banco_destino' => 'debito', 'cuenta_transito' => 'credito' }.fetch(rol)
     elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) && rol == 'inventario'
       'debito'
     elsif rol == 'cuenta_por_cobrar' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
@@ -257,6 +266,15 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:selector_key, 'debe identificar el rol contable de la cuenta original.') if selector_key.blank?
       errors.add(:cuenta_contable, 'no aplica para cuentas tomadas del documento origen.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas tomadas del documento origen.') if configuracion_entidad_cuenta_id.present?
+    when 'cuenta_bancaria'
+      evento = plantilla_asiento_automatico&.key
+      clave_permitida = (evento == 'transferencia_salida' && selector_key == 'banco_origen') ||
+        (evento == 'transferencia_entrada' && selector_key == 'banco_destino')
+      errors.add(:selector_key, 'debe corresponder al banco de la pierna de la plantilla de transferencia.') unless clave_permitida
+      errors.add(:ambito, 'debe ser documento para liquidar transferencias.') unless ambito == 'documento'
+      errors.add(:importe_key, 'debe ser total para liquidar transferencias.') unless importe_key == 'total'
+      errors.add(:cuenta_contable, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if cuenta_contable_id.present?
+      errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if configuracion_entidad_cuenta_id.present?
     end
   end
 

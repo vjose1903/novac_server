@@ -17,6 +17,8 @@ module Contabilidad
           resolver_entidad(linea, contexto)
         when 'cuenta_origen'
           resolver_cuenta_origen(linea, contexto)
+        when 'cuenta_bancaria'
+          resolver_cuenta_bancaria(linea, contexto)
         else
           raise CuentaNoResueltaError, "Selector de cuenta desconocido: #{linea.selector_tipo}."
         end
@@ -48,6 +50,32 @@ module Contabilidad
         end
 
         [entidad_cuenta.cuenta_contable, entidad_cuenta, entidad_cuenta.is_comun]
+      end
+
+      def resolver_cuenta_bancaria(linea, contexto)
+        transferencia = contexto[:transferencia] || contexto['transferencia']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        esperado = case linea.selector_key.to_s
+        when 'banco_origen' then transferencia&.cuenta_bancaria_origen
+        when 'banco_destino' then transferencia&.cuenta_bancaria_destino
+        else nil
+        end
+        unless transferencia.is_a?(Transferencia) && transferencia.persisted? && banco.is_a?(CuentaBancaria) &&
+            banco.persisted? && esperado&.id == banco.id
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere el banco #{linea.selector_key} de la transferencia persistida."
+        end
+        unless banco.estado? && banco.divisa_id == transferencia.divisa_id && banco.cuenta_contable_id.present?
+          raise CuentaNoResueltaError, 'El banco debe estar activo, usar la misma divisa de la transferencia y tener cuenta contable propia configurada.'
+        end
+
+        cuenta = banco.cuenta_contable
+        control = cuenta&.cuenta_control
+        unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+            cuenta.cuenta_control_id.present? && control&.estado? && control.is_control == true &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id && cuenta.grupo_cuenta&.grupo.to_i == 1
+          raise CuentaNoResueltaError, 'La cuenta contable del banco debe ser una auxiliar activa de activo del grupo 1 con cuenta control activa.'
+        end
+        [cuenta, nil, false]
       end
 
       def resolver_cuenta_origen(linea, contexto)
