@@ -70,6 +70,12 @@ Rails.application.routes.draw do
   post '/apertura_inventario' => 'aperturas_inventarios#create'
   put '/apertura_inventario/:id' => 'aperturas_inventarios#update'
   post '/apertura_inventario/:id/approve' => 'aperturas_inventarios#approve'
+  get '/ajustes_existencia_iniciales' => 'ajustes_existencia_iniciales#index'
+  post '/ajustes_existencia_iniciales' => 'ajustes_existencia_iniciales#create'
+  put '/ajustes_existencia_iniciales/:id' => 'ajustes_existencia_iniciales#update'
+  delete '/ajustes_existencia_iniciales/:id' => 'ajustes_existencia_iniciales#destroy'
+  post '/ajustes_existencia_iniciales/:id/approve' => 'ajustes_existencia_iniciales#approve'
+  post '/ajustes_existencia_iniciales/:id/reverse' => 'ajustes_existencia_iniciales#reverse'
 
 
 
@@ -117,6 +123,9 @@ Rails.application.routes.draw do
   end
 
   resources :producciones do
+    member do
+      post :revertir
+    end
     collection do
       get "filtro/:arg"        => "producciones#getProduccionesFiltradas"
     end
@@ -157,7 +166,12 @@ Rails.application.routes.draw do
   resources :recibos_ingresos do
     collection do
       get "filtro/:arg"                                => "recibos_ingresos#getRecibosFiltrados"
+      post :preview_asiento
       get "revertir/:tipo/:id"                         => "recibos_ingresos#revertirRecibos"
+      post "revertir/:tipo/:id"                        => "recibos_ingresos#revertirRecibos"
+    end
+    member do
+      post "revertir"                                  => "recibos_ingresos#revertirRecibos"
     end
   end
 
@@ -171,7 +185,10 @@ Rails.application.routes.draw do
   resources :cabecera_conduces do
     collection do
       get "filtro/:arg"                                => "cabecera_conduces#getConducesFiltrados"
-      get "revertir/:tipo/:id"                         => "cabecera_conduces#revertirConduce"
+      get "custom/disponibles_para_facturar"           => "cabecera_conduces#getDisponiblesParaFacturar"
+    end
+    member do
+      post "revertir"                                  => "cabecera_conduces#revertirConduce"
     end
   end
 
@@ -199,6 +216,7 @@ Rails.application.routes.draw do
     collection do
       scope "custom" do
         get "get_cantidad_devuelto/:ids"          => "facturas_aplicadas#getCantidadDevuelto"
+        get "despachos_disponibles/:detalle_factura_id" => "facturas_aplicadas#getDespachosDisponibles"
       end
     end
   end
@@ -313,6 +331,13 @@ Rails.application.routes.draw do
       get "filtro/:arg" => "cabezas_asientos_contables#getAsientosFiltrados"
     end
   end
+
+  get "reportes_contables/libro_mayor" => "reportes_contables#libro_mayor"
+  get "reportes_contables/balanza_comprobacion" => "reportes_contables#balanza_comprobacion"
+  get "reportes_contables/estado_resultados" => "reportes_contables#estado_resultados"
+  get "reportes_contables/balance_general" => "reportes_contables#balance_general"
+  get "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#index"
+  put "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#update"
 
   resources :bancos, except: [:new, :edit] do
     collection do
