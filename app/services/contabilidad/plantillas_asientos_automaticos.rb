@@ -86,6 +86,24 @@ module Contabilidad
         version: 1,
         nombre: 'Liquidación de entrada de transferencia bancaria',
         descripcion: 'Borrador sin cuentas predeterminadas. Configure débito al banco destino y crédito a la cuenta de tránsito publicada.'
+      },
+      {
+        key: 'deposito_traslado_caja',
+        version: 1,
+        nombre: 'Liquidación de depósito por traslado de caja',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito al banco del depósito y crédito a la cuenta de caja publicada.'
+      },
+      {
+        key: 'deposito_cobro_vinculado',
+        version: 1,
+        nombre: 'Liquidación de depósito por cobro vinculado',
+        descripcion: 'Borrador sin cuentas predeterminadas. No será operativo hasta que exista una relación verificable con la cuenta histórica del recibo.'
+      },
+      {
+        key: 'deposito_otro',
+        version: 1,
+        nombre: 'Liquidación de depósito por otro origen',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito al banco del depósito y crédito a la cuenta auxiliar seleccionada en el depósito.'
       }
     ].freeze
 

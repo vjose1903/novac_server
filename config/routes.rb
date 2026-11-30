@@ -70,6 +70,8 @@ Rails.application.routes.draw do
   get '/configuracion_flujo_efectivo/diagnostico' => 'configuraciones_flujos_efectivos#diagnostico'
   get '/configuracion_liquidacion_transferencias' => 'configuraciones_liquidacion_transferencias#show'
   post '/configuracion_liquidacion_transferencias' => 'configuraciones_liquidacion_transferencias#create'
+  get '/configuracion_liquidacion_depositos' => 'configuraciones_liquidaciones_depositos#show'
+  post '/configuracion_liquidacion_depositos' => 'configuraciones_liquidaciones_depositos#create'
   get '/diagnostico_conciliacion_inventario' => 'diagnosticos_inventario#conciliacion'
   get '/apertura_inventario' => 'aperturas_inventarios#show'
   post '/apertura_inventario' => 'aperturas_inventarios#create'
@@ -354,6 +356,11 @@ Rails.application.routes.draw do
     collection do
       get "filtro/:arg" => "depositos#getDepositosFiltrados"
       delete "anular/:id" => "depositos#anularDeposito"
+    end
+    member do
+      get :liquidacion
+      post :liquidar
+      post 'liquidaciones/:liquidacion_id/revertir' => 'depositos#revertir_liquidacion', as: :revertir_liquidacion
     end
   end
 

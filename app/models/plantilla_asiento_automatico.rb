@@ -122,6 +122,19 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       end
       errores << 'La línea de tránsito debe usar una cuenta auxiliar fija del grupo 1.' unless transito_elegible
     end
+    if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(key)
+      banco = lineas.select { |linea| linea.rol_contable_semantico == 'banco_deposito' }
+      contrapartida = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_contrapartida_deposito' }
+      errores << 'La plantilla de depósito debe tener exactamente dos líneas: débito al banco y crédito al origen explícito.' unless
+        lineas.length == 2 && banco.one? && contrapartida.one? &&
+        banco.first.ambito == 'documento' && banco.first.lado == 'debito' && banco.first.importe_key == 'total' &&
+        banco.first.selector_tipo == 'cuenta_bancaria' && banco.first.selector_key == 'banco_deposito' &&
+        banco.first.omitir_si_cero == false && banco.first.cuenta_contable_id.nil? &&
+        contrapartida.first.ambito == 'documento' && contrapartida.first.lado == 'credito' &&
+        contrapartida.first.importe_key == 'total' && contrapartida.first.selector_tipo == 'cuenta_origen' &&
+        contrapartida.first.selector_key == 'cuenta_contrapartida_deposito' && contrapartida.first.omitir_si_cero == false &&
+        contrapartida.first.cuenta_contable_id.nil?
+    end
     if key == 'conduce_independiente_costo_diferido'
       debit = lineas.select { |linea| linea.rol_contable_semantico == 'mercancia_entregada_no_facturada' }
       credit = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }

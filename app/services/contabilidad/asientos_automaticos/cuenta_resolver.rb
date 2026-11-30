@@ -53,6 +53,9 @@ module Contabilidad
       end
 
       def resolver_cuenta_bancaria(linea, contexto)
+        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
+          return resolver_cuenta_bancaria_deposito(linea, contexto)
+        end
         transferencia = contexto[:transferencia] || contexto['transferencia']
         banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
         esperado = case linea.selector_key.to_s
@@ -79,6 +82,9 @@ module Contabilidad
       end
 
       def resolver_cuenta_origen(linea, contexto)
+        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
+          return resolver_cuenta_origen_deposito(linea, contexto)
+        end
         if linea.plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante'
           return resolver_cuenta_snapshot_reversion_faltante(linea, contexto)
         end
@@ -128,6 +134,66 @@ module Contabilidad
         end
 
         [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_bancaria_deposito(linea, contexto)
+        deposito = contexto[:deposito] || contexto['deposito']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        tipo_template = linea.plantilla_asiento_automatico.key.delete_prefix('deposito_')
+        tipo_esperado = { 'traslado_caja' => 'traslado_caja', 'cobro_vinculado' => 'cobro_vinculado', 'otro' => 'otro' }[tipo_template]
+        unless linea.selector_key == 'banco_deposito' && deposito.is_a?(Deposito) && deposito.persisted? && deposito.estado? &&
+            banco.is_a?(CuentaBancaria) && banco.persisted? && deposito.cuenta_bancaria_id == banco.id &&
+            deposito.tipo_origen == tipo_esperado
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere la cuenta bancaria del depósito persistido y su origen esperado."
+        end
+        raise CuentaNoResueltaError, 'La cuenta bancaria debe usar la misma divisa del depósito.' unless banco.estado? && banco.divisa_id == deposito.divisa_id
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, "La cuenta contable bancaria del depósito #{deposito.id}")
+        [cuenta, nil, false]
+      end
+
+      def resolver_cuenta_origen_deposito(linea, contexto)
+        deposito = contexto[:deposito] || contexto['deposito']
+        origen_config = contexto[:origen_configuracion_liquidacion_deposito] || contexto['origen_configuracion_liquidacion_deposito']
+        cuenta_resuelta = contexto[:cuenta_contable_contrapartida_deposito] || contexto['cuenta_contable_contrapartida_deposito']
+        tipo_template = linea.plantilla_asiento_automatico.key.delete_prefix('deposito_')
+        unless linea.selector_key == 'cuenta_contrapartida_deposito' && deposito.is_a?(Deposito) && deposito.persisted? &&
+            deposito.estado? && deposito.tipo_origen == tipo_template && origen_config.is_a?(OrigenConfiguracionLiquidacionDeposito) &&
+            origen_config.persisted? && origen_config.habilitado? && origen_config.tipo_origen == tipo_template &&
+            origen_config.configuracion_liquidacion_deposito&.publicada_at.present? &&
+            cuenta_resuelta.is_a?(CuentaContable) && cuenta_resuelta.persisted?
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere el origen contable del depósito, su configuración publicada y la cuenta snapshot resuelta."
+        end
+        expected_id = case origen_config.modo_contrapartida
+        when 'cuenta_fija' then origen_config.cuenta_contable_id
+        when 'seleccion_documento' then deposito.cuenta_contable_contrapartida_id
+        when 'cuenta_origen_vinculada'
+          raise CuentaNoResueltaError, 'El origen de cobro vinculado no está habilitado porque no se puede verificar una cuenta histórica de fondos única.'
+        else
+          raise CuentaNoResueltaError, 'El modo de contrapartida del depósito no es compatible.'
+        end
+        unless expected_id.present? && expected_id.to_s == cuenta_resuelta.id.to_s
+          raise CuentaNoResueltaError, 'La cuenta de contrapartida no coincide con el origen explícito guardado.'
+        end
+        if CuentaBancaria.where(cuenta_contable_id: cuenta_resuelta.id)
+          .or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta_resuelta.id)).exists?
+          raise CuentaNoResueltaError, 'Las contrapartidas que son cuentas bancarias deben procesarse como Transferencia, no como depósito.'
+        end
+        control = cuenta_resuelta.cuenta_control
+        unless cuenta_resuelta.estado? && cuenta_resuelta.is_control == false && cuenta_resuelta.tipo == 'R' &&
+            control&.estado? && control.is_control && control.id == cuenta_resuelta.cuenta_control_id && control.grupo_cuenta_id == cuenta_resuelta.grupo_cuenta_id
+          raise CuentaNoResueltaError, 'La cuenta de contrapartida debe ser una cuenta auxiliar real activa con cuenta control activa.'
+        end
+        [cuenta_resuelta, nil, false]
+      end
+
+      def validar_cuenta_bancaria_activo!(cuenta, prefijo)
+        control = cuenta&.cuenta_control
+        unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+            cuenta.cuenta_control_id.present? && control&.estado? && control.is_control &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id && cuenta.grupo_cuenta&.grupo.to_i == 1
+          raise CuentaNoResueltaError, "#{prefijo} debe ser un auxiliar activo de activo del grupo 1 con cuenta control activa."
+        end
       end
 
       def resolver_cuenta_origen_regularizacion(linea, contexto)

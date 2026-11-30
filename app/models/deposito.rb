@@ -1,13 +1,18 @@
 class Deposito < ApplicationRecord
   belongs_to :cuenta_bancaria
   belongs_to :divisa
+  belongs_to :cuenta_contable_contrapartida, class_name: 'CuentaContable', optional: true
 
   belongs_to :user_creador,       class_name: 'User', optional: false
   belongs_to :user_anulador,      class_name: 'User', optional: true
   belongs_to :last_user_update,   class_name: 'User', optional: true
+  has_many :liquidaciones_depositos, dependent: :restrict_with_error
 
   validates :monto,             presence: { :message => "El monto del depósito no puede estar vacío." }, numericality: { greater_than: 0, :message => "La cantidad del monto del depósito debe de ser mayor a 0." }
   validates :fecha_equivalente, presence: { :message => "Debe de especificar una fecha para el depósito." }
+  validate :origen_de_liquidacion_valido
+  validate :proteger_cambios_despues_de_liquidar
+  before_destroy :proteger_eliminacion_liquidada
 
   # =========================================================================================================================================================
 
@@ -18,6 +23,7 @@ class Deposito < ApplicationRecord
       :user_anulador,
       { divisa: Divisa.models_includes },
       { cuenta_bancaria: CuentaBancaria.models_includes },
+      :cuenta_contable_contrapartida,
     ]
     return includes
   end
@@ -32,7 +38,13 @@ class Deposito < ApplicationRecord
 
       unless cuenta_bancaria.nil? || !cuenta_bancaria.estado
 
-        deposito        = Deposito.where(:id => params[:id]).first_or_create
+        deposito        = params[:id].present? ? Deposito.lock.find_by(id: params[:id]) : Deposito.new
+        unless deposito
+          res.add_msg('El depósito solicitado no existe.')
+          res.set_status(HTTP_STATUS_CODE[:not_found])
+          transaction_rollback
+          return res
+        end
 
         deposito.user_creador_id          = get_current_user[:id] if (params[:id].nil?  || !params.has_key?(:id)) && deposito.id.nil?
         deposito.last_user_update_id      = get_current_user[:id] if (!params[:id].nil? || params.has_key?(:id)) && !deposito.id.nil?
@@ -42,6 +54,8 @@ class Deposito < ApplicationRecord
         deposito.comentario               = params[:comentario]
         deposito.numero_referencia        = params[:numero_referencia]
         deposito.fecha_equivalente        = params[:fecha_equivalente]
+        deposito.tipo_origen               = params[:tipo_origen] if params.obj_has?(:tipo_origen)
+        deposito.cuenta_contable_contrapartida_id = params[:cuenta_contable_contrapartida_id] if params.obj_has?(:cuenta_contable_contrapartida_id)
 
         deposito.valid?
         result_tasa                       = deposito.calculate_and_set_tasa
@@ -98,19 +112,64 @@ class Deposito < ApplicationRecord
 
   def anular_registro()
     res                        = Response.new
-
-    self.user_anulador_id      = get_current_user[:id]
-    self.fecha_anulacion       = DateTime.now
-    self.estado                = false
-
-    if self.save!
-      res.add_msg("Depósito anulado correctamente.")
-    else
-      res.add_msg("error anulando depósito.")
-      res.set_status(HTTP_STATUS_CODE[:conflict])
+    Deposito.transaction do
+      lock!
+      liquidacion = liquidaciones_depositos.includes(:reversion).first
+      if liquidacion && !liquidacion.revertida?
+        res.add_msg('El depósito ya fue contabilizado; registre la reversa bancaria antes de anularlo.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      else
+        self.user_anulador_id = get_current_user[:id]
+        self.fecha_anulacion = DateTime.now
+        self.estado = false
+        if save!
+          res.add_msg('Depósito anulado correctamente.')
+        else
+          res.add_msgs(errors.full_messages)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          transaction_rollback
+        end
+      end
     end
 
     return res
+  end
+
+  private
+
+  def origen_de_liquidacion_valido
+    return if tipo_origen.blank?
+    unless OrigenConfiguracionLiquidacionDeposito::TIPOS.include?(tipo_origen)
+      errors.add(:tipo_origen, 'no es un origen válido para liquidar depósitos.')
+      return
+    end
+    if tipo_origen == 'cobro_vinculado'
+      errors.add(:tipo_origen, 'todavía no está habilitado porque el sistema no identifica de forma verificable la cuenta histórica de fondos del recibo.')
+    elsif tipo_origen == 'otro'
+      cuenta = cuenta_contable_contrapartida
+      control = cuenta&.cuenta_control
+      unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && control&.estado? && control.is_control &&
+          control.id == cuenta.cuenta_control_id && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+        errors.add(:cuenta_contable_contrapartida, 'debe ser una cuenta auxiliar real activa con control activo.')
+      end
+    elsif cuenta_contable_contrapartida_id.present?
+      errors.add(:cuenta_contable_contrapartida, 'solo aplica al origen otro; traslado_caja toma la cuenta de la configuración vigente.')
+    end
+  end
+
+  def proteger_cambios_despues_de_liquidar
+    return unless persisted? && liquidaciones_depositos.exists?
+    campos_auditables = %w[estado user_anulador_id fecha_anulacion last_user_update_id]
+    if (changes_to_save.keys - campos_auditables).any? || (will_save_change_to_estado? && estado?)
+      errors.add(:base, 'Un depósito con evidencia de liquidación es inmutable; debe registrarse una reversa y crear un nuevo depósito para corregirlo.')
+    end
+  end
+
+  def proteger_eliminacion_liquidada
+    return unless liquidaciones_depositos.exists?
+    errors.add(:base, 'No se puede eliminar un depósito con evidencia contable.')
+    throw(:abort)
   end
 
   # =========================================================================================================================================================
