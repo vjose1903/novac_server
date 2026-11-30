@@ -2,6 +2,8 @@ require 'test_helper'
 
 class InventarioMovimientoFisicoTest < ActiveSupport::TestCase
   ArticuloStub = Struct.new(:existencia)
+  ArticuloPosteriorAperturaStub = Struct.new(:id, :created_at)
+  AperturaAprobadaStub = Struct.new(:aprobada_at)
 
   test 'calcula entradas y salidas sobre el saldo del artículo' do
     articulo = ArticuloStub.new(BigDecimal('8.500000000001'))
@@ -47,6 +49,54 @@ class InventarioMovimientoFisicoTest < ActiveSupport::TestCase
     assert Inventario::MovimientoFisico.send(:vende_sin_inventario?, movimiento, -1)
     assert_not Inventario::MovimientoFisico.send(:vende_sin_inventario?, movimiento, 0)
     assert_not Inventario::MovimientoFisico.send(:vende_sin_inventario?, {}, -1)
+  end
+
+  test 'bloquea movimientos fisicos manuales de articulos posteriores a la apertura sin saldo valorizado' do
+    articulo = ArticuloPosteriorAperturaStub.new(8, Time.zone.parse('2026-11-28 10:00:00'))
+    apertura = AperturaAprobadaStub.new(Time.zone.parse('2026-11-27 10:00:00'))
+
+    AperturaInventario.stub(:find_by, apertura) do
+      SaldoInventarioValorizado.stub(:exists?, false) do
+        error = assert_raises(Inventario::MovimientoFisico::Error) do
+          Inventario::MovimientoFisico.send(
+            :validar_entrada_post_apertura!, articulo: articulo, movimiento: {}, operador: '+', origen: nil,
+            detalle_origen: nil, evento: 'ajuste_manual', reversa_de: nil
+          )
+        end
+        assert_includes error.message, 'solo pueden recibir entradas mediante compras valorizadas'
+      end
+    end
+  end
+
+  test 'permite que una linea de compra inicie fisicamente un articulo posterior a la apertura' do
+    articulo = ArticuloPosteriorAperturaStub.new(8, Time.zone.parse('2026-11-28 10:00:00'))
+    apertura = AperturaAprobadaStub.new(Time.zone.parse('2026-11-27 10:00:00'))
+    factura = CabeceraFactura.new(id: 22, tipo: TiposFacturasDescripcion.compra)
+    detalle = DetalleFactura.new(id: 30, cabecera_factura_id: factura.id, articulo_id: articulo.id)
+
+    AperturaInventario.stub(:find_by, apertura) do
+      SaldoInventarioValorizado.stub(:exists?, false) do
+        assert_nil Inventario::MovimientoFisico.send(
+          :validar_entrada_post_apertura!, articulo: articulo, movimiento: detalle, operador: '+', origen: factura,
+          detalle_origen: nil, evento: 'factura_entrada', reversa_de: nil
+        )
+      end
+    end
+  end
+
+  test 'bloquea una salida post apertura porque todavia no actualiza el ledger ni el costo de ventas' do
+    articulo = ArticuloPosteriorAperturaStub.new(8, Time.zone.parse('2026-11-28 10:00:00'))
+    apertura = AperturaAprobadaStub.new(Time.zone.parse('2026-11-27 10:00:00'))
+
+    AperturaInventario.stub(:find_by, apertura) do
+      error = assert_raises(Inventario::MovimientoFisico::Error) do
+        Inventario::MovimientoFisico.send(
+          :validar_entrada_post_apertura!, articulo: articulo, movimiento: {}, operador: '-', origen: nil,
+          detalle_origen: nil, evento: 'factura_salida', reversa_de: nil
+        )
+      end
+      assert_includes error.message, 'Las salidas, conduces y ajustes físicos'
+    end
   end
 
   test 'el helper de compatibilidad delega el movimiento al servicio central' do
