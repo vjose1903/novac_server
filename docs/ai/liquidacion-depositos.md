@@ -20,9 +20,9 @@ El depósito comercial no crea por sí solo un asiento. El asiento se registra a
 
 ## Límites contables
 
-Solo se acepta una liquidación completa, depósito activo, cuenta bancaria propia activa, mismo código de divisa entre banco y depósito, cuenta bancaria GL Real activa de Activo grupo 1, importe funcional positivo consistente con monto × tasa almacenados y fecha no anterior al depósito. Si el importe necesita conversión, cuenta prima, comisión, ganancia/pérdida cambiaria, o la plantilla/cuenta/período/evidencia no está disponible, la operación falla sin posting. La evidencia bancaria es una referencia textual; no equivale a conciliación.
+Solo se acepta una liquidación completa, depósito activo, cuenta bancaria propia activa, divisa principal, cuenta bancaria GL Real activa de Activo grupo 1, importe funcional positivo consistente con monto × tasa almacenados y fecha no anterior al depósito ni futura. Aunque depósito y banco compartan divisa extranjera, la liquidación queda bloqueada: falta conservar una base contable de origen verificable y definir una política de diferencias cambiarias. Si se requiere cuenta prima, comisión, ganancia/pérdida cambiaria, o la plantilla/cuenta/período/evidencia no está disponible, la operación falla sin posting. La evidencia bancaria es una referencia textual; no equivale a conciliación.
 
-El asiento se genera en la transacción del depósito con idempotencia del motor. No se usa saldo bancario, saldo inicial ni formas de pago como origen de contrapartida. El sistema no interpreta comentarios para asignar cuentas. El origen `otro` permite cuentas explícitas del usuario, excepto auxiliares asociadas a bancos.
+El asiento se genera en la transacción del depósito con idempotencia del motor. No se usa saldo bancario, saldo inicial ni formas de pago como origen de contrapartida. El sistema no interpreta comentarios para asignar cuentas. El origen `otro` permite cuentas explícitas del usuario, excepto auxiliares asociadas a bancos. Una cuenta o control que participa en una liquidación todavía no revertida no se puede desactivar; las cuentas inactivas de evidencia histórica anterior a esta protección siguen bloqueando la reversa, sin relajar la validación de posting.
 
 ## QA estático requerido
 

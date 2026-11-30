@@ -287,6 +287,9 @@ module Contabilidad
     end
 
     def validar_importes!(deposito)
+      unless deposito.divisa&.is_principal == true
+        raise ErrorOperacion, 'La liquidación en divisa extranjera está bloqueada hasta conservar una base contable de origen verificable y configurar la política de diferencias cambiarias.'
+      end
       monto = decimal_positivo!(deposito.monto, 'El monto del depósito')
       tasa = decimal_positivo!(deposito.tasa, 'La tasa del depósito')
       funcional = decimal_positivo!(deposito.monto_local, 'El monto funcional del depósito')
@@ -317,6 +320,7 @@ module Contabilidad
       origen = deposito.fecha_equivalente&.to_date
       raise ErrorOperacion, 'El depósito no tiene una fecha efectiva válida.' unless origen
       raise ErrorOperacion, 'La fecha de liquidación no puede ser anterior a la fecha del depósito.' if fecha < origen
+      raise ErrorOperacion, 'La fecha de liquidación no puede ser futura; registre la fecha efectiva del depósito ya liquidado.' if fecha > Date.current
     end
 
     def validar_asiento_original!(liquidacion)

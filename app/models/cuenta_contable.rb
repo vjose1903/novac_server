@@ -7,6 +7,8 @@ class CuentaContable < ApplicationRecord
   validates :is_control,               inclusion: { in: [ true, false ], :message => "Debe de especificar si es control o auxiliar." }
   validate :bloquear_cambio_estructura_o_tipo_con_asientos_validados,
     if: -> { persisted? && (will_save_change_to_cuenta_control_id? || will_save_change_to_tipo? || will_save_change_to_origen?) }
+  validate :bloquear_desactivacion_con_liquidaciones_activas,
+    if: -> { persisted? && will_save_change_to_estado? && estado == false }
 
   # ============================================================================================================================================
 
@@ -217,7 +219,7 @@ class CuentaContable < ApplicationRecord
 
       self.estado = params[:status].to_boolean
 
-      if self.save!
+      if self.save
         cuentas_contables = CuentaContable.where({cuenta_control_id: self.id})
 
         cuentas_contables.each do | cuenta_contable |
@@ -228,7 +230,7 @@ class CuentaContable < ApplicationRecord
 
         res.add_msg("Cuenta contable: #{self.descripcion}, #{!cuentas_contables.empty? ? "y sus cuentas auxiliares #{action}s" : action}  correctamente.")
       else
-        res.add_msg("Error desactivando la cuenta contable: #{self.descripcion}.")
+        res.add_msgs(errors.full_messages.presence || ["Error desactivando la cuenta contable: #{self.descripcion}."])
         res.set_status(HTTP_STATUS_CODE[:conflict])
       end
 
@@ -297,5 +299,32 @@ class CuentaContable < ApplicationRecord
     if will_save_change_to_origen?
       errors.add(:origen, 'No se puede cambiar el origen débito/crédito porque esta cuenta o sus descendientes tienen asientos validados.')
     end
+  end
+
+  def bloquear_desactivacion_con_liquidaciones_activas
+    sql = self.class.sanitize_sql_array([<<~SQL.squish, id])
+      WITH RECURSIVE cuentas(id) AS (
+        SELECT id FROM cuentas_contables WHERE id = ?
+        UNION
+        SELECT hija.id FROM cuentas_contables hija
+        INNER JOIN cuentas padre ON hija.cuenta_control_id = padre.id
+      )
+      SELECT id FROM cuentas
+    SQL
+    ids_subarbol = self.class.connection.select_values(sql).map(&:to_i)
+    self.class.where(id: ids_subarbol).order(:id).lock.load
+
+    liquidacion_pendiente = LiquidacionDeposito.left_joins(:reversion)
+      .where(reversiones_liquidaciones_depositos: { id: nil })
+      .where(
+        'liquidaciones_depositos.cuenta_contable_banco_id IN (:ids) OR ' \
+        'liquidaciones_depositos.cuenta_control_banco_id IN (:ids) OR ' \
+        'liquidaciones_depositos.cuenta_contable_contrapartida_id IN (:ids) OR ' \
+        'liquidaciones_depositos.cuenta_control_contrapartida_id IN (:ids)',
+        ids: ids_subarbol
+      ).exists?
+    return unless liquidacion_pendiente
+
+    errors.add(:estado, 'No se puede desactivar esta cuenta o su subárbol porque participa en una liquidación de depósito pendiente de reversa.')
   end
 end
