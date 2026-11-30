@@ -1,0 +1,47 @@
+# Reportes contables oficiales
+
+## Libro Mayor
+
+`GET /reportes_contables/libro_mayor` consulta líneas de asientos con `estado = true` e `is_validated = true`. Solo lee el auxiliar asociado a cada línea; no suma la cuenta de control, lo que evita duplicar saldos. Conserva asientos de reversa validados como movimientos históricos normales del mayor. Una cuenta auxiliar o control inactiva se incluye si tiene historia y su estado se devuelve como metadato.
+
+Filtros admitidos: `periodo_fiscal_id`, o `desde` y `hasta` en ISO `YYYY-MM-DD`; opcionales `cuenta_contable_id`, `entidad_type` + `entidad_id`, `page` y `per_page`. Al pasar un auxiliar se filtra esa cuenta; al pasar un control se recorren recursivamente todos sus descendientes y se incluyen solo auxiliares, incluso cuando hay controles intermedios. El rango indicado junto con un período fiscal debe quedar dentro de sus fechas. Las cuentas se filtran por la atribución `entidad` de las líneas del asiento.
+
+La paginación y el límite de filas se aplican en SQL. El saldo de cada línea es acumulado por auxiliar y respeta el orden fecha, asiento y detalle. Los débitos, créditos, saldo inicial y saldo final se suman en PostgreSQL con columnas numéricas y se serializan con seis decimales, sin conversiones a `float`.
+
+## Balanza de comprobación
+
+`GET /reportes_contables/balanza_comprobacion` usa los mismos filtros, permisos y criterio de asientos validados. Presenta por auxiliar los saldos deudor/acreedor iniciales antes de `desde`, movimientos entre las fechas y saldos deudor/acreedor al cierre de `hasta`. El universo incluye auxiliares con saldo inicial neto distinto de cero o con cualquier movimiento en el rango; excluye cuentas cuya historia anterior se netea a cero y no tuvo actividad en el rango. Así conserva cuentas con saldo inicial aunque estén inactivas o no se hayan movido durante el período, sin llenar el informe con auxiliares históricos sin saldo ni actividad. La consulta agrega y pagina en el servidor; los totales globales se calculan sobre todas las líneas filtradas y no sobre la página visible.
+
+## Asientos pendientes y fallidos
+
+Todos los reportes devuelven un bloque `asientos_pendientes_fallidos` con conteos separados de `pendiente`, `procesando` y `fallida`. Estas contabilizaciones no participan en importes ni saldos porque todavía no tienen líneas validadas. Su conteo se restringe por fecha, no por cuenta o entidad: antes de postear no hay líneas contables confiables para atribuirlas a esos filtros.
+
+## Estado de Resultados
+
+`GET /reportes_contables/estado_resultados` usa los mismos filtros de período/rango y solo suma auxiliares nominales (`tipo = N`) con asiento validado. Resuelve la categoría vigente para la fecha de cada asiento, primero en la cuenta y después en sus controles; por eso un cambio histórico de clasificación no reescribe la presentación de otros períodos. Las líneas validadas de reversa son actividad normal y compensan el asiento origen.
+
+Los asientos identificados como `cierre_nominal` y `reverso_nominal` se excluyen: trasladan o revierten el saldo de cierre y no representan ingresos o gastos de la operación. La exclusión también aplica si el reverso se registra en un período posterior. Permanecen en el Libro Mayor y la Balanza.
+
+El informe no suma cuentas de control. Presenta débitos, créditos e impacto por auxiliar y categoría. `ingreso`, `otros_ingresos` y `contracosto` usan crédito menos débito; las demás categorías usan débito menos crédito. Resultado neto = ingresos − contraingresos − costos + contracostos − gastos − gastos financieros + otros ingresos − otros gastos. Los importes categoría y resultado se calculan sobre todo el rango antes de paginar.
+
+Se rechaza el reporte si hay asientos nominales validados sin `fecha_equivalente`, si una línea incluida no tiene una categoría efectiva en su fecha o si la categoría contradice el origen natural D/C de la cuenta. No se infiere categoría y no se emite un estado parcial. Las categorías históricas requieren el permiso explícito de reinterpretación para backdating; la auditoría queda junto a la clasificación.
+
+## Permisos y solo lectura
+
+Los endpoints usan el permiso independiente `reportes_contables`, con acciones `read_libro_mayor`, `read_balanza_comprobacion`, `read_estado_resultados` y `read_balance_general`. No reutilizan los permisos CRUD de `cabeza_asiento_contable`. El controlador solo responde `GET`; el servicio no crea asientos, líneas, cuentas ni configuraciones y no cambia estados. El seed solo declara los permisos/acciones para que el sistema pueda sincronizarlos con roles.
+
+## Clasificación financiera
+
+La clasificación explícita y su auditoría están documentadas en [clasificacion-financiera-cuentas.md](clasificacion-financiera-cuentas.md). El Estado de Resultados usa esa clasificación por fecha de asiento y el Balance General por fecha de corte.
+
+## Balance General
+
+`GET /reportes_contables/balance_general` acepta `fecha_corte=YYYY-MM-DD` o `periodo_fiscal_id`; cuando se envía solo el período, usa su fecha de cierre. Si se envían ambos, la fecha de corte debe estar dentro del período. También acepta `page` y `per_page`. No admite filtros por cuenta o entidad: el estado y su ecuación corresponden al universo completo de cuentas.
+
+La consulta se ejecuta como lectura consistente repeatable-read y agrega auxiliares reales (`tipo=R`, `is_control=false`) con asientos activos validados hasta el fin de la fecha de corte. No filtra cuentas inactivas y no consulta saldos operativos, inventario ni balances de clientes. Las cuentas reales con saldo cero pueden omitirse. Clasifica cada auxiliar con la dimensión Balance vigente al corte, heredando desde la cuenta control más cercana; no clasifica movimiento por movimiento. Falta de clasificación para una cuenta real con saldo distinto de cero, incompatibilidad entre categoría y origen D/C, ciclo jerárquico o cualquier asiento real/nominal validado sin fecha bloquea el informe completo.
+
+`activo` y `contraactivo` se presentan con saldo firmado débito menos crédito; `pasivo` y `patrimonio` con crédito menos débito. El renglón sintético `Resultado acumulado no cerrado` es créditos menos débitos de todas las cuentas nominales a la fecha de corte. Incluye los asientos validados de cierre nominal y reverso nominal: un cierre correcto deja nominales en cero y el resultado permanece en la cuenta real de patrimonio; un reverso posterior vuelve a abrir nominales y revierte patrimonio conforme a su fecha efectiva. No se excluyen estas operaciones ni se crea un ajuste automático.
+
+Totales: `activos_netos = activos + contraactivos`; `diferencia = activos_netos - pasivos - patrimonio - resultado_no_cerrado`. Se compara a la precisión financiera reportada de seis decimales. Si no es cero, responde 422 con diagnóstico y no devuelve cifras parciales ni usa cuenta plug. Las filas pueden paginarse, pero subtotales, ecuación y metadatos se calculan sobre el conjunto completo antes de paginar. Los asientos pendientes/fallidos se reportan aparte por fecha de corte.
+
+La ruta usa el permiso independiente `reportes_contables.read_balance_general`, protegido en backend y frontend. Es solo lectura; no modifica cuentas, clasificaciones, asientos ni períodos.

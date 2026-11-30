@@ -15,19 +15,23 @@ module Contabilidad
         @generador = generador
       end
 
-      def previsualizar(plantilla:, factura:)
-        evento_key = evento_key_para!(factura)
+      def previsualizar(plantilla:, factura:, evento_key_override: nil, importes_por_detalle: {})
+        evento_key = evento_key_override || evento_key_para!(factura)
+        if evento_key_override == 'factura_venta_costo_ventas' && !%w[factura_venta_credito factura_venta_contado].include?(evento_key_para!(factura))
+          raise ReglaIncompletaError, ['El costo de ventas solo se previsualiza para facturas de venta normales.']
+        end
         unless plantilla.key == evento_key
           raise ReglaIncompletaError, ["La plantilla #{plantilla.key} no corresponde al evento #{evento_key} de la factura."]
         end
 
         fecha = factura.fecha_equivalente&.to_date
         raise ReglaIncompletaError, ['La factura no tiene una fecha equivalente persistida válida.'] unless fecha
-        factor_conversion = factor_conversion_para!(factura, evento_key, fecha)
+        factor_conversion = evento_key == 'factura_venta_costo_ventas' ? BigDecimal('1') : factor_conversion_para!(factura, evento_key, fecha)
 
-        tercero = evento_key == 'factura_venta' ? factura.cliente : factura.suplidor
-        unless tercero&.persisted?
-          raise ReglaIncompletaError, [evento_key == 'factura_venta' ? 'La factura de venta debe tener un cliente persistido.' : 'La factura de compra debe tener un suplidor persistido.']
+        tercero = evento_key.start_with?('factura_venta') ? factura.cliente : factura.suplidor
+        requiere_tercero = %w[factura_venta_credito factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(evento_key)
+        if requiere_tercero && !tercero&.persisted?
+          raise ReglaIncompletaError, [evento_key == 'factura_venta_credito' ? 'La factura de venta a crédito debe tener un cliente persistido.' : 'La factura de compra debe tener un suplidor persistido.']
         end
 
         detalles = factura.detalle_facturas.includes(:articulo).to_a
@@ -42,12 +46,13 @@ module Contabilidad
           origen_id: factura.id,
           revision: 1,
           conversion_factor: factor_conversion,
+          importes_por_detalle: importes_por_detalle,
           importes: {
             total: factura.total_factura,
             itbis: factura.itbis,
             descuento_valor: factura.descuento
           },
-          contexto: { tercero: tercero, entidad: tercero, detalles: detalles },
+          contexto: { tercero: tercero, entidad: tercero, detalles: detalles, pagos: factura.metodos_de_pago.to_a },
           previsualizacion: true
         )
 
@@ -73,7 +78,8 @@ module Contabilidad
             total: decimal(factura.total_factura),
             itbis: decimal(factura.itbis),
             descuento: decimal(factura.descuento),
-            tercero: { type: tercero.class.base_class.name, id: tercero.id, nombre: nombre_tercero(tercero) }
+            tercero: tercero && { type: tercero.class.base_class.name, id: tercero.id, nombre: nombre_tercero(tercero) },
+            pagos: factura.metodos_de_pago.order(:id).map { |pago| { forma_pago: pago.forma_pago, monto: decimal(pago.monto) } }
           },
           conversion: {
             moneda_funcional_factor: decimal(factor_conversion),
@@ -90,6 +96,175 @@ module Contabilidad
         }
       end
 
+      def previsualizar_recibo(plantilla:, recibo:)
+        unless plantilla.key == 'recibo_ingreso'
+          raise ReglaIncompletaError, ['La plantilla seleccionada no corresponde a un recibo de ingreso.']
+        end
+        unless recibo.is_a?(RecibosIngreso) && recibo.persisted? && recibo.estado
+          raise ReglaIncompletaError, ['La previsualización requiere un recibo de ingreso activo y persistido.']
+        end
+
+        fecha = recibo.fecha_equivalente&.to_date
+        raise ReglaIncompletaError, ['El recibo no tiene una fecha equivalente persistida válida.'] unless fecha
+        cliente = recibo.cliente
+        detalles = recibo.detalle_recibos.includes(:cabecera_factura).order(:id).to_a
+        pagos = recibo.metodos_de_pago.order(:id).to_a
+        periodo = estado_periodo(fecha)
+        propuesta = @generador.proponer(
+          plantilla: plantilla,
+          fecha: fecha,
+          evento_key: 'recibo_ingreso',
+          origen_type: 'RecibosIngreso',
+          origen_id: recibo.id,
+          revision: 1,
+          importes: { total: recibo.total },
+          contexto: { tercero: cliente, entidad: cliente, detalles: detalles, pagos: pagos },
+          previsualizacion: true
+        )
+
+        bloqueos = []
+        unless plantilla.estado && plantilla.publicada_at.present?
+          bloqueos << 'La plantilla está en borrador o inactiva; debe publicarse antes de contabilizar.'
+        end
+        bloqueos << periodo[:mensaje] unless periodo[:abierto]
+        bloqueo = bloqueos.any? ? bloqueos.join(' ') : nil
+        {
+          plantilla: {
+            id: plantilla.id,
+            key: plantilla.key,
+            version: plantilla.version,
+            estado: plantilla.estado,
+            publicada_at: plantilla.publicada_at
+          },
+          documento: {
+            id: recibo.id,
+            tipo: 'recibo_ingreso',
+            tipo_factura: recibo.tipo_factura&.descripcion,
+            fecha_equivalente: fecha,
+            total: decimal(recibo.total),
+            itbis: nil,
+            descuento: nil,
+            tercero: cliente && { type: cliente.class.base_class.name, id: cliente.id, nombre: nombre_tercero(cliente) },
+            pagos: pagos.map { |pago| { forma_pago: pago.forma_pago, monto: decimal(pago.monto) } }
+          },
+          conversion: { moneda_funcional_factor: decimal(BigDecimal('1')) },
+          periodo: periodo.except(:mensaje),
+          puede_contabilizar: bloqueo.nil?,
+          bloqueo: bloqueo,
+          lineas: propuesta[:lineas].map { |linea| serializar_linea_recibo(linea, detalles.index_by { |detalle| detalle.id.to_s }) },
+          total_debito: decimal(propuesta[:total_debito]),
+          total_credito: decimal(propuesta[:total_credito])
+        }
+      end
+
+      def previsualizar_borrador_recibo(plantilla:, atributos:, fecha:)
+        raise ReglaIncompletaError, ['La plantilla seleccionada no corresponde a un recibo de ingreso.'] unless plantilla&.key == 'recibo_ingreso'
+        raise ReglaIncompletaError, ['La plantilla de recibo debe estar publicada y activa.'] unless plantilla.estado && plantilla.publicada_at.present?
+
+        cliente = Cliente.find_by(id: atributos[:cliente_id])
+        raise ReglaIncompletaError, ['Debe seleccionar un cliente activo para previsualizar el recibo.'] unless cliente&.persisted? && cliente.estado
+
+        detalles_payload = Array(atributos[:detalle_recibos])
+        raise ReglaIncompletaError, ['Seleccione al menos una factura para previsualizar el recibo.'] if detalles_payload.empty?
+        factura_ids = detalles_payload.map { |detalle| detalle[:cabecera_factura_id].to_s }
+        unless factura_ids.all? { |id| id.match?(/\A\d+\z/) } && factura_ids.uniq.length == factura_ids.length
+          raise ReglaIncompletaError, ['Las facturas aplicadas deben tener IDs válidos y no repetirse.']
+        end
+
+        facturas = CabeceraFactura.where(id: factura_ids).includes(:tipo_factura).index_by { |factura| factura.id.to_s }
+        raise ReglaIncompletaError, ['No se encontraron todas las facturas seleccionadas.'] unless facturas.size == factura_ids.size
+
+        fecha_efectiva = fecha.to_date
+        recibo = RecibosIngreso.new(
+          cliente: cliente,
+          tipo_factura: TipoFacturaManagement.get_by_key(TiposFacturasKey.recibo_ingreso),
+          fecha_equivalente: fecha,
+          bruto: decimal_entrada!(atributos[:bruto], 'bruto'),
+          mora: decimal_entrada!(atributos[:mora], 'mora'),
+          total: decimal_entrada!(atributos[:total], 'total'),
+          devuelta: decimal_entrada!(atributos[:devuelta] || 0, 'devuelta'),
+          forma_pago: atributos[:forma_pago],
+          estado: true
+        )
+        raise ReglaIncompletaError, ['No se encontró el tipo de factura de recibo de ingreso.'] unless recibo.tipo_factura
+
+        detalles = detalles_payload.each_with_index.map do |attrs, index|
+          factura = facturas.fetch(attrs[:cabecera_factura_id].to_s)
+          unless factura.estado && factura.tipo.to_s.downcase == 'venta' && factura.cliente_id.to_s == cliente.id.to_s
+            raise ReglaIncompletaError, ['Cada factura aplicada debe estar activa y pertenecer al cliente seleccionado.']
+          end
+
+          deposito = decimal_entrada!(attrs[:deposito] || 0, 'depósito')
+          mora = decimal_entrada!(attrs[:mora] || 0, 'mora de aplicación')
+          detalle = DetalleRecibo.new(
+            id: -(index + 1),
+            recibos_ingreso: recibo,
+            cabecera_factura: factura,
+            deposito: deposito,
+            mora: mora,
+            pago_total: attrs[:pago_total] == true || attrs[:pago_total].to_s == 'true',
+            descripcion: attrs[:descripcion].to_s,
+            pago_a_tiempo: attrs[:pago_a_tiempo] == true || attrs[:pago_a_tiempo].to_s == 'true',
+            balance_anterior_factura: factura.balance
+          )
+          recibo.detalle_recibos << detalle
+          detalle
+        end
+
+        pagos = MetodoDePago.normalizar(atributos[:metodos_de_pago], recibo.total, recibo.forma_pago).map do |pago|
+          MetodoDePago.new(forma_pago: pago[:forma_pago], monto: pago[:monto], metodo_de_pago_able: recibo)
+        end
+        unless pagos.sum { |pago| BigDecimal(pago.monto.to_s) }.round(2) == BigDecimal(recibo.total.to_s).round(2)
+          raise ReglaIncompletaError, ['Los métodos de pago deben coincidir exactamente con el total del recibo.']
+        end
+
+        recibo.metodos_de_pago = pagos
+        periodo = estado_periodo(fecha_efectiva)
+        detalles_por_id = detalles.index_by { |detalle| detalle.id.to_s }
+        propuesta = @generador.proponer(
+          plantilla: plantilla,
+          fecha: fecha_efectiva,
+          evento_key: 'recibo_ingreso',
+          origen_type: 'RecibosIngreso',
+          origen_id: 'borrador',
+          revision: 1,
+          importes: { total: recibo.total },
+          contexto: { tercero: cliente, entidad: cliente, detalles: detalles, pagos: pagos, recibo_borrador: recibo, borrador_recibo: true },
+          previsualizacion: true
+        )
+
+        bloqueo = periodo[:abierto] ? nil : periodo[:mensaje]
+        {
+          plantilla: {
+            id: plantilla.id,
+            key: plantilla.key,
+            version: plantilla.version,
+            estado: plantilla.estado,
+            publicada_at: plantilla.publicada_at
+          },
+          documento: {
+            id: nil,
+            tipo: 'recibo_ingreso',
+            tipo_factura: recibo.tipo_factura.descripcion,
+            fecha_equivalente: fecha_efectiva,
+            total: decimal(recibo.total),
+            itbis: nil,
+            descuento: nil,
+            tercero: { type: cliente.class.base_class.name, id: cliente.id, nombre: nombre_tercero(cliente) },
+            pagos: pagos.map { |pago| { forma_pago: pago.forma_pago, monto: decimal(pago.monto) } }
+          },
+          conversion: { moneda_funcional_factor: decimal(BigDecimal('1')) },
+          periodo: periodo.except(:mensaje),
+          puede_contabilizar: bloqueo.nil?,
+          bloqueo: bloqueo,
+          lineas: propuesta[:lineas].map { |linea| serializar_linea_recibo(linea, detalles_por_id) },
+          total_debito: decimal(propuesta[:total_debito]),
+          total_credito: decimal(propuesta[:total_credito])
+        }
+      rescue ArgumentError, TypeError, FloatDomainError => error
+        raise ReglaIncompletaError, [error.message.presence || 'El borrador contiene valores no válidos.']
+      end
+
       def evento_key_para!(factura)
         unless factura.is_a?(CabeceraFactura) && factura.persisted? && factura.id.present?
           raise ReglaIncompletaError, ['La previsualización requiere una factura persistida.']
@@ -97,10 +272,17 @@ module Contabilidad
         unless factura.estado && !factura.is_nota
           raise ReglaIncompletaError, ['Solo se pueden previsualizar facturas activas que no sean notas.']
         end
+        if factura.is_adelantada? || factura.pre_factura.present?
+          raise ReglaIncompletaError, ['Las facturas adelantadas y prefacturas requieren sus propios eventos contables.']
+        end
         tipo = factura.tipo.to_s.downcase
         tipo_key = factura.tipo_factura&.key.to_s
         if tipo == 'venta' && TIPOS_VENTA.include?(tipo_key)
-          'factura_venta'
+          case factura.condicion.to_s.downcase
+          when 'crédito' then 'factura_venta_credito'
+          when 'contado' then 'factura_venta_contado'
+          else raise ReglaIncompletaError, ['La factura de venta debe ser de crédito o contado para contabilizarse.']
+          end
         elsif tipo == 'compra' && TIPOS_COMPRA.include?(tipo_key)
           if factura.condicion.to_s.casecmp('Crédito').zero?
             return factura.divisa&.is_principal == true ? 'factura_compra' : 'factura_compra_credito_extranjera'
@@ -120,6 +302,15 @@ module Contabilidad
       end
 
       def factor_conversion_para!(factura, evento_key, fecha)
+        if evento_key.start_with?('factura_venta')
+          if factura.divisa_id.present? && (!factura.divisa&.estado || !factura.divisa.is_principal)
+            raise ReglaIncompletaError, ['Las ventas en moneda extranjera no se contabilizan hasta conservar su tasa histórica por factura.']
+          end
+          if factura.tasa_aplicada.present? && factura.tasa_aplicada.to_d != BigDecimal('1')
+            raise ReglaIncompletaError, ['La venta conserva una tasa distinta de 1; este flujo requiere el snapshot histórico de moneda de ventas.']
+          end
+          return BigDecimal('1')
+        end
         return BigDecimal('1') unless evento_key.start_with?('factura_compra')
 
         divisa = factura.divisa
@@ -199,6 +390,8 @@ module Contabilidad
           valor_debito: decimal(linea[:valor_debito]),
           valor_credito: decimal(linea[:valor_credito]),
           cuenta_comun: linea[:cuenta_comun],
+          forma_pago: linea[:forma_pago],
+          rol_contable: linea[:rol_contable],
           tercero_type: linea[:tercero_type],
           tercero_id: linea[:tercero_id],
           entidad_type: linea[:entidad_type],
@@ -217,8 +410,49 @@ module Contabilidad
         }
       end
 
+      def serializar_linea_recibo(linea, detalles_por_id)
+        cuenta = CuentaContable.find(linea[:cuenta_contable_auxiliar_id])
+        detalle = detalles_por_id[linea[:origen_detalle_id].to_s] if linea[:origen_detalle_id].present?
+        factura = detalle&.cabecera_factura
+        {
+          orden: linea[:orden],
+          concepto: linea[:concepto],
+          lado: linea[:valor_debito].present? ? 'debito' : 'credito',
+          cuenta_contable_id: cuenta.id,
+          codigo: cuenta.codigo,
+          descripcion: cuenta.descripcion,
+          valor_debito: decimal(linea[:valor_debito]),
+          valor_credito: decimal(linea[:valor_credito]),
+          cuenta_comun: linea[:cuenta_comun],
+          forma_pago: linea[:forma_pago],
+          rol_contable: linea[:rol_contable],
+          tercero_type: linea[:tercero_type],
+          tercero_id: linea[:tercero_id],
+          entidad_type: linea[:entidad_type],
+          entidad_id: linea[:entidad_id],
+          origen_detalle_type: linea[:origen_detalle_type],
+          origen_detalle_id: detalle&.persisted? ? linea[:origen_detalle_id] : nil,
+          origen_detalle: detalle && {
+            id: detalle.persisted? ? detalle.id : nil,
+            factura_id: factura&.id,
+            factura: factura&.numero_comprobante,
+            deposito: decimal(detalle.deposito),
+            mora: decimal(detalle.mora)
+          }
+        }
+      end
+
       def decimal(value)
         value.nil? ? nil : BigDecimal(value.to_s).to_s('F')
+      end
+
+      def decimal_entrada!(value, nombre)
+        monto = BigDecimal(value.to_s)
+        raise ReglaIncompletaError, ["El importe #{nombre} debe ser finito y no negativo."] unless monto.finite? && !monto.negative?
+
+        monto.round(2)
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ["El importe #{nombre} no es válido."]
       end
 
       def nombre_tercero(tercero)

@@ -4,6 +4,48 @@ module Contabilidad
 
     BORRADORES_INICIALES = [
       {
+        key: 'factura_venta_credito',
+        version: 1,
+        nombre: 'Factura de venta a crédito',
+        descripcion: 'Borrador inicial. Configure CxC por cliente, ventas, descuentos e ITBIS según la política de la empresa antes de publicar.'
+      },
+      {
+        key: 'factura_venta_contado',
+        version: 1,
+        nombre: 'Factura de venta de contado',
+        descripcion: 'Borrador inicial. Configure las cuentas receptoras de cada forma de pago, ventas, descuentos e ITBIS antes de publicar.'
+      },
+      {
+        key: 'recibo_ingreso',
+        version: 1,
+        nombre: 'Recibo de ingreso',
+        descripcion: 'Borrador inicial. Configure los medios recibidos, la liquidación de la CxC histórica y la cuenta de mora antes de publicar.'
+      },
+      {
+        key: 'factura_venta_costo_ventas',
+        version: 1,
+        nombre: 'Costo de ventas por salida de venta',
+        descripcion: 'Borrador inicial para ventas normales y facturas adelantadas con política al_facturar. Registra por línea débito a costo de ventas y crédito a inventario usando el costo promedio móvil en moneda funcional.'
+      },
+      {
+        key: 'regularizacion_faltante_compra',
+        version: 1,
+        nombre: 'Regularización de faltantes por compra',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito a COGS histórico del faltante y crédito a inventario histórico de la recepción; no se usa para CxP.'
+      },
+      {
+        key: 'nota_credito_venta',
+        version: 1,
+        nombre: 'Nota de crédito de venta',
+        descripcion: 'Borrador inicial para revertir roles y cuentas históricas de una factura de venta a crédito. No configura reembolsos ni devoluciones valorizadas; publique solo después de revisar el alcance admitido.'
+      },
+      {
+        key: 'factura_venta_costo_conduce_independiente_directo',
+        version: 1,
+        nombre: 'Costo de conduce independiente reconocido al facturar',
+        descripcion: 'Borrador inicial para despachos al_facturar cuyo snapshot no tenía contabilidad activa. Configure débito a costo de ventas y crédito a inventario por artículo antes de publicar.'
+      },
+      {
         key: 'factura_compra',
         version: 1,
         nombre: 'Factura de compra',
@@ -20,6 +62,18 @@ module Contabilidad
         version: 1,
         nombre: 'Factura de compra a crédito en moneda extranjera',
         descripcion: 'Borrador inicial para compras extranjeras a crédito. El contador debe elegir las cuentas en moneda funcional y revisar la regla antes de publicar.'
+      },
+      {
+        key: 'inventario_ajuste_inicial',
+        version: 1,
+        nombre: 'Ajuste inicial de inventario',
+        descripcion: 'Borrador inicial para reconocer la existencia física posterior a la apertura. Configure débito de inventario por artículo y crédito a la cuenta de contrapartida antes de publicar.'
+      },
+      {
+        key: 'transferencia_inventario_produccion',
+        version: 1,
+        nombre: 'Transferencia de inventario por producción',
+        descripcion: 'Borrador inicial. Configure el débito al inventario del producto terminado y el crédito al inventario de cada ingrediente usando valor WAC. No incluye mano de obra, costos indirectos ni mermas.'
       }
     ].freeze
 

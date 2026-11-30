@@ -1,0 +1,629 @@
+require 'bigdecimal'
+require 'set'
+
+module Contabilidad
+  class ReportesContables
+    class ErrorConsulta < StandardError; end
+
+    MAX_PER_PAGE = 250
+    DEFAULT_PER_PAGE = 100
+    QUERY_KEYS = %w[periodo_fiscal_id desde hasta cuenta_contable_id entidad_type entidad_id page per_page].freeze
+
+    def libro_mayor(params)
+      filtros = normalizar_filtros!(params)
+      relation = movimientos_base(filtros)
+      rango = relation.where(cabezas_asientos_contables: { fecha_equivalente: filtros[:desde].beginning_of_day..filtros[:hasta].end_of_day })
+      total_registros = rango.count('detalles_asientos_contables.id')
+      totales = sumar(rango)
+      saldo_inicial = sumar(relation.where('cabezas_asientos_contables.fecha_equivalente < ?', filtros[:desde].beginning_of_day))
+      movimientos = filas_libro_mayor(relation, filtros)
+
+      {
+        filtros: serializar_filtros(filtros),
+        filas: movimientos.map { |fila| serializar_fila_libro(fila) },
+        totales: {
+          saldo_inicial_neto: decimal(saldo_inicial[:debito] - saldo_inicial[:credito]),
+          debitos: decimal(totales[:debito]),
+          creditos: decimal(totales[:credito]),
+          saldo_final_neto: decimal(saldo_inicial[:debito] - saldo_inicial[:credito] + totales[:debito] - totales[:credito])
+        },
+        paginacion: metadata_paginacion(total_registros, filtros),
+        asientos_pendientes_fallidos: metadatos_pendientes_fallidos(filtros)
+      }
+    end
+
+    def balanza_comprobacion(params)
+      filtros = normalizar_filtros!(params)
+      relation = movimientos_base(filtros)
+      anterior = relation.where('cabezas_asientos_contables.fecha_equivalente < ?', filtros[:desde].beginning_of_day)
+      en_periodo = relation.where(cabezas_asientos_contables: { fecha_equivalente: filtros[:desde].beginning_of_day..filtros[:hasta].end_of_day })
+
+      debito_sql = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito_sql = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      cuentas_relation = agregados_por_cuenta(relation).having(
+        "SUM(#{debito_sql} - #{credito_sql}) <> 0 OR SUM(CASE WHEN cabezas_asientos_contables.fecha_equivalente >= ? THEN #{debito_sql} + #{credito_sql} ELSE 0 END) > 0",
+        filtros[:desde].beginning_of_day
+      )
+      total_registros_sql = cuentas_relation.except(:order).reselect('cuentas_contables.id').to_sql
+      total_registros = CuentaContable.connection.select_value("SELECT COUNT(*) FROM (#{total_registros_sql}) AS cuentas_balanza").to_i
+      cuentas_pagina = cuentas_relation.limit(filtros[:per_page]).offset(filtros[:offset]).to_a
+      ids_pagina = cuentas_pagina.map(&:cuenta_contable_auxiliar_id)
+      saldos_anteriores = agregados_por_cuenta(anterior.where(cuentas_contables: { id: ids_pagina }))
+        .index_by { |fila| fila.cuenta_contable_auxiliar_id }
+      movimientos_periodo = agregados_por_cuenta(en_periodo.where(cuentas_contables: { id: ids_pagina }))
+        .index_by { |fila| fila.cuenta_contable_auxiliar_id }
+      filas = cuentas_pagina.map do |cuenta|
+        inicial = saldos_anteriores[cuenta.cuenta_contable_auxiliar_id]
+        actividad = movimientos_periodo[cuenta.cuenta_contable_auxiliar_id]
+        inicial_debito = inicial&.debitos.to_d || 0.to_d
+        inicial_credito = inicial&.creditos.to_d || 0.to_d
+        debitos = actividad&.debitos.to_d || 0.to_d
+        creditos = actividad&.creditos.to_d || 0.to_d
+        saldo_inicial = inicial_debito - inicial_credito
+        saldo_final = saldo_inicial + debitos - creditos
+        {
+          cuenta: serializar_cuenta(cuenta),
+          saldo_inicial_deudor: decimal([saldo_inicial, 0.to_d].max),
+          saldo_inicial_acreedor: decimal([-saldo_inicial, 0.to_d].max),
+          debitos: decimal(debitos),
+          creditos: decimal(creditos),
+          saldo_final_deudor: decimal([saldo_final, 0.to_d].max),
+          saldo_final_acreedor: decimal([-saldo_final, 0.to_d].max)
+        }
+      end
+
+      total_periodo = sumar(en_periodo)
+      total_debitos = total_periodo[:debito]
+      total_creditos = total_periodo[:credito]
+      saldo_inicial_total = totales_saldos_por_cuenta(anterior)
+      saldo_final_total = totales_saldos_por_cuenta(relation)
+
+      {
+        filtros: serializar_filtros(filtros),
+        filas: filas,
+        totales: {
+          saldo_inicial_deudor: decimal(saldo_inicial_total[:deudor]),
+          saldo_inicial_acreedor: decimal(saldo_inicial_total[:acreedor]),
+          debitos: decimal(total_debitos),
+          creditos: decimal(total_creditos),
+          saldo_final_deudor: decimal(saldo_final_total[:deudor]),
+          saldo_final_acreedor: decimal(saldo_final_total[:acreedor])
+        },
+        paginacion: metadata_paginacion(total_registros, filtros),
+        asientos_pendientes_fallidos: metadatos_pendientes_fallidos(filtros)
+      }
+    end
+
+    def estado_resultados(params)
+      filtros = normalizar_filtros!(params)
+      validar_cuenta_nominal!(filtros)
+      relation = movimientos_base(filtros)
+        .where(cuentas_contables: { tipo: 'N' })
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'cierre_nominal'")
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'reverso_nominal'")
+        .where(cabezas_asientos_contables: { fecha_equivalente: filtros[:desde].beginning_of_day..filtros[:hasta].end_of_day })
+
+      sin_fecha = movimientos_nominales_sin_fecha(filtros)
+      if sin_fecha.exists?
+        raise ErrorConsulta, 'Hay asientos nominales validados sin fecha equivalente. Asígneles una fecha antes de generar el Estado de Resultados.'
+      end
+
+      agrupados = movimientos_nominales_por_fecha(relation)
+      ids_cuenta = agrupados.map { |fila| fila['cuenta_id'].to_i }.uniq
+      cuentas = CuentaContable.all.index_by(&:id)
+      ancestros_ids = ids_cuenta.flat_map { |id| ids_ancestros(id, cuentas) }.uniq
+      clasificaciones = ClasificacionFinancieraCuenta.where(cuenta_contable_id: ids_cuenta + ancestros_ids)
+        .order(:vigente_desde, :id).group_by(&:cuenta_contable_id)
+
+      acumulados = {}
+      agrupados.each do |fila|
+        cuenta = cuentas[fila['cuenta_id'].to_i]
+        fecha = fila['fecha'].to_date
+        categoria = resolver_categoria_historica(cuenta, fecha, cuentas, clasificaciones)
+        unless categoria
+          raise ErrorConsulta, "La cuenta nominal #{cuenta.codigo} - #{cuenta.descripcion} no tiene clasificación de Estado de Resultados vigente al #{fecha.iso8601}. Configure la clasificación histórica para continuar."
+        end
+        validar_categoria_origen!(cuenta, categoria)
+
+        key = [cuenta.id, categoria]
+        acumulado = (acumulados[key] ||= { cuenta: cuenta, categoria: categoria, debitos: 0.to_d, creditos: 0.to_d })
+        acumulado[:debitos] += fila['debitos'].to_d
+        acumulado[:creditos] += fila['creditos'].to_d
+      end
+
+      filas = acumulados.values.map do |item|
+        importe = importe_estado_resultados(item[:categoria], item[:debitos], item[:creditos])
+        {
+          cuenta: serializar_cuenta_contable(item[:cuenta], cuentas),
+          categoria: item[:categoria],
+          debitos: decimal(item[:debitos]),
+          creditos: decimal(item[:creditos]),
+          importe: decimal(importe)
+        }
+      end.sort_by { |fila| [fila[:categoria], fila[:cuenta][:codigo]] }
+
+      totales_categoria = filas.group_by { |fila| fila[:categoria] }.transform_values do |items|
+        items.sum { |fila| fila[:importe].to_d }
+      end
+      resultado = totales_categoria.fetch('ingreso', 0.to_d) - totales_categoria.fetch('contraingreso', 0.to_d) -
+        totales_categoria.fetch('costo', 0.to_d) + totales_categoria.fetch('contracosto', 0.to_d) -
+        totales_categoria.fetch('gasto', 0.to_d) - totales_categoria.fetch('gasto_financiero', 0.to_d) +
+        totales_categoria.fetch('otros_ingresos', 0.to_d) - totales_categoria.fetch('otros_gastos', 0.to_d)
+
+      total_registros = filas.length
+      pagina = filas.slice(filtros[:offset], filtros[:per_page]) || []
+      {
+        filtros: serializar_filtros(filtros),
+        filas: pagina,
+        totales: {
+          categorias: totales_categoria.transform_values { |valor| decimal(valor) },
+          resultado_neto: decimal(resultado)
+        },
+        paginacion: metadata_paginacion(total_registros, filtros),
+        asientos_pendientes_fallidos: metadatos_pendientes_fallidos(filtros)
+      }
+    end
+
+    def balance_general(params)
+      filtros = normalizar_filtros_balance!(params)
+      fecha_corte = filtros[:fecha_corte]
+      validar_fechas_balance!
+
+      relation = DetalleAsientoContable.joins(:cabeza_asiento_contable, :cuenta_contable_auxiliar)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true })
+        .where(cuentas_contables: { tipo: %w[R N], is_control: false })
+        .where('cabezas_asientos_contables.fecha_equivalente <= ?', fecha_corte.end_of_day)
+
+      debito_sql = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito_sql = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      saldos = relation.group('cuentas_contables.id', 'cuentas_contables.tipo')
+        .pluck(
+          Arel.sql('cuentas_contables.id'), Arel.sql('cuentas_contables.tipo'),
+          Arel.sql("COALESCE(SUM(#{debito_sql}), 0)"), Arel.sql("COALESCE(SUM(#{credito_sql}), 0)")
+        )
+      cuentas = CuentaContable.all.index_by(&:id)
+      ids_cuentas = saldos.map(&:first)
+      ancestros_ids = ids_cuentas.flat_map { |id| ids_ancestros(id, cuentas) }.uniq
+      clasificaciones = ClasificacionFinancieraCuenta.where(cuenta_contable_id: ids_cuentas + ancestros_ids)
+        .order(:vigente_desde, :id).group_by(&:cuenta_contable_id)
+
+      filas = []
+      saldos.each do |cuenta_id, tipo, debitos, creditos|
+        next unless tipo == 'R'
+
+        cuenta = cuentas[cuenta_id]
+        debitos = debitos.to_d
+        creditos = creditos.to_d
+        saldo_natural = debitos - creditos
+        next if saldo_natural.zero?
+
+        categoria = resolver_categoria_balance(cuenta, fecha_corte, cuentas, clasificaciones)
+        unless categoria
+          raise ErrorConsulta, "La cuenta real #{cuenta.codigo} - #{cuenta.descripcion} no tiene clasificación de Balance General vigente al #{fecha_corte.iso8601}. Configure la clasificación histórica para continuar."
+        end
+        validar_categoria_balance_origen!(cuenta, categoria)
+
+        importe = %w[activo contraactivo].include?(categoria) ? saldo_natural : creditos - debitos
+        filas << {
+          categoria: categoria, cuenta: serializar_cuenta_contable(cuenta, cuentas),
+          debitos: decimal(debitos), creditos: decimal(creditos), importe: decimal(importe), es_sintetica: false
+        }
+      end
+
+      nominales = saldos.select { |_cuenta_id, tipo, _debitos, _creditos| tipo == 'N' }
+      resultado_no_cerrado = nominales.sum { |_id, _tipo, debitos, creditos| creditos.to_d - debitos.to_d }
+      filas << {
+        categoria: 'resultado_no_cerrado', cuenta: nil,
+        descripcion: 'Resultado acumulado no cerrado', debitos: nil, creditos: nil,
+        importe: decimal(resultado_no_cerrado), es_sintetica: true
+      }
+
+      totales_categoria = filas.reject { |fila| fila[:es_sintetica] }.group_by { |fila| fila[:categoria] }
+        .transform_values { |items| items.sum { |fila| fila[:importe].to_d } }
+      activos = totales_categoria.fetch('activo', 0.to_d)
+      contraactivos = totales_categoria.fetch('contraactivo', 0.to_d)
+      activos_netos = activos + contraactivos
+      pasivos = totales_categoria.fetch('pasivo', 0.to_d)
+      patrimonio = totales_categoria.fetch('patrimonio', 0.to_d)
+      diferencia = (activos_netos - pasivos - patrimonio - resultado_no_cerrado).round(6, BigDecimal::ROUND_HALF_UP)
+      unless diferencia.zero?
+        raise ErrorConsulta, "El Balance General no cuadra al #{fecha_corte.iso8601}: la diferencia es #{decimal(diferencia)}. Revise los asientos validados, las clasificaciones y los saldos de apertura; no se generó ningún ajuste automático."
+      end
+
+      filas.sort_by! do |fila|
+        orden = { 'activo' => 0, 'contraactivo' => 1, 'pasivo' => 2, 'patrimonio' => 3, 'resultado_no_cerrado' => 4 }
+        [orden.fetch(fila[:categoria], 9), fila.dig(:cuenta, :codigo).to_s]
+      end
+      total_registros = filas.length
+      pagina = filas.slice(filtros[:offset], filtros[:per_page]) || []
+      metadatos_filtros = { desde: Date.new(1, 1, 1), hasta: fecha_corte }
+
+      {
+        filtros: { periodo_fiscal_id: filtros[:periodo_fiscal]&.id, fecha_corte: fecha_corte },
+        filas: pagina,
+        totales: {
+          activos: decimal(activos), contraactivos: decimal(contraactivos), activos_netos: decimal(activos_netos),
+          pasivos: decimal(pasivos), patrimonio: decimal(patrimonio),
+          resultado_no_cerrado: decimal(resultado_no_cerrado), diferencia: decimal(diferencia)
+        },
+        paginacion: metadata_paginacion(total_registros, filtros),
+        asientos_pendientes_fallidos: metadatos_pendientes_fallidos(metadatos_filtros)
+      }
+    end
+
+    private
+
+    def normalizar_filtros_balance!(params)
+      params = params.to_h.with_indifferent_access
+      extras = params.keys.map(&:to_s) - %w[fecha_corte periodo_fiscal_id page per_page]
+      raise ErrorConsulta, "Parámetros desconocidos: #{extras.join(', ')}." if extras.any?
+
+      periodo = nil
+      if params[:periodo_fiscal_id].present?
+        periodo_id = entero_positivo!(params[:periodo_fiscal_id], 'periodo_fiscal_id')
+        periodo = PeriodoFiscal.find_by(id: periodo_id)
+        raise ErrorConsulta, 'No existe el período fiscal indicado.' unless periodo
+      end
+      fecha_corte = parsear_fecha!(params[:fecha_corte], 'fecha_corte') if params[:fecha_corte].present?
+      fecha_corte ||= periodo&.fecha_cierre&.to_date
+      raise ErrorConsulta, 'Debe indicar fecha_corte o un período fiscal.' unless fecha_corte
+      if periodo && (fecha_corte < periodo.fecha_inicio.to_date || fecha_corte > periodo.fecha_cierre.to_date)
+        raise ErrorConsulta, 'La fecha de corte debe estar dentro del período fiscal seleccionado.'
+      end
+
+      page = entero_positivo!(params[:page].presence || 1, 'page')
+      per_page = entero_positivo!(params[:per_page].presence || DEFAULT_PER_PAGE, 'per_page')
+      raise ErrorConsulta, "per_page no puede superar #{MAX_PER_PAGE}." if per_page > MAX_PER_PAGE
+      { periodo_fiscal: periodo, fecha_corte: fecha_corte, page: page, per_page: per_page, offset: (page - 1) * per_page }
+    end
+
+    def validar_fechas_balance!
+      sin_fecha = DetalleAsientoContable.joins(:cabeza_asiento_contable, :cuenta_contable_auxiliar)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: nil })
+        .where(cuentas_contables: { tipo: %w[R N], is_control: false })
+      if sin_fecha.exists?
+        raise ErrorConsulta, 'Hay asientos reales o nominales validados sin fecha equivalente. Asígneles una fecha antes de generar el Balance General.'
+      end
+    end
+
+    def resolver_categoria_balance(cuenta, fecha, cuentas, clasificaciones)
+      actual = cuenta
+      visitados = Set.new
+      while actual
+        raise ErrorConsulta, 'La jerarquía de cuentas contiene un ciclo.' unless visitados.add?(actual.id)
+
+        vigentes = (clasificaciones[actual.id] || []).select { |registro| registro.vigente_desde <= fecha }
+        registro = vigentes.max_by { |item| [item.vigente_desde, item.id] }
+        if registro
+          categoria = registro.balance_categoria
+          return categoria if categoria.present? && categoria != 'heredar'
+        end
+        actual = cuentas[actual.cuenta_control_id]
+      end
+      nil
+    end
+
+    def validar_categoria_balance_origen!(cuenta, categoria)
+      unless %w[activo contraactivo pasivo patrimonio].include?(categoria)
+        raise ErrorConsulta, "La cuenta real #{cuenta.codigo} tiene una clasificación de Balance no reconocida. Corrija la clasificación financiera."
+      end
+      origen_esperado = categoria == 'activo' ? 'D' : 'C'
+      return if cuenta.origen == origen_esperado
+
+      raise ErrorConsulta, "La cuenta real #{cuenta.codigo} tiene origen #{cuenta.origen}, incompatible con la clasificación #{categoria}. Corrija la clasificación financiera."
+    end
+
+    def validar_cuenta_nominal!(filtros)
+      return unless filtros[:cuenta_contable_id]
+
+      cuenta = CuentaContable.find(filtros[:cuenta_contable_id])
+      raise ErrorConsulta, 'El Estado de Resultados solo admite cuentas nominales (tipo N).' unless cuenta.tipo == 'N'
+    end
+
+    def movimientos_nominales_por_fecha(relation)
+      debito = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      relation.group('cuentas_contables.id', 'DATE(cabezas_asientos_contables.fecha_equivalente)')
+        .pluck(
+          Arel.sql('cuentas_contables.id'),
+          Arel.sql('DATE(cabezas_asientos_contables.fecha_equivalente)'),
+          Arel.sql("SUM(#{debito})"),
+          Arel.sql("SUM(#{credito})")
+        ).map do |cuenta_id, fecha, debitos, creditos|
+          { 'cuenta_id' => cuenta_id, 'fecha' => fecha, 'debitos' => debitos, 'creditos' => creditos }
+        end
+    end
+
+    def movimientos_nominales_sin_fecha(filtros)
+      relation = DetalleAsientoContable.joins(:cabeza_asiento_contable, :cuenta_contable_auxiliar)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: nil })
+        .where(cuentas_contables: { is_control: false, tipo: 'N' })
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'cierre_nominal'")
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'reverso_nominal'")
+      relation = relation.where(cuentas_contables: { id: filtros[:cuenta_ids] }) if filtros[:cuenta_ids]
+      if filtros[:entidad_type]
+        relation = relation.where(entidad_type: filtros[:entidad_type], entidad_id: filtros[:entidad_id])
+      end
+      relation
+    end
+
+    def ids_ancestros(cuenta_id, cuentas)
+      ids = []
+      actual = cuentas[cuenta_id]
+      visitados = Set.new
+      while actual&.cuenta_control_id
+        raise ErrorConsulta, 'La jerarquía de cuentas contiene un ciclo.' unless visitados.add?(actual.id)
+
+        ids << actual.cuenta_control_id
+        actual = cuentas[actual.cuenta_control_id]
+      end
+      ids
+    end
+
+    def resolver_categoria_historica(cuenta, fecha, cuentas, clasificaciones)
+      actual = cuenta
+      visitados = Set.new
+      while actual
+        raise ErrorConsulta, 'La jerarquía de cuentas contiene un ciclo.' unless visitados.add?(actual.id)
+
+        vigentes = (clasificaciones[actual.id] || []).select { |registro| registro.vigente_desde <= fecha }
+        registro = vigentes.max_by { |item| [item.vigente_desde, item.id] }
+        if registro
+          categoria = registro.estado_resultados_categoria
+          return categoria if categoria.present? && categoria != 'heredar'
+        end
+        actual = cuentas[actual.cuenta_control_id]
+      end
+      nil
+    end
+
+    def validar_categoria_origen!(cuenta, categoria)
+      origen_esperado = case categoria
+      when 'ingreso', 'otros_ingresos', 'contracosto' then 'C'
+      when 'contraingreso', 'costo', 'gasto', 'gasto_financiero', 'otros_gastos' then 'D'
+      end
+      return if cuenta.origen == origen_esperado
+
+      raise ErrorConsulta, "La cuenta nominal #{cuenta.codigo} tiene origen #{cuenta.origen}, incompatible con la clasificación #{categoria}. Corrija la clasificación financiera."
+    end
+
+    def importe_estado_resultados(categoria, debitos, creditos)
+      %w[ingreso otros_ingresos contracosto].include?(categoria) ? creditos - debitos : debitos - creditos
+    end
+
+    def serializar_cuenta_contable(cuenta, cuentas)
+      control = cuentas[cuenta.cuenta_control_id]
+      {
+        id: cuenta.id, codigo: cuenta.codigo, descripcion: cuenta.descripcion,
+        cuenta_control: control && { id: control.id, codigo: control.codigo, descripcion: control.descripcion }
+      }
+    end
+
+    def normalizar_filtros!(params)
+      params = params.to_h.with_indifferent_access
+      extras = params.keys.map(&:to_s) - QUERY_KEYS
+      raise ErrorConsulta, "Parámetros desconocidos: #{extras.join(', ')}." if extras.any?
+
+      periodo = nil
+      if params[:periodo_fiscal_id].present?
+        periodo_id = entero_positivo!(params[:periodo_fiscal_id], 'periodo_fiscal_id')
+        periodo = PeriodoFiscal.find_by(id: periodo_id)
+        raise ErrorConsulta, 'No existe el período fiscal indicado.' unless periodo
+      end
+
+      desde = parsear_fecha!(params[:desde], 'desde') if params[:desde].present?
+      hasta = parsear_fecha!(params[:hasta], 'hasta') if params[:hasta].present?
+      if periodo
+        desde ||= periodo.fecha_inicio.to_date
+        hasta ||= periodo.fecha_cierre.to_date
+        unless desde >= periodo.fecha_inicio.to_date && hasta <= periodo.fecha_cierre.to_date
+          raise ErrorConsulta, 'El rango de fechas debe estar dentro del período fiscal seleccionado.'
+        end
+      end
+      raise ErrorConsulta, 'Debe indicar un período fiscal o las fechas desde y hasta.' unless desde && hasta
+      raise ErrorConsulta, 'La fecha desde no puede ser posterior a hasta.' if desde > hasta
+
+      cuenta_ids = nil
+      if params[:cuenta_contable_id].present?
+        cuenta_id = entero_positivo!(params[:cuenta_contable_id], 'cuenta_contable_id')
+        cuenta = CuentaContable.find_by(id: cuenta_id)
+        raise ErrorConsulta, 'No existe la cuenta contable indicada.' unless cuenta
+        cuenta_ids = cuenta.is_control ? auxiliares_descendientes_ids(cuenta.id) : [cuenta.id]
+      end
+
+      entidad_type = params[:entidad_type].presence&.to_s
+      entidad_id = params[:entidad_id].presence && entero_positivo!(params[:entidad_id], 'entidad_id')
+      if entidad_type.present? != entidad_id.present?
+        raise ErrorConsulta, 'Debe indicar entidad_type y entidad_id juntos.'
+      end
+      if entidad_type && !entidad_type.match?(/\A[A-Z][A-Za-z0-9_:]{0,99}\z/)
+        raise ErrorConsulta, 'El tipo de entidad indicado no es válido.'
+      end
+
+      page = entero_positivo!(params[:page].presence || 1, 'page')
+      per_page = entero_positivo!(params[:per_page].presence || DEFAULT_PER_PAGE, 'per_page')
+      raise ErrorConsulta, "per_page no puede superar #{MAX_PER_PAGE}." if per_page > MAX_PER_PAGE
+
+      {
+        periodo_fiscal: periodo, desde: desde, hasta: hasta, cuenta_ids: cuenta_ids,
+        cuenta_contable_id: params[:cuenta_contable_id].present? ? entero_positivo!(params[:cuenta_contable_id], 'cuenta_contable_id') : nil,
+        entidad_type: entidad_type, entidad_id: entidad_id, page: page, per_page: per_page,
+        offset: (page - 1) * per_page
+      }
+    end
+
+    def movimientos_base(filtros)
+      relation = DetalleAsientoContable.joins(:cabeza_asiento_contable, :cuenta_contable_auxiliar)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true })
+        .where(cuentas_contables: { is_control: false })
+        .where('cabezas_asientos_contables.fecha_equivalente <= ?', filtros[:hasta].end_of_day)
+      relation = relation.where(cuentas_contables: { id: filtros[:cuenta_ids] }) if filtros[:cuenta_ids]
+      if filtros[:entidad_type]
+        relation = relation.where(entidad_type: filtros[:entidad_type], entidad_id: filtros[:entidad_id])
+      end
+      relation
+    end
+
+    def auxiliares_descendientes_ids(cuenta_control_id)
+      sql = CuentaContable.sanitize_sql_array([<<~SQL.squish, cuenta_control_id])
+        WITH RECURSIVE cuentas_descendientes(id) AS (
+          SELECT id FROM cuentas_contables WHERE cuenta_control_id = ?
+          UNION
+          SELECT cuenta_hija.id
+          FROM cuentas_contables AS cuenta_hija
+          INNER JOIN cuentas_descendientes AS descendiente
+            ON cuenta_hija.cuenta_control_id = descendiente.id
+        )
+        SELECT id FROM cuentas_descendientes
+        WHERE id IN (SELECT id FROM cuentas_contables WHERE is_control = FALSE)
+      SQL
+      CuentaContable.connection.select_values(sql)
+    end
+
+    def filas_libro_mayor(relation, filtros)
+      debito = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      selecion = [
+        'detalles_asientos_contables.id AS detalle_id',
+        'detalles_asientos_contables.cuenta_contable_auxiliar_id AS cuenta_id',
+        'detalles_asientos_contables.cuenta_contable_control_id AS cuenta_control_id',
+        'detalles_asientos_contables.entidad_type AS entidad_type',
+        'detalles_asientos_contables.entidad_id AS entidad_id',
+        'cabezas_asientos_contables.id AS asiento_id',
+        'cabezas_asientos_contables.codigo AS asiento_codigo',
+        'cabezas_asientos_contables.tipo AS asiento_tipo',
+        'cabezas_asientos_contables.fecha_equivalente AS fecha',
+        'cabezas_asientos_contables.comentario AS comentario',
+        'cuentas_contables.codigo AS cuenta_codigo',
+        'cuentas_contables.descripcion AS cuenta_descripcion',
+        'cuentas_contables.estado AS cuenta_activa',
+        "#{debito} AS debito",
+        "#{credito} AS credito",
+        "SUM(#{debito} - #{credito}) OVER (PARTITION BY detalles_asientos_contables.cuenta_contable_auxiliar_id ORDER BY cabezas_asientos_contables.fecha_equivalente, cabezas_asientos_contables.id, detalles_asientos_contables.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS saldo_acumulado"
+      ]
+      relation = relation.joins('LEFT JOIN cuentas_contables AS cuenta_control ON cuenta_control.id = cuentas_contables.cuenta_control_id')
+      selecion.concat([
+        'cuenta_control.codigo AS cuenta_control_codigo',
+        'cuenta_control.descripcion AS cuenta_control_descripcion',
+        'cuenta_control.estado AS cuenta_control_activa'
+      ])
+      sql_subconsulta = relation.select(selecion.join(', ')).to_sql
+      sql = DetalleAsientoContable.sanitize_sql_array([
+        "SELECT * FROM (#{sql_subconsulta}) AS libro WHERE fecha >= ? ORDER BY fecha, asiento_id, detalle_id LIMIT ? OFFSET ?",
+        filtros[:desde].beginning_of_day, filtros[:per_page], filtros[:offset]
+      ])
+      DetalleAsientoContable.find_by_sql(sql)
+    end
+
+    def agregados_por_cuenta(relation)
+      debito = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      relation.joins('LEFT JOIN cuentas_contables AS cuenta_control ON cuenta_control.id = cuentas_contables.cuenta_control_id')
+        .group('cuentas_contables.id', 'cuenta_control.id')
+        .select(
+          'cuentas_contables.id AS cuenta_contable_auxiliar_id', 'cuentas_contables.codigo AS cuenta_codigo',
+          'cuentas_contables.descripcion AS cuenta_descripcion', 'cuentas_contables.estado AS cuenta_activa',
+          'cuenta_control.id AS cuenta_control_id', 'cuenta_control.codigo AS cuenta_control_codigo',
+          'cuenta_control.descripcion AS cuenta_control_descripcion', 'cuenta_control.estado AS cuenta_control_activa',
+          "SUM(#{debito}) AS debitos", "SUM(#{credito}) AS creditos"
+        ).order('cuentas_contables.codigo ASC')
+    end
+
+    def sumar(relation)
+      debito = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      values = relation.pick(
+        Arel.sql("COALESCE(SUM(#{debito}), 0)"), Arel.sql("COALESCE(SUM(#{credito}), 0)")
+      )
+      { debito: values&.first.to_d || 0.to_d, credito: values&.second.to_d || 0.to_d }
+    end
+
+    def totales_saldos_por_cuenta(relation)
+      agrupados = agregados_por_cuenta(relation).except(:order).to_sql
+      values = CuentaContable.connection.select_one(<<~SQL.squish)
+        SELECT COALESCE(SUM(GREATEST(debitos - creditos, 0)), 0) AS deudor,
+          COALESCE(SUM(GREATEST(creditos - debitos, 0)), 0) AS acreedor
+        FROM (#{agrupados}) AS saldos_por_cuenta
+      SQL
+      { deudor: values.fetch('deudor').to_d, acreedor: values.fetch('acreedor').to_d }
+    end
+
+    def metadatos_pendientes_fallidos(filtros)
+      query = ContabilizacionAutomatica.where(fecha: filtros[:desde]..filtros[:hasta], estado: %w[pendiente procesando fallida])
+      conteos = query.group(:estado).count
+      {
+        excluidos_de_totales: true,
+        nota: 'Estos asientos aún no tienen un posting validado; el conteo se filtra por fecha y no por cuenta o entidad.',
+        pendientes: conteos.fetch('pendiente', 0),
+        procesando: conteos.fetch('procesando', 0),
+        fallidos: conteos.fetch('fallida', 0)
+      }
+    end
+
+    def serializar_fila_libro(fila)
+      {
+        id: fila.read_attribute('detalle_id'),
+        fecha: fila.read_attribute('fecha'),
+        asiento: {
+          id: fila.read_attribute('asiento_id'), codigo: fila.read_attribute('asiento_codigo'),
+          tipo: fila.read_attribute('asiento_tipo'), comentario: fila.read_attribute('comentario')
+        },
+        cuenta: {
+          id: fila.read_attribute('cuenta_id'), codigo: fila.read_attribute('cuenta_codigo'),
+          descripcion: fila.read_attribute('cuenta_descripcion'), activa: fila.read_attribute('cuenta_activa'),
+          cuenta_control: {
+            id: fila.read_attribute('cuenta_control_id'), codigo: fila.read_attribute('cuenta_control_codigo'),
+            descripcion: fila.read_attribute('cuenta_control_descripcion'), activa: fila.read_attribute('cuenta_control_activa')
+          }
+        },
+        entidad_type: fila.read_attribute('entidad_type'), entidad_id: fila.read_attribute('entidad_id'),
+        debito: decimal(fila.read_attribute('debito').to_d), credito: decimal(fila.read_attribute('credito').to_d),
+        saldo_acumulado: decimal(fila.read_attribute('saldo_acumulado').to_d)
+      }
+    end
+
+    def serializar_cuenta(fila)
+      {
+        id: fila.cuenta_contable_auxiliar_id,
+        codigo: fila.cuenta_codigo,
+        descripcion: fila.cuenta_descripcion,
+        activa: fila.cuenta_activa,
+        cuenta_control: {
+          id: fila.cuenta_control_id, codigo: fila.cuenta_control_codigo,
+          descripcion: fila.cuenta_control_descripcion, activa: fila.cuenta_control_activa
+        }
+      }
+    end
+
+    def serializar_filtros(filtros)
+      {
+        periodo_fiscal_id: filtros[:periodo_fiscal]&.id,
+        desde: filtros[:desde], hasta: filtros[:hasta],
+        cuenta_contable_id: filtros[:cuenta_contable_id],
+        entidad_type: filtros[:entidad_type], entidad_id: filtros[:entidad_id]
+      }
+    end
+
+    def metadata_paginacion(total, filtros)
+      { page: filtros[:page], per_page: filtros[:per_page], total_registros: total, total_paginas: (total.to_f / filtros[:per_page]).ceil }
+    end
+
+    def parsear_fecha!(value, nombre)
+      Date.iso8601(value.to_s)
+    rescue ArgumentError, TypeError
+      raise ErrorConsulta, "La fecha #{nombre} debe tener formato YYYY-MM-DD."
+    end
+
+    def entero_positivo!(value, nombre)
+      entero = Integer(value.to_s, 10)
+      raise ErrorConsulta, "#{nombre} debe ser mayor que cero." unless entero.positive?
+      entero
+    rescue ArgumentError, TypeError
+      raise ErrorConsulta, "#{nombre} debe ser un entero válido."
+    end
+
+    def decimal(value)
+      value.to_d.round(6, BigDecimal::ROUND_HALF_UP).to_s('F')
+    end
+  end
+end

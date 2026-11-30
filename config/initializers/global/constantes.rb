@@ -406,7 +406,7 @@ STATUS_VALIDOS = [ STATUS.active, STATUS.disable, STATUS.delete, STATUS.pending,
 # ]
 G_CATALOGO_DEFAULT = [
   # 1
-  {descripcion: "ACTIVOS",              origen: "D", tipo: "R", cuentas_contables: [
+  {descripcion: "ACTIVOS",              origen: "D", tipo: "R", clasificacion_financiera: { balance_categoria: "activo" }, cuentas_contables: [
     { descripcion: "EFECTIVO CAJA Y BANCO",                        is_control: true, origen: "D", tipo: "R", cuentas_contables: [
       { descripcion: "EFECTIVO EN CAJA",                                    is_control: true, origen: "D", tipo: "R" },
       { descripcion: "EFECTIVO EN BANCO MONEDA NACIONAL",                   is_control: true, origen: "D", tipo: "R" },
@@ -423,7 +423,7 @@ G_CATALOGO_DEFAULT = [
       { descripcion: "EQUIPO DE COMPUTACION Y COMUNICACION",                is_control: true, origen: "D", tipo: "R", cuentas_contables: [] },
       { descripcion: "EQUIPOS DE TRANSPORTE",                               is_control: true, origen: "D", tipo: "R", cuentas_contables: [] },
       { descripcion: "EQUIPOS DE ELECTRICIDAD",                             is_control: true, origen: "D", tipo: "R", cuentas_contables: [] },
-      { descripcion: "DEPRECIACION ACUMULADA",                              is_control: true, origen: "C", tipo: "R", cuentas_contables: [] },
+      { descripcion: "DEPRECIACION ACUMULADA",                              is_control: true, origen: "C", tipo: "R", clasificacion_financiera: { balance_categoria: "contraactivo" }, cuentas_contables: [] },
     ]},
     { descripcion: "ACTIVOS DIFERIDOS",                            is_control: true, origen: "D", tipo: "R", cuentas_contables: [
       { descripcion: "GASTOS PAGADOS POR ANTICIPADO",                       is_control: true, origen: "D", tipo: "R", cuentas_contables: [] },
@@ -432,7 +432,7 @@ G_CATALOGO_DEFAULT = [
   ]},
 
   # 2
-  {descripcion: "PASIVOS",              origen: "C", tipo: "R", cuentas_contables: [
+  {descripcion: "PASIVOS",              origen: "C", tipo: "R", clasificacion_financiera: { balance_categoria: "pasivo" }, cuentas_contables: [
     { descripcion: "CUENTAS POR PAGAR",                            is_control: true, origen: "C", tipo: "R", cuentas_contables: [
       { descripcion: "CUENTAS POR PAGAR PROVEEDORES MONEDA NACIONAL",       is_control: true, origen: "C", tipo: "R", cuentas_contables: [] },
       { descripcion: "CUENTAS POR PAGAR PROVEEDORES MONEDA EXTRANJERA",     is_control: true, origen: "C", tipo: "R", cuentas_contables: [] },
@@ -453,27 +453,27 @@ G_CATALOGO_DEFAULT = [
   ]},
 
   # 3
-  {descripcion: "CAPITAL SOCIAL",       origen: "C", tipo: "R", cuentas_contables: [
+  {descripcion: "CAPITAL SOCIAL",       origen: "C", tipo: "R", clasificacion_financiera: { balance_categoria: "patrimonio" }, cuentas_contables: [
     { descripcion: "CAPITAL SUSCRITO Y PAGADO",                    is_control: true, origen: "C", tipo: "R", cuentas_contables: [] },
     { descripcion: "GANANCIA Y/O PERDIDA",                         is_control: true, origen: "C", tipo: "R", cuentas_contables: [] },
     { descripcion: "GANANCIA ACUMULADA",                           is_control: true, origen: "C", tipo: "R", cuentas_contables: [] },
   ]},
 
   # 4
-  {descripcion: "VENTAS",               origen: "C", tipo: "N", cuentas_contables: [
+  {descripcion: "VENTAS",               origen: "C", tipo: "N", clasificacion_financiera: { estado_resultados_categoria: "ingreso" }, cuentas_contables: [
     { descripcion: "VENTAS GENERALES",                             is_control: true, origen: "C", tipo: "N", cuentas_contables: [] },
-    { descripcion: "DESCUENTOS SOBRE VENTAS GENERALES",            is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
+    { descripcion: "DESCUENTOS SOBRE VENTAS GENERALES",            is_control: true, origen: "D", tipo: "N", clasificacion_financiera: { estado_resultados_categoria: "contraingreso" }, cuentas_contables: [] },
 		]},
 
 		# 5
-		{descripcion: "COSTO DE VENTAS",      origen: "D", tipo: "N", cuentas_contables: [
+		{descripcion: "COSTO DE VENTAS",      origen: "D", tipo: "N", clasificacion_financiera: { estado_resultados_categoria: "costo" }, cuentas_contables: [
 			{ descripcion: "COSTO DE VENTAS GENERALES",                    is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
 			{ descripcion: "COMPRAS GENERALES",                            is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
-			{ descripcion: "DESCUENTOS SOBRE COMPRAS GENERALES",            is_control: true, origen: "C", tipo: "N", cuentas_contables: [] },
+			{ descripcion: "DESCUENTOS SOBRE COMPRAS GENERALES",            is_control: true, origen: "C", tipo: "N", clasificacion_financiera: { estado_resultados_categoria: "contracosto" }, cuentas_contables: [] },
   ]},
 
   # 6
-  {descripcion: "GASTOS",               origen: "D", tipo: "N", cuentas_contables: [
+  {descripcion: "GASTOS",               origen: "D", tipo: "N", clasificacion_financiera: { estado_resultados_categoria: "gasto" }, cuentas_contables: [
     { descripcion: "GASTOS ADMINISTRATIVOS",                       is_control: true, origen: "D", tipo: "N", cuentas_contables: [
       { descripcion: "GASTOS DE PERSONAL ADMINISTRATIVO",                   is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
       { descripcion: "HONORARIOS",                                          is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
@@ -499,7 +499,7 @@ G_CATALOGO_DEFAULT = [
       { descripcion: "MATERIAL GASTABLE PARA VENTA",                        is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
       { descripcion: "DIVERSOS VENTAS",                                     is_control: true, origen: "D", tipo: "N", cuentas_contables: [] },
     ]},
-    { descripcion: "GASTOS FINANCIEROS",                           is_control: true, origen: "D", tipo: "N", cuentas_contables: [] }
+    { descripcion: "GASTOS FINANCIEROS",                           is_control: true, origen: "D", tipo: "N", clasificacion_financiera: { estado_resultados_categoria: "gasto_financiero" }, cuentas_contables: [] }
   ]},
 
 ]

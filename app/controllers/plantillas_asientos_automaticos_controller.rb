@@ -61,6 +61,15 @@ class PlantillasAsientosAutomaticosController < ApplicationController
 
   def preview
     body = preview_body_params
+    if body[:recibos_ingreso_id].present?
+      recibo = RecibosIngreso.includes(:cliente, :tipo_factura, :metodos_de_pago, detalle_recibos: :cabecera_factura)
+        .find_by(id: body.fetch(:recibos_ingreso_id))
+      return render_recibo_no_disponible unless recibo
+      return render_recibo_no_disponible unless usuario_autorizado?('recibo_ingreso', 'read_one')
+
+      return render json: { data: previsualizador.previsualizar_recibo(plantilla: @plantilla, recibo: recibo), msg: [] }, status: :ok
+    end
+
     factura = CabeceraFactura.includes(:tipo_factura, :cliente, :suplidor, :detalle_facturas).find_by(id: body.fetch(:cabecera_factura_id))
     return render_factura_no_disponible unless factura
 
@@ -72,10 +81,28 @@ class PlantillasAsientosAutomaticosController < ApplicationController
       return render_factura_no_disponible
     end
 
-    previsualizador.evento_key_para!(factura)
-    render json: { data: previsualizador.previsualizar(plantilla: @plantilla, factura: factura), msg: [] }, status: :ok
+    evento_key = previsualizador.evento_key_para!(factura)
+    opciones = if @plantilla.key == 'factura_venta_costo_ventas'
+      return render_factura_no_disponible unless %w[factura_venta_credito factura_venta_contado].include?(evento_key)
+      {
+        evento_key_override: @plantilla.key,
+        importes_por_detalle: Inventario::SalidaValorizada.importes_por_detalle!(factura: factura)
+      }
+    elsif Inventario::FuenteAsientoInventarioCompra::EVENTOS_COMPRA.include?(evento_key) &&
+        Inventario::FuenteAsientoInventarioCompra.rol_configurado?(@plantilla)
+      {
+        importes_por_detalle: Inventario::FuenteAsientoInventarioCompra.importes_por_detalle!(
+          factura: factura,
+          detalles: factura.detalle_facturas.includes(:articulo).to_a
+        )
+      }
+    else
+      {}
+    end
+    render json: { data: previsualizador.previsualizar(plantilla: @plantilla, factura: factura, **opciones), msg: [] }, status: :ok
   rescue ActionController::ParameterMissing, Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
-    Contabilidad::AsientosAutomaticos::CuentaNoResueltaError => error
+    Contabilidad::AsientosAutomaticos::CuentaNoResueltaError, Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
+    Inventario::SalidaValorizada::Error, Inventario::FuenteAsientoInventarioCompra::Error => error
     render_error(error)
   end
 
@@ -111,14 +138,23 @@ class PlantillasAsientosAutomaticosController < ApplicationController
     render json: { data: nil, msg: ['No se encontró la factura solicitada.'] }, status: :not_found
   end
 
+  def render_recibo_no_disponible
+    render json: { data: nil, msg: ['No se encontró el recibo solicitado.'] }, status: :not_found
+  end
+
   def preview_body_params
     body_keys = request.request_parameters.keys.map(&:to_s)
     query_keys = request.query_parameters.keys.map(&:to_s)
-    extras = (body_keys - %w[cabecera_factura_id]) + query_keys
-    raise ActionController::ParameterMissing, 'Solo se permite enviar cabecera_factura_id.' if extras.any?
+    allowed = %w[cabecera_factura_id recibos_ingreso_id]
+    extras = (body_keys - allowed) + query_keys
+    raise ActionController::ParameterMissing, 'Solo se permite enviar cabecera_factura_id o recibos_ingreso_id.' if extras.any?
 
-    params.permit(:cabecera_factura_id).tap do |permitidos|
-      raise ActionController::ParameterMissing, :cabecera_factura_id if permitidos[:cabecera_factura_id].blank?
+    params.permit(*allowed).tap do |permitidos|
+      factura_id = permitidos[:cabecera_factura_id]
+      recibo_id = permitidos[:recibos_ingreso_id]
+      if factura_id.blank? == recibo_id.blank?
+        raise ActionController::ParameterMissing, 'Debe enviar exactamente un ID de factura o recibo.'
+      end
     end
   end
 

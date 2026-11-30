@@ -1,10 +1,24 @@
 class LineaPlantillaAsientoAutomatico < ApplicationRecord
   self.table_name = 'lineas_plantillas_asientos_automaticos'
 
-  SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada].freeze
+  SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
-  AMBITOS_VALIDOS = %w[documento detalle].freeze
-  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta].freeze
+  AMBITOS_VALIDOS = %w[documento detalle pago aplicacion].freeze
+  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+  ROLES_CONTABLES_POR_EVENTO = {
+    'factura_compra' => { 'inventario' => 'inventario' },
+    'factura_compra_contado_efectivo' => { 'inventario' => 'inventario' },
+    'factura_compra_credito_extranjera' => { 'inventario' => 'inventario' },
+    'factura_venta_credito' => { 'ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas' },
+    'factura_venta_contado' => { 'ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas' },
+    'factura_venta_costo_ventas' => { 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
+    'conduce_independiente_costo_diferido' => { 'mercancia_entregada_no_facturada' => 'mercancia_entregada_no_facturada', 'inventario' => 'inventario' },
+    'factura_venta_costo_conduce_independiente' => { 'costo_ventas' => 'costo_ventas', 'mercancia_entregada_no_facturada' => 'mercancia_entregada_no_facturada' },
+    'factura_venta_costo_conduce_independiente_directo' => { 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
+    'regularizacion_faltante_compra' => { 'costo_ventas_faltante' => 'costo_ventas', 'inventario_compra_fuente' => 'inventario' },
+    'nota_credito_venta' => { 'ingreso_ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas', 'itbis_ventas' => 'itbis_ventas', 'cuenta_por_cobrar' => 'cuenta_por_cobrar', 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
+    'nota_credito_reversion_regularizacion_faltante' => { 'inventario' => 'inventario', 'costo_ventas' => 'costo_ventas' }
+  }.freeze
 
   belongs_to :plantilla_asiento_automatico, inverse_of: :lineas_plantillas_asientos_automaticos
   belongs_to :cuenta_contable, optional: true
@@ -21,6 +35,116 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   validate :plantilla_editable
   before_destroy :proteger_destruccion
 
+  def rol_contable_semantico(evento_key = plantilla_asiento_automatico&.key)
+    evento = evento_key.to_s
+    if evento == 'transferencia_inventario_produccion' && ambito == 'detalle' &&
+       selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'inventario'
+      return 'inventario_terminado' if lado == 'debito' && importe_key == 'wac_producto_terminado'
+      return 'inventario_ingrediente' if lado == 'credito' && importe_key == 'wac_ingrediente'
+    end
+    if ambito == 'detalle' && selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo'
+      rol = ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
+      return rol if rol
+    end
+
+    if evento == 'factura_venta_costo_ventas' && ambito == 'detalle' && selector_tipo == 'cuenta_fija' && importe_key == 'valor_funcional'
+      return lado == 'debito' ? 'costo_ventas' : 'inventario' if %w[debito credito].include?(lado)
+    end
+
+    if evento == 'conduce_independiente_costo_diferido' && ambito == 'detalle' && importe_key == 'valor_funcional'
+      return 'mercancia_entregada_no_facturada' if lado == 'debito' && selector_tipo == 'cuenta_fija'
+      return 'inventario' if lado == 'credito' && selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'inventario'
+    end
+
+    if evento == 'factura_venta_costo_conduce_independiente' && ambito == 'documento' && importe_key == 'valor_funcional'
+      return 'costo_ventas' if lado == 'debito' && selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'costo_ventas'
+      return 'mercancia_entregada_no_facturada' if lado == 'credito' && selector_tipo == 'cuenta_origen' && selector_key == 'mercancia_entregada_no_facturada'
+    end
+
+    if evento == 'factura_venta_costo_conduce_independiente_directo' && ambito == 'documento' && importe_key == 'valor_funcional'
+      return 'costo_ventas' if lado == 'debito' && selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'costo_ventas'
+      return 'inventario' if lado == 'credito' && selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'inventario'
+    end
+
+    if evento == 'regularizacion_faltante_compra' && ambito == 'documento' && selector_tipo == 'cuenta_origen' && importe_key == 'valor_funcional'
+      return 'costo_ventas' if lado == 'debito' && selector_key == 'costo_ventas_faltante'
+      return 'inventario' if lado == 'credito' && selector_key == 'inventario_compra_fuente'
+    end
+
+    if %w[factura_venta_credito factura_venta_contado].include?(evento) && ambito == 'detalle' && selector_tipo == 'cuenta_fija'
+      return 'descuento_ventas' if importe_key == 'descuento_valor' && lado == 'debito'
+      return 'ingreso_ventas' if %w[base_neta base_bruta].include?(importe_key) && lado == 'credito'
+    end
+
+    if %w[factura_venta_credito factura_venta_contado].include?(evento) && ambito == 'documento' && importe_key == 'itbis'
+      return 'itbis_ventas'
+    end
+
+    if evento == 'factura_venta_credito' && ambito == 'documento' && importe_key == 'total' &&
+       selector_tipo == 'entidad_configurada' && selector_entidad == 'cliente' && selector_key == 'cobrar'
+      return 'cuenta_por_cobrar'
+    end
+
+    if evento == 'recibo_ingreso' && ambito == 'aplicacion' &&
+       selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_cobrar'
+      return 'cuenta_por_cobrar'
+    end
+
+    if evento == 'nota_credito_venta' && ambito == 'detalle' && selector_tipo == 'cuenta_origen'
+      return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
+    end
+    if evento == 'nota_credito_reversion_regularizacion_faltante' && ambito == 'documento' &&
+       selector_tipo == 'cuenta_origen' && importe_key == 'valor_funcional'
+      return selector_key.to_s if %w[inventario costo_ventas].include?(selector_key.to_s)
+    end
+
+    nil
+  end
+
+  def error_rol_contable_semantico
+    rol = rol_contable_semantico
+    return nil unless rol
+
+    lado_esperado = if plantilla_asiento_automatico&.key == 'transferencia_inventario_produccion'
+      { 'inventario_terminado' => 'debito', 'inventario_ingrediente' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'nota_credito_venta'
+      {
+        'ingreso_ventas' => 'debito',
+        'descuento_ventas' => 'credito',
+        'itbis_ventas' => 'debito',
+        'cuenta_por_cobrar' => 'credito',
+        'costo_ventas' => 'credito',
+        'inventario' => 'debito'
+      }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante'
+      { 'inventario' => 'debito', 'costo_ventas' => 'credito' }.fetch(rol)
+    elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) && rol == 'inventario'
+      'debito'
+    elsif rol == 'cuenta_por_cobrar' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
+      'credito'
+    elsif plantilla_asiento_automatico&.key == 'conduce_independiente_costo_diferido'
+      { 'mercancia_entregada_no_facturada' => 'debito', 'inventario' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'factura_venta_costo_conduce_independiente'
+      { 'costo_ventas' => 'debito', 'mercancia_entregada_no_facturada' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'factura_venta_costo_conduce_independiente_directo'
+      { 'costo_ventas' => 'debito', 'inventario' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'regularizacion_faltante_compra'
+      { 'costo_ventas' => 'debito', 'inventario' => 'credito' }.fetch(rol)
+    else
+      {
+        'ingreso_ventas' => 'credito',
+        'descuento_ventas' => 'debito',
+        'itbis_ventas' => 'credito',
+        'costo_ventas' => 'debito',
+        'inventario' => 'credito',
+        'cuenta_por_cobrar' => 'debito'
+      }.fetch(rol)
+    end
+    return nil if lado == lado_esperado
+
+    "La línea #{orden} debe ser #{lado_esperado} para el rol contable #{rol}."
+  end
+
   private
 
   def importe_key_permitido
@@ -30,13 +154,94 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   end
 
   def selector_completo
+    if %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) &&
+        selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'inventario'
+      errors.add(:ambito, 'debe ser detalle para evidenciar el débito de inventario de cada compra.') unless ambito == 'detalle'
+      errors.add(:lado, 'debe ser débito para evidenciar el inventario adquirido.') unless lado == 'debito'
+      errors.add(:importe_key, 'debe ser valor_funcional del movimiento WAC de compra.') unless importe_key == 'valor_funcional'
+      errors.add(:omitir_si_cero, 'debe estar activo para omitir servicios y líneas sin entrada WAC.') unless omitir_si_cero == true
+    end
     if ambito == 'detalle' && selector_tipo == 'entidad_configurada' && selector_entidad != 'articulo'
       errors.add(:selector_entidad, 'debe ser artículo para líneas por detalle.')
+    end
+    if ambito == 'pago' && selector_tipo != 'cuenta_forma_pago'
+      errors.add(:selector_tipo, 'debe mapear una forma de pago cuando el ámbito es pago.')
+    end
+    if ambito != 'pago' && selector_tipo == 'cuenta_forma_pago'
+      errors.add(:selector_tipo, 'solo se puede usar con el ámbito pago.')
+    end
+    if ambito == 'pago' && importe_key != 'monto_pago'
+      errors.add(:importe_key, 'debe ser monto_pago para líneas por forma de pago.')
+    end
+    if ambito != 'pago' && importe_key == 'monto_pago'
+      errors.add(:importe_key, 'solo se puede usar con el ámbito pago.')
+    end
+    if ambito == 'pago' && omitir_si_cero != true
+      errors.add(:omitir_si_cero, 'debe estar activo para líneas por forma de pago que no aparezcan en la factura.')
+    end
+    if ambito == 'aplicacion' && plantilla_asiento_automatico&.key != 'recibo_ingreso'
+      errors.add(:ambito, 'solo se puede usar con la plantilla de recibos de ingreso.')
+    end
+    if ambito == 'aplicacion' && !%w[deposito mora].include?(importe_key)
+      errors.add(:importe_key, 'debe ser depósito o mora para una aplicación de recibo.')
+    end
+    if ambito != 'aplicacion' && %w[deposito mora].include?(importe_key)
+      errors.add(:importe_key, 'solo se puede usar con el ámbito de aplicación de recibos.')
+    end
+    if ambito == 'aplicacion' && importe_key == 'deposito'
+      errors.add(:selector_tipo, 'debe resolver la cuenta histórica de CxC para el depósito.') unless selector_tipo == 'cuenta_origen'
+      errors.add(:selector_key, 'debe ser cuenta_por_cobrar para resolver la deuda original.') unless selector_key == 'cuenta_por_cobrar'
+      errors.add(:lado, 'debe acreditar la CxC de la factura.') unless lado == 'credito'
+      errors.add(:omitir_si_cero, 'debe omitirse cuando la aplicación no liquida CxC.') unless omitir_si_cero == true
+      errors.add(:cuenta_contable, 'no aplica para la cuenta histórica de origen.') if cuenta_contable_id.present?
+      errors.add(:configuracion_entidad_cuenta, 'no aplica para la cuenta histórica de origen.') if configuracion_entidad_cuenta_id.present?
+    end
+    if ambito == 'aplicacion' && importe_key == 'mora'
+      errors.add(:selector_tipo, 'debe seleccionar una cuenta fija para mora.') unless selector_tipo == 'cuenta_fija'
+      errors.add(:lado, 'debe acreditar el ingreso de mora.') unless lado == 'credito'
+      errors.add(:omitir_si_cero, 'debe omitirse cuando el recibo no cobra mora.') unless omitir_si_cero == true
+    end
+    if selector_tipo == 'cuenta_origen' && ambito != 'aplicacion'
+      permitido_nota = plantilla_asiento_automatico&.key == 'nota_credito_venta' && ambito == 'detalle' &&
+        %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar costo_ventas inventario].include?(selector_key)
+      permitido_reclasificacion = plantilla_asiento_automatico&.key == 'factura_venta_costo_conduce_independiente' && ambito == 'documento' && selector_key == 'mercancia_entregada_no_facturada'
+      permitido_regularizacion = plantilla_asiento_automatico&.key == 'regularizacion_faltante_compra' && ambito == 'documento' &&
+        %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
+      permitido_reversa_regularizacion = plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante' &&
+        ambito == 'documento' && %w[inventario costo_ventas].include?(selector_key)
+      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos, notas de crédito, reclasificaciones o regularizaciones explícitas.') unless permitido_nota || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion
+      if permitido_regularizacion
+        errors.add(:selector_key, 'debe identificar COGS histórico del faltante o inventario histórico de la compra.') unless
+          %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
+        errors.add(:importe_key, 'debe ser valor_funcional para usar la cuenta histórica del tramo.') unless importe_key == 'valor_funcional'
+        errors.add(:cuenta_contable, 'no se puede enviar una cuenta fija para un snapshot histórico.') if cuenta_contable_id.present?
+        errors.add(:configuracion_entidad_cuenta, 'no aplica para una cuenta histórica de origen.') if configuracion_entidad_cuenta_id.present?
+        errors.add(:omitir_si_cero, 'debe permanecer desactivado para exigir las dos líneas del posting.') unless omitir_si_cero == false
+      end
+      if permitido_reversa_regularizacion
+        errors.add(:importe_key, 'debe ser valor_funcional para usar los snapshots históricos de la reversa parcial.') unless importe_key == 'valor_funcional'
+        errors.add(:cuenta_contable, 'no se puede enviar una cuenta fija para un snapshot histórico.') if cuenta_contable_id.present?
+        errors.add(:configuracion_entidad_cuenta, 'no aplica para una cuenta histórica de origen.') if configuracion_entidad_cuenta_id.present?
+        errors.add(:omitir_si_cero, 'debe permanecer desactivado para exigir las dos líneas del posting.') unless omitir_si_cero == false
+      end
+    end
+    if ambito == 'detalle' && plantilla_asiento_automatico&.key == 'nota_credito_venta' && selector_tipo != 'cuenta_origen'
+      errors.add(:selector_tipo, 'debe seleccionar la cuenta histórica de la factura para notas de crédito.')
+    end
+    if plantilla_asiento_automatico&.key == 'nota_credito_venta' && importe_key != 'valor_funcional'
+      errors.add(:importe_key, 'debe ser valor_funcional para invertir el importe histórico de la factura.')
     end
 
     case selector_tipo
     when 'cuenta_fija'
       errors.add(:cuenta_contable, 'debe ser una cuenta activa y auxiliar.') unless cuenta_contable&.estado && !cuenta_contable.is_control
+      if plantilla_asiento_automatico&.key == 'conduce_independiente_costo_diferido'
+        control = cuenta_contable&.cuenta_control
+        elegible = cuenta_contable&.estado? && cuenta_contable.is_control == false &&
+          control&.estado? && control.is_control && cuenta_contable.grupo_cuenta&.estado? &&
+          cuenta_contable.grupo_cuenta.grupo.to_i == 1 && control.grupo_cuenta_id == cuenta_contable.grupo_cuenta_id
+        errors.add(:cuenta_contable, 'debe ser una auxiliar activa elegida por la empresa dentro del grupo 1 (activo), con control activo.') unless elegible
+      end
       errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas fijas.') if configuracion_entidad_cuenta_id.present?
     when 'entidad_configurada'
       errors.add(:selector_entidad, 'es obligatorio para una cuenta configurada por entidad.') if selector_entidad.blank?
@@ -44,6 +249,14 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:configuracion_entidad_cuenta, 'debe corresponder a la entidad y clave seleccionadas.') unless
         configuracion_entidad_cuenta&.entidad == selector_entidad && configuracion_entidad_cuenta&.key == selector_key
       errors.add(:cuenta_contable, 'no aplica para cuentas configuradas por entidad.') if cuenta_contable_id.present?
+    when 'cuenta_forma_pago'
+      errors.add(:selector_key, 'debe indicar una forma de pago válida.') unless MetodoDePago::FORMAS_PERMITIDAS.include?(selector_key)
+      errors.add(:cuenta_contable, 'debe ser una cuenta auxiliar activa con cuenta control.') unless cuenta_contable&.estado && !cuenta_contable.is_control && cuenta_contable.cuenta_control_id.present?
+      errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas de formas de pago.') if configuracion_entidad_cuenta_id.present?
+    when 'cuenta_origen'
+      errors.add(:selector_key, 'debe identificar el rol contable de la cuenta original.') if selector_key.blank?
+      errors.add(:cuenta_contable, 'no aplica para cuentas tomadas del documento origen.') if cuenta_contable_id.present?
+      errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas tomadas del documento origen.') if configuracion_entidad_cuenta_id.present?
     end
   end
 

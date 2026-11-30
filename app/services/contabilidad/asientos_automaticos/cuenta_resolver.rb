@@ -10,11 +10,13 @@ module Contabilidad
       }.freeze
 
       def resolver(linea, contexto)
-        cuenta, entidad_cuenta = case linea.selector_tipo
-        when 'cuenta_fija'
-          [linea.cuenta_contable, nil]
+        cuenta, entidad_cuenta, cuenta_comun = case linea.selector_tipo
+        when 'cuenta_fija', 'cuenta_forma_pago'
+          [linea.cuenta_contable, nil, false]
         when 'entidad_configurada'
           resolver_entidad(linea, contexto)
+        when 'cuenta_origen'
+          resolver_cuenta_origen(linea, contexto)
         else
           raise CuentaNoResueltaError, "Selector de cuenta desconocido: #{linea.selector_tipo}."
         end
@@ -23,7 +25,7 @@ module Contabilidad
           raise CuentaNoResueltaError, "No se resolvió una cuenta auxiliar activa para la línea #{linea.orden}."
         end
 
-        { cuenta: cuenta, entidad_cuenta: entidad_cuenta }
+        { cuenta: cuenta, entidad_cuenta: entidad_cuenta, cuenta_comun: cuenta_comun == true || entidad_cuenta&.is_comun == true }
       end
 
       private
@@ -45,7 +47,120 @@ module Contabilidad
           raise CuentaNoResueltaError, "No existe una cuenta configurada para #{linea.selector_entidad} (#{linea.selector_key})."
         end
 
-        [entidad_cuenta.cuenta_contable, entidad_cuenta]
+        [entidad_cuenta.cuenta_contable, entidad_cuenta, entidad_cuenta.is_comun]
+      end
+
+      def resolver_cuenta_origen(linea, contexto)
+        if linea.plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante'
+          return resolver_cuenta_snapshot_reversion_faltante(linea, contexto)
+        end
+        if linea.plantilla_asiento_automatico&.key == 'regularizacion_faltante_compra'
+          return resolver_cuenta_origen_regularizacion(linea, contexto)
+        end
+
+        if linea.plantilla_asiento_automatico&.key == 'factura_venta_costo_conduce_independiente' &&
+            linea.selector_key == 'mercancia_entregada_no_facturada'
+          asignacion = contexto[:asignacion_conduce_factura] || contexto['asignacion_conduce_factura']
+          unless asignacion.is_a?(AsignacionConduceFactura) && asignacion.persisted? && asignacion.cuenta_contable_transitoria_id.present?
+            raise CuentaNoResueltaError, "La línea #{linea.orden} requiere una asignación persistida con cuenta transitoria histórica."
+          end
+          return [asignacion.cuenta_contable_transitoria, nil, false]
+        end
+
+        factura = contexto[:factura_origen] || contexto['factura_origen']
+        unless factura.is_a?(CabeceraFactura) && factura.persisted?
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere una factura de origen persistida."
+        end
+
+        unless linea.selector_key == 'cuenta_por_cobrar'
+          raise CuentaNoResueltaError, "El rol de cuenta de origen #{linea.selector_key} no está permitido para recibos."
+        end
+
+        contabilizacion = ContabilizacionAutomatica.find_by(
+          evento_key: 'factura_venta_credito',
+          origen_type: 'CabeceraFactura',
+          origen_id: factura.id,
+          revision: 1,
+          estado: 'procesada'
+        )
+        asiento = contabilizacion&.cabeza_asiento_contable
+        unless asiento&.persisted?
+          raise CuentaNoResueltaError, "La factura #{factura.id} no tiene una contabilización de crédito procesada; no se puede liquidar CxC automáticamente."
+        end
+
+        detalles = asiento.detalles_asientos_contables.where(rol_contable: linea.selector_key).to_a
+        unless detalles.one? && detalles.first.valor_debito.present? && detalles.first.valor_credito.blank?
+          raise CuentaNoResueltaError, "La factura #{factura.id} no tiene una única línea histórica de CxC identificable."
+        end
+
+        detalle = detalles.first
+        cuenta = CuentaContable.find_by(id: detalle.cuenta_contable_auxiliar_id)
+        unless cuenta
+          raise CuentaNoResueltaError, "La cuenta histórica de CxC de la factura #{factura.id} no existe."
+        end
+
+        [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_origen_regularizacion(linea, contexto)
+        case linea.selector_key
+        when 'costo_ventas_faltante'
+          faltante = contexto[:faltante_inventario_valorizado] || contexto['faltante_inventario_valorizado']
+          unless faltante.is_a?(FaltanteInventarioValorizado) && faltante.persisted? &&
+              faltante.contabilidad_habilitada_snapshot == true && faltante.cuenta_contable_costo_ventas_id.present?
+            raise CuentaNoResueltaError, "La línea #{linea.orden} requiere un faltante persistido con snapshot histórico de COGS."
+          end
+          cuenta = CuentaContable.find_by(id: faltante.cuenta_contable_costo_ventas_id)
+          control = CuentaContable.find_by(id: faltante.cuenta_contable_costo_ventas_control_id)
+          unless cuenta&.estado && !cuenta.is_control && cuenta.cuenta_control_id == control&.id &&
+              control&.estado && control.is_control && cuenta.grupo_cuenta&.grupo.to_i == 5 && control.grupo_cuenta&.grupo.to_i == 5
+            raise CuentaNoResueltaError, 'La cuenta COGS histórica del faltante ya no está activa o no es una auxiliar válida del grupo 5.'
+          end
+          [cuenta, nil, faltante.cuenta_comun_costo_ventas_snapshot == true]
+        when 'inventario_compra_fuente'
+          fuente = contexto[:fuente_asiento_inventario_compra] || contexto['fuente_asiento_inventario_compra']
+          unless fuente.is_a?(FuenteAsientoInventarioCompra) && fuente.persisted? &&
+              fuente.movimiento_inventario_valorizado&.tipo == 'compra' && fuente.movimiento_inventario_valorizado&.direccion == 'entrada'
+            raise CuentaNoResueltaError, "La línea #{linea.orden} requiere una fuente contable de compra persistida."
+          end
+          cuenta = CuentaContable.find_by(id: fuente.cuenta_contable_auxiliar_id)
+          control = CuentaContable.find_by(id: fuente.cuenta_contable_control_id)
+          unless cuenta&.estado && !cuenta.is_control && cuenta.cuenta_control_id == control&.id &&
+              control&.estado && control.is_control && cuenta.grupo_cuenta&.grupo.to_i == 1 && control.grupo_cuenta&.grupo.to_i == 1
+            raise CuentaNoResueltaError, 'La cuenta de inventario histórica de la compra ya no está activa o no es una auxiliar válida del grupo 1.'
+          end
+          detalle = fuente.detalle_asiento_contable
+          [cuenta, nil, detalle&.cuenta_comun == true]
+        else
+          raise CuentaNoResueltaError, "La cuenta origen #{linea.selector_key} no está permitida para la regularización de faltantes."
+        end
+      end
+
+      def resolver_cuenta_snapshot_reversion_faltante(linea, contexto)
+        reversion = contexto[:reversion_asignacion_regularizacion_faltante] || contexto['reversion_asignacion_regularizacion_faltante']
+        unless reversion.is_a?(ReversionAsignacionRegularizacionFaltante) && reversion.persisted? &&
+            reversion.estado == 'pendiente' && ReversionAsignacionRegularizacionFaltante::HABILITADA &&
+            Thread.current[ReversionAsignacionRegularizacionFaltante::CONTEXTO_OPERATIVO_KEY] == true &&
+            Thread.current[ReversionAsignacionRegularizacionFaltante::LOCK_GLOBAL_KEY] == true
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere una reversa parcial pendiente y autorizada."
+        end
+
+        cuenta_id, grupo, lado_esperado = case linea.selector_key.to_s
+        when 'inventario' then [reversion.cuenta_contable_inventario_id, 1, 'debito']
+        when 'costo_ventas' then [reversion.cuenta_contable_costo_ventas_id, 5, 'credito']
+        else
+          raise CuentaNoResueltaError, "El snapshot #{linea.selector_key} no está permitido para la reversa parcial."
+        end
+        unless linea.lado == lado_esperado
+          raise CuentaNoResueltaError, "El rol #{linea.selector_key} debe ser #{lado_esperado}."
+        end
+        cuenta = CuentaContable.find_by(id: cuenta_id)
+        control = CuentaContable.find_by(id: cuenta&.cuenta_control_id)
+        unless cuenta&.estado? && cuenta.is_control == false && control&.estado? && control.is_control == true &&
+            cuenta.grupo_cuenta&.grupo.to_i == grupo && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+          raise CuentaNoResueltaError, "La cuenta histórica de #{linea.selector_key} ya no está activa o pertenece a otro grupo."
+        end
+        [cuenta, nil, false]
       end
     end
   end

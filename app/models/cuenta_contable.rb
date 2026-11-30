@@ -5,6 +5,8 @@ class CuentaContable < ApplicationRecord
   attribute :cuentas_contables
   validates :descripcion,               presence: { message: "Descripción no puede estar vacío" }, uniqueness: { scope: [:estado, :nivel, :cuenta_control], case_sensitive: false, message: ->(object, data) { "La cuenta #{object.descripcion} ya está registrada" } }, if: :estado
   validates :is_control,               inclusion: { in: [ true, false ], :message => "Debe de especificar si es control o auxiliar." }
+  validate :bloquear_cambio_estructura_o_tipo_con_asientos_validados,
+    if: -> { persisted? && (will_save_change_to_cuenta_control_id? || will_save_change_to_tipo? || will_save_change_to_origen?) }
 
   # ============================================================================================================================================
 
@@ -261,5 +263,39 @@ class CuentaContable < ApplicationRecord
 
     res_valid.set_data array_valid
     return res_valid
+  end
+
+  private
+
+  def bloquear_cambio_estructura_o_tipo_con_asientos_validados
+    return unless persisted?
+
+    sql = self.class.sanitize_sql_array([<<~SQL.squish, id])
+      WITH RECURSIVE cuentas(id) AS (
+        SELECT id FROM cuentas_contables WHERE id = ?
+        UNION
+        SELECT hija.id FROM cuentas_contables hija
+        INNER JOIN cuentas padre ON hija.cuenta_control_id = padre.id
+      )
+      SELECT id FROM cuentas
+    SQL
+    ids_subarbol = self.class.connection.select_values(sql).map(&:to_i)
+    self.class.where(id: ids_subarbol).order(:id).lock.load
+
+    tiene_asientos_validados = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+      .where(cuenta_contable_auxiliar_id: ids_subarbol)
+      .where(cabezas_asientos_contables: { is_validated: true })
+      .exists?
+    return unless tiene_asientos_validados
+
+    if will_save_change_to_cuenta_control_id?
+      errors.add(:cuenta_control_id, 'No se puede cambiar la cuenta control porque esta cuenta o sus descendientes tienen asientos validados.')
+    end
+    if will_save_change_to_tipo?
+      errors.add(:tipo, 'No se puede cambiar el tipo financiero porque esta cuenta o sus descendientes tienen asientos validados.')
+    end
+    if will_save_change_to_origen?
+      errors.add(:origen, 'No se puede cambiar el origen débito/crédito porque esta cuenta o sus descendientes tienen asientos validados.')
+    end
   end
 end

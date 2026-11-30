@@ -20,7 +20,7 @@ module Contabilidad
 
       # Devuelve una propuesta ordenada; no crea ni publica el asiento.
       # `contexto` admite :entidad y metadatos de tercero/documento para trazabilidad futura.
-      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, conversion_factor: BigDecimal('1'), previsualizacion: false)
+      def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, importes_por_detalle: {}, conversion_factor: BigDecimal('1'), previsualizacion: false, detalles_omitidos_ids: [])
         fecha = fecha.to_date
         conversion_factor = validar_factor_conversion!(conversion_factor)
         unless (previsualizacion || plantilla&.estado) && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
@@ -36,30 +36,88 @@ module Contabilidad
           end
         end
         requiere_detalles = lineas.any? { |linea| ambito(linea) == 'detalle' }
+        requiere_pagos = lineas.any? { |linea| ambito(linea) == 'pago' }
+        requiere_aplicaciones = lineas.any? { |linea| ambito(linea) == 'aplicacion' }
         es_factura = origen_type.to_s == 'CabeceraFactura'
-        detalles_contexto = if requiere_detalles || es_factura
-          detalles_persistidos = validar_detalles_persistidos!(contexto, origen_type, origen_id)
+        es_detalle_conduce_cogs = %w[factura_venta_costo_ventas conduce_independiente_costo_diferido].include?(evento_key.to_s) && origen_type.to_s == 'DetalleConduce'
+        if requiere_pagos && !%w[factura_venta_contado recibo_ingreso].include?(evento_key.to_s)
+          raise ReglaIncompletaError, ['Las líneas por forma de pago solo están habilitadas para ventas de contado y recibos de ingreso.']
+        end
+        if requiere_aplicaciones && evento_key.to_s != 'recibo_ingreso'
+          raise ReglaIncompletaError, ['Las líneas por aplicación solo están habilitadas para recibos de ingreso.']
+        end
+        detalles_contexto = if requiere_aplicaciones
+          if previsualizacion && value(contexto, :borrador_recibo) == true
+            validar_aplicaciones_borrador!(contexto, origen_type, origen_id)
+          else
+            validar_aplicaciones_persistidas!(contexto, origen_type, origen_id)
+          end
+        elsif requiere_detalles || es_factura
+          detalles_persistidos = if es_detalle_conduce_cogs
+            [validar_detalle_conduce_persistido!(contexto, origen_id, evento_key: evento_key)]
+          else
+            validar_detalles_persistidos!(contexto, origen_type, origen_id)
+          end
           elegibles = detalles_persistidos.select { |detalle| detalle_contabilizable?(detalle) }
           if elegibles.empty?
             raise ReglaIncompletaError, ['La factura solo contiene líneas devueltas no defectuosas; el reverso debe registrarse mediante su flujo de nota de crédito.']
           end
-          elegibles
+          omitidos = Array(detalles_omitidos_ids).map(&:to_s)
+          elegibles.reject { |detalle| omitidos.include?(detalle.id.to_s) }
+        end
+        pagos_contexto = if requiere_pagos
+          if previsualizacion && value(contexto, :borrador_recibo) == true
+            validar_pagos_borrador!(contexto, origen_type, origen_id)
+          else
+            validar_pagos_persistidos!(origen_type, origen_id)
+          end
+        end
+        if requiere_pagos
+          formas_mapeadas = lineas.select { |linea| ambito(linea) == 'pago' }.map { |linea| value(linea, :selector_key).to_s }
+          formas_usadas = pagos_contexto.select { |pago| BigDecimal(pago.monto.to_s).positive? }.map(&:forma_pago).uniq
+          faltantes = formas_usadas - formas_mapeadas
+          if faltantes.any?
+            raise ReglaIncompletaError, ["Falta mapear una cuenta contable para estas formas de pago: #{faltantes.join(', ')}."]
+          end
         end
         propuesta_lineas = lineas.flat_map do |linea|
-          if ambito(linea) == 'detalle'
+          case ambito(linea)
+          when 'detalle'
             detalles_contexto.map do |detalle|
               articulo = detalle.articulo
-              monto = resolver_importe!(linea, importes, detalle, conversion_factor)
+              valores_detalle = valor_importes_detalle(importes_por_detalle, detalle)
+              monto = resolver_importe!(linea, importes, detalle, conversion_factor, valores_detalle)
               next if omitir_linea?(linea, monto)
 
               contexto_linea = contexto.merge(entidad: articulo, origen_detalle: detalle)
-              crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)
+              crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
+            end.compact
+          when 'pago'
+            monto_pago = pagos_contexto.select { |pago| pago.forma_pago == value(linea, :selector_key) }
+              .sum { |pago| BigDecimal(pago.monto.to_s) }
+            monto = resolver_importe!(linea, { monto_pago: monto_pago }, nil, conversion_factor)
+            next [] if omitir_linea?(linea, monto)
+
+            [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
+          when 'aplicacion'
+            detalles_contexto.map do |detalle|
+              monto = resolver_importe!(linea, importes, detalle, conversion_factor)
+              next if omitir_linea?(linea, monto)
+
+              factura_origen = detalle.cabecera_factura
+              contexto_linea = contexto.merge(
+                entidad: value(contexto, :entidad),
+                tercero: value(contexto, :tercero),
+                origen_detalle: detalle,
+                factura_origen: factura_origen
+              )
+              crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           else
             monto = resolver_importe!(linea, importes, nil, conversion_factor)
             next [] if omitir_linea?(linea, monto)
 
-            [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id)]
+            [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
           end
         end
 
@@ -101,17 +159,27 @@ module Contabilidad
         value(linea, :ambito).presence || 'documento'
       end
 
-      def resolver_importe!(linea, importes, detalle = nil, conversion_factor = BigDecimal('1'))
+      def resolver_importe!(linea, importes, detalle = nil, conversion_factor = BigDecimal('1'), valores_detalle = nil)
+        fuente = value(linea, :importe_key).to_s
         monto = @importe_resolver.resolver(
           key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle,
+          valores_detalle: valores_detalle,
           omitir_si_cero: value(linea, :omitir_si_cero) == true
-        ) * conversion_factor
+        ) * (fuente == 'valor_funcional' ? BigDecimal('1') : conversion_factor)
         if monto.zero? && value(linea, :omitir_si_cero) == true
           return BigDecimal('0')
         end
         raise ReglaIncompletaError, ["El importe de la línea #{value(linea, :orden)} debe ser mayor que cero."] unless monto.positive?
 
         monto
+      end
+
+      def valor_importes_detalle(importes_por_detalle, detalle)
+        return nil unless importes_por_detalle.respond_to?(:key?)
+
+        clave_compuesta = "#{detalle.class.base_class.name}:#{detalle.id}"
+        importes_por_detalle[clave_compuesta] || importes_por_detalle[clave_compuesta.to_sym] ||
+          importes_por_detalle[detalle.id.to_s] || importes_por_detalle[detalle.id]
       end
 
       def validar_factor_conversion!(factor)
@@ -129,6 +197,7 @@ module Contabilidad
       end
 
       def validar_detalles_persistidos!(contexto, origen_type, origen_id)
+        return validar_detalles_produccion_persistidos!(contexto, origen_id) if origen_type.to_s == 'Produccion'
         unless origen_type.to_s == 'CabeceraFactura'
           raise ReglaIncompletaError, ['Las reglas por detalle requieren que el origen sea una factura persistida.']
         end
@@ -174,6 +243,248 @@ module Contabilidad
         detalles_persistidos
       end
 
+      def validar_detalles_produccion_persistidos!(contexto, origen_id)
+        produccion = Produccion.includes(detalles_produccion: [:articulo, { ingredientes_produccion: :articulo }]).find_by(id: origen_id)
+        raise ReglaIncompletaError, ['La producción de origen no existe o no está persistida.'] unless produccion&.persisted?
+
+        productos = produccion.detalles_produccion.to_a
+        ingredientes = productos.flat_map { |detalle| detalle.ingredientes_produccion.to_a }
+        esperados = productos + ingredientes
+        raise ReglaIncompletaError, ['La producción debe tener productos terminados e ingredientes persistidos.'] if productos.empty? || ingredientes.empty?
+        esperados.each do |detalle|
+          articulo = detalle.articulo
+          unless detalle.persisted? && !detalle.has_changes_to_save? && articulo&.persisted? && !articulo.has_changes_to_save?
+            raise ReglaIncompletaError, ['La producción tiene un detalle o artículo sin persistir o modificado.']
+          end
+          if detalle.is_a?(DetalleProduccionIngrediente) && detalle.detalle_produccion&.produccion_id != produccion.id
+            raise ReglaIncompletaError, ['Un ingrediente no pertenece a la producción de origen.']
+          end
+        end
+
+        if contexto_detalles_proporcionado?(contexto)
+          provistos = Array(value(contexto, :detalles))
+          identidad = ->(detalle) { [detalle.class.base_class.name, detalle.id.to_s] }
+          ids_provistos = provistos.map { |detalle| identidad.call(detalle) }
+          ids_esperados = esperados.map { |detalle| identidad.call(detalle) }
+          unless ids_provistos.uniq.length == ids_provistos.length && ids_provistos.sort == ids_esperados.sort
+            raise ReglaIncompletaError, ['El asiento debe abarcar exactamente los productos terminados e ingredientes de la producción.']
+          end
+        end
+        esperados
+      end
+
+      def validar_detalle_conduce_persistido!(contexto, origen_id, evento_key:)
+        detalle = DetalleConduce.includes(:articulo, :cabecera_conduce, detalle_factura: :cabecera_factura).find_by(id: origen_id)
+        factura = detalle&.detalle_factura&.cabecera_factura
+        detalle_base_valido = detalle&.persisted? && detalle.id.to_s == origen_id.to_s &&
+          detalle.articulo&.persisted? && detalle.cabecera_conduce&.persisted? && detalle.cabecera_conduce.estado? &&
+          Inventario::MovimientoFisico.inventariable?(detalle.articulo) &&
+          detalle.cantidad_en_unidades.to_d.positive?
+        independiente_al_conducir = detalle_base_valido && detalle.detalle_factura_id.nil? &&
+          detalle.evento_salida_factura_adelantada.blank? &&
+          detalle.cogs_conduce_independiente_snapshot == 'al_conducir' &&
+          detalle.contabilidad_habilitada_snapshot == true &&
+          Inventario::ConducesIndependientesDisponibles.fuentes_exactas?(detalle) == [true, true]
+        independiente_al_facturar = detalle_base_valido && detalle.detalle_factura_id.nil? &&
+          detalle.evento_salida_factura_adelantada.blank? &&
+          detalle.cogs_conduce_independiente_snapshot == 'al_facturar' &&
+          detalle.contabilidad_habilitada_snapshot == true &&
+          salida_despacho_al_facturar_exacta?(detalle)
+        adelantada = detalle_base_valido && detalle.detalle_factura&.persisted? &&
+          detalle.detalle_factura.articulo_id == detalle.articulo_id &&
+          detalle.evento_salida_factura_adelantada == 'al_conducir' && factura&.persisted? && factura.estado? &&
+          factura.is_adelantada? && factura.tipo.to_s.downcase == 'venta' &&
+          factura.evento_salida_factura_adelantada == 'al_conducir' &&
+          detalle.contabilidad_habilitada_snapshot == true
+        unless independiente_al_conducir || independiente_al_facturar || adelantada
+          raise ReglaIncompletaError, ['El COGS por detalle requiere un despacho activo con salida física y WAC exactas, snapshot contable activo y política al_conducir independiente o vínculo explícito a una factura adelantada al_conducir.']
+        end
+
+        if independiente_al_facturar && evento_key.to_s != 'conduce_independiente_costo_diferido'
+          raise ReglaIncompletaError, ['La salida al_facturar requiere el evento de costo diferido, no el COGS directo.']
+        end
+        if independiente_al_conducir && evento_key.to_s == 'conduce_independiente_costo_diferido'
+          raise ReglaIncompletaError, ['El evento de costo diferido solo aplica a conduces al_facturar.']
+        end
+
+        if contexto_detalles_proporcionado?(contexto)
+          detalles = Array(value(contexto, :detalles))
+          unless detalles.one? && detalles.first.is_a?(DetalleConduce) && detalles.first.id == detalle.id && !detalles.first.has_changes_to_save?
+            raise ReglaIncompletaError, ['El contexto del COGS por conduce debe contener exactamente su detalle persistido.']
+          end
+        end
+        detalle
+      end
+
+      def salida_despacho_al_facturar_exacta?(detalle)
+        conduce = detalle.cabecera_conduce
+        fisicos = MovimientosInventario.where(
+          origen_type: 'CabeceraConduce', origen_id: conduce.id, origen_detalle_type: 'DetalleConduce',
+          origen_detalle_id: detalle.id, articulo_id: detalle.articulo_id
+        ).to_a
+        wac = MovimientoInventarioValorizado.where(
+          origen_type: 'CabeceraConduce', origen_id: conduce.id, origen_detalle_type: 'DetalleConduce',
+          origen_detalle_id: detalle.id, articulo_id: detalle.articulo_id, tipo: 'venta', direccion: 'salida'
+        ).to_a
+        fisicos.one? && fisicos.first.evento == 'conduce_salida' && fisicos.first.reversa_de_id.nil? &&
+          !fisicos.first.reversa && OperadoresMovimiento.return_operador(fisicos.first.accion) == '-' &&
+          fisicos.first.cantidad_en_unidades.to_d == detalle.cantidad_en_unidades.to_d &&
+          wac.one? && wac.first.reversa_de_id.nil? && !wac.first.reverso &&
+          wac.first.cantidad_base.to_d == detalle.cantidad_en_unidades.to_d && wac.first.valor_funcional.to_d.positive?
+      end
+
+      def validar_pagos_persistidos!(origen_type, origen_id)
+        if origen_type.to_s == 'RecibosIngreso'
+          recibo = RecibosIngreso.find_by(id: origen_id)
+          raise ReglaIncompletaError, ['El recibo de ingreso no existe o no está persistido.'] unless recibo&.persisted?
+          pagos = recibo.metodos_de_pago.order(:id).to_a
+          total_documento = BigDecimal(recibo.total.to_s).round(2)
+          mensaje = 'Los métodos de pago del recibo deben sumar exactamente el total aplicado.'
+        elsif origen_type.to_s == 'CabeceraFactura'
+          factura = CabeceraFactura.find_by(id: origen_id)
+          unless factura&.persisted? && factura.tipo.to_s.downcase == 'venta' && factura.condicion.to_s.casecmp('Contado').zero?
+            raise ReglaIncompletaError, ['Las formas de pago solo se pueden resolver para una factura de venta de contado persistida.']
+          end
+          pagos = factura.metodos_de_pago.order(:id).to_a
+          total_documento = BigDecimal(factura.total_factura.to_s).round(2)
+          mensaje = 'Los pagos de la factura de contado deben sumar exactamente el total; registre el cambio antes de contabilizar.'
+        else
+          raise ReglaIncompletaError, ['Las líneas por forma de pago requieren una factura de contado o recibo persistido.']
+        end
+
+        raise ReglaIncompletaError, ['El documento no tiene formas de pago persistidas.'] if pagos.empty?
+        pagos.each do |pago|
+          unless MetodoDePago::FORMAS_PERMITIDAS.include?(pago.forma_pago) && pago.monto.present? && BigDecimal(pago.monto.to_s).finite? && !BigDecimal(pago.monto.to_s).negative?
+            raise ReglaIncompletaError, ['El documento contiene una forma de pago o un importe inválido.']
+          end
+        end
+
+        total_pagado = pagos.sum { |pago| BigDecimal(pago.monto.to_s) }.round(2)
+        raise ReglaIncompletaError, [mensaje] unless total_pagado == total_documento
+        pagos
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['El documento contiene un importe de pago no válido.']
+      end
+
+      def validar_aplicaciones_persistidas!(contexto, origen_type, origen_id)
+        unless origen_type.to_s == 'RecibosIngreso'
+          raise ReglaIncompletaError, ['Las aplicaciones requieren un recibo de ingreso persistido.']
+        end
+
+        recibo = RecibosIngreso.includes(detalle_recibos: :cabecera_factura).find_by(id: origen_id)
+        raise ReglaIncompletaError, ['El recibo de ingreso no existe o no está persistido.'] unless recibo&.persisted?
+        cliente = recibo.cliente
+        raise ReglaIncompletaError, ['El recibo debe tener un cliente persistido.'] unless cliente&.persisted?
+
+        detalles = recibo.detalle_recibos.order(:id).to_a
+        raise ReglaIncompletaError, ['El recibo no tiene aplicaciones persistidas a facturas.'] if detalles.empty?
+        if contexto_detalles_proporcionado?(contexto)
+          provistos = Array(value(contexto, :detalles))
+          ids = provistos.map { |detalle| value(detalle, :id).to_s }
+          esperados = detalles.map { |detalle| detalle.id.to_s }
+          raise ReglaIncompletaError, ['Las aplicaciones del contexto no coinciden con las del recibo.'] unless ids.uniq.length == ids.length && ids.sort == esperados.sort
+        end
+
+        total_depositos = BigDecimal('0')
+        total_moras = BigDecimal('0')
+        detalles.each do |detalle|
+          unless detalle.persisted? && detalle.recibos_ingreso_id.to_s == recibo.id.to_s && !detalle.has_changes_to_save?
+            raise ReglaIncompletaError, ['El recibo contiene una aplicación no persistida o modificada.']
+          end
+          factura = detalle.cabecera_factura
+          unless factura&.persisted? && factura.estado && factura.cliente_id.to_s == cliente.id.to_s
+            raise ReglaIncompletaError, ['Cada aplicación del recibo debe pertenecer a una factura activa del mismo cliente.']
+          end
+          deposito = BigDecimal((detalle.deposito || 0).to_s)
+          mora = BigDecimal((detalle.mora || 0).to_s)
+          unless deposito.finite? && mora.finite? && !deposito.negative? && !mora.negative? && (deposito + mora).positive?
+            raise ReglaIncompletaError, ['Una aplicación del recibo tiene importes inválidos.']
+          end
+          balance_anterior = BigDecimal((detalle.balance_anterior_factura || '').to_s)
+          unless balance_anterior.finite? && !balance_anterior.negative? && deposito <= balance_anterior
+            raise ReglaIncompletaError, ['El depósito aplicado no puede superar el balance histórico de la factura.']
+          end
+          total_depositos += deposito
+          total_moras += mora
+        end
+
+        if total_depositos.round(2) != BigDecimal((recibo.bruto || 0).to_s).round(2) ||
+           total_moras.round(2) != BigDecimal((recibo.mora || 0).to_s).round(2) ||
+           (total_depositos + total_moras).round(2) != BigDecimal(recibo.total.to_s).round(2)
+          raise ReglaIncompletaError, ['Los detalles aplicados del recibo no cuadran con su bruto, mora y total.']
+        end
+        detalles
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['El recibo contiene una aplicación con importes no válidos.']
+      end
+
+      def validar_aplicaciones_borrador!(contexto, origen_type, origen_id)
+        recibo = value(contexto, :recibo_borrador)
+        unless origen_type.to_s == 'RecibosIngreso' && origen_id.to_s == 'borrador' &&
+            recibo.is_a?(RecibosIngreso) && recibo.new_record? && recibo.cliente&.persisted?
+          raise ReglaIncompletaError, ['El asiento preliminar requiere un borrador de recibo válido y un cliente persistido.']
+        end
+
+        detalles = recibo.detalle_recibos.to_a
+        raise ReglaIncompletaError, ['El recibo preliminar no tiene facturas aplicadas.'] if detalles.empty?
+        ids = detalles.map { |detalle| detalle.id.to_s }
+        raise ReglaIncompletaError, ['Las facturas aplicadas del borrador están duplicadas.'] unless ids.uniq.length == ids.length
+
+        total_depositos = BigDecimal('0')
+        total_moras = BigDecimal('0')
+        detalles.each do |detalle|
+          factura = detalle.cabecera_factura
+          unless detalle.new_record? && factura&.persisted? && factura.estado &&
+              factura.tipo.to_s.downcase == 'venta' && factura.cliente_id.to_s == recibo.cliente_id.to_s
+            raise ReglaIncompletaError, ['Cada aplicación del borrador debe apuntar a una factura de venta activa del mismo cliente.']
+          end
+
+          deposito = BigDecimal((detalle.deposito || 0).to_s)
+          mora = BigDecimal((detalle.mora || 0).to_s)
+          balance = BigDecimal((factura.balance || 0).to_s)
+          unless deposito.finite? && mora.finite? && balance.finite? && !deposito.negative? && !mora.negative? &&
+              (deposito + mora).positive? && deposito <= balance
+            raise ReglaIncompletaError, ['El depósito debe ser válido y no superar el balance actual de la factura; la aplicación debe tener depósito o mora.']
+          end
+          detalle.balance_anterior_factura = balance
+          total_depositos += deposito
+          total_moras += mora
+        end
+
+        unless total_depositos.round(2) == BigDecimal((recibo.bruto || 0).to_s).round(2) &&
+            total_moras.round(2) == BigDecimal((recibo.mora || 0).to_s).round(2) &&
+            (total_depositos + total_moras).round(2) == BigDecimal(recibo.total.to_s).round(2)
+          raise ReglaIncompletaError, ['Las aplicaciones preliminares no coinciden con el bruto, la mora y el total del recibo.']
+        end
+
+        detalles
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['El borrador contiene importes de aplicación no válidos.']
+      end
+
+      def validar_pagos_borrador!(contexto, origen_type, origen_id)
+        recibo = value(contexto, :recibo_borrador)
+        pagos = Array(value(contexto, :pagos))
+        unless origen_type.to_s == 'RecibosIngreso' && origen_id.to_s == 'borrador' &&
+            recibo.is_a?(RecibosIngreso) && recibo.new_record?
+          raise ReglaIncompletaError, ['Las formas de pago preliminares requieren un borrador de recibo válido.']
+        end
+        raise ReglaIncompletaError, ['El borrador no tiene formas de pago.'] if pagos.empty?
+
+        pagos.each do |pago|
+          monto = BigDecimal(pago.monto.to_s)
+          unless MetodoDePago::FORMAS_PERMITIDAS.include?(pago.forma_pago) && monto.finite? && !monto.negative?
+            raise ReglaIncompletaError, ['El borrador contiene una forma de pago o importe no válido.']
+          end
+        end
+        total = pagos.sum { |pago| BigDecimal(pago.monto.to_s) }.round(2)
+        raise ReglaIncompletaError, ['Las formas de pago deben sumar exactamente el total del recibo.'] unless total == BigDecimal(recibo.total.to_s).round(2)
+
+        pagos
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['El borrador contiene importes de pago no válidos.']
+      end
+
       def contexto_detalles_proporcionado?(contexto)
         (contexto.is_a?(Hash) || contexto.respond_to?(:key?)) &&
           (contexto.key?(:detalles) || contexto.key?('detalles'))
@@ -183,10 +494,9 @@ module Contabilidad
         !(value(detalle, :is_devuelto) == true && value(detalle, :is_defectuoso) != true)
       end
 
-      def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id)
+      def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
         resultado = @cuenta_resolver.resolver(linea, contexto_linea)
         cuenta = resultado.fetch(:cuenta)
-        registro_entidad = resultado[:entidad_cuenta]
         tercero = value(contexto_linea, :tercero) || {}
         origen_detalle = value(contexto_linea, :origen_detalle) || {}
         entidad = value(contexto_linea, :entidad)
@@ -200,7 +510,9 @@ module Contabilidad
           cuenta_contable_control_id: cuenta.cuenta_control_id,
           valor_debito: value(linea, :lado) == 'debito' ? monto : nil,
           valor_credito: value(linea, :lado) == 'credito' ? monto : nil,
-          cuenta_comun: !!registro_entidad&.is_comun,
+          cuenta_comun: resultado[:cuenta_comun] == true,
+          forma_pago: value(linea, :selector_tipo) == 'cuenta_forma_pago' ? value(linea, :selector_key) : nil,
+          rol_contable: rol_contable_linea(linea, evento_key),
           tercero_type: tercero_type,
           tercero_id: tercero_id,
           origen_type: origen_type,
@@ -210,6 +522,10 @@ module Contabilidad
           entidad_type: entidad_type,
           entidad_id: entidad_id
         }
+      end
+
+      def rol_contable_linea(linea, evento_key)
+        linea.rol_contable_semantico(evento_key)
       end
 
       def value(hash, key)

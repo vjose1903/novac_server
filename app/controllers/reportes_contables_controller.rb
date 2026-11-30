@@ -1,0 +1,60 @@
+class ReportesContablesController < ApplicationController
+  before_action :authorize_report!
+
+  def libro_mayor
+    render json: { data: consultar_reporte(:libro_mayor), msg: [] }, status: :ok
+  rescue Contabilidad::ReportesContables::ErrorConsulta => error
+    render json: { data: nil, msg: [error.message] }, status: :bad_request
+  end
+
+  def balanza_comprobacion
+    render json: { data: consultar_reporte(:balanza_comprobacion), msg: [] }, status: :ok
+  rescue Contabilidad::ReportesContables::ErrorConsulta => error
+    render json: { data: nil, msg: [error.message] }, status: :bad_request
+  end
+
+  def estado_resultados
+    render json: { data: consultar_reporte(:estado_resultados), msg: [] }, status: :ok
+  rescue Contabilidad::ReportesContables::ErrorConsulta => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
+  def balance_general
+    render json: { data: consultar_reporte(:balance_general), msg: [] }, status: :ok
+  rescue Contabilidad::ReportesContables::ErrorConsulta => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
+  private
+
+  def consultar_reporte(nombre)
+    ActiveRecord::Base.transaction(isolation: :repeatable_read) do
+      servicio.public_send(nombre, request.query_parameters)
+    end
+  end
+
+  def authorize_report!
+    accion = {
+      'libro_mayor' => 'read_libro_mayor',
+      'balanza_comprobacion' => 'read_balanza_comprobacion',
+      'estado_resultados' => 'read_estado_resultados',
+      'balance_general' => 'read_balance_general'
+    }.fetch(action_name)
+    unless current_user
+      render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
+      return
+    end
+
+    autorizado = current_user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'reportes_contables' }, acciones: { descripcion: accion })
+      .exists?
+    return if autorizado
+
+    render json: { data: nil, msg: ['No tiene permiso para consultar este reporte contable.'] }, status: :forbidden
+  end
+
+  def servicio
+    @servicio ||= Contabilidad::ReportesContables.new
+  end
+end

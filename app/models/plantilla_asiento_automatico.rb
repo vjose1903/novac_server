@@ -35,6 +35,207 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       linea.valid?(:publicacion)
       errores.concat(linea.errors.full_messages.map { |msg| "Línea #{linea.orden}: #{msg}" })
     end
+    roles = lineas.map(&:rol_contable_semantico).compact
+    roles_duplicados = contar_roles(roles).select { |_rol, cantidad| cantidad > 1 }.keys
+    roles_duplicados.each { |rol| errores << "El rol contable #{rol} aparece en más de una línea de la plantilla." }
+    metodos_pago = lineas.select { |linea| linea.ambito == 'pago' }.map(&:selector_key)
+    if metodos_pago.uniq.length != metodos_pago.length
+      errores << 'Cada forma de pago solo puede tener un mapeo de cuenta dentro de la plantilla.'
+    end
+    if key == 'factura_venta_contado' && metodos_pago.empty?
+      errores << 'La plantilla de venta de contado debe configurar al menos una forma de pago.'
+    elsif key == 'factura_venta_credito' && metodos_pago.any?
+      errores << 'La plantilla de venta a crédito no puede incluir líneas de formas de pago.'
+    elsif !%w[factura_venta_contado recibo_ingreso factura_venta_credito].include?(key) && metodos_pago.any?
+      errores << 'Las líneas por forma de pago solo aplican a ventas de contado y recibos de ingreso.'
+    end
+    if key == 'factura_venta_credito'
+      cuentas_por_cobrar = lineas.select do |linea|
+        linea.ambito == 'documento' && linea.lado == 'debito' && linea.importe_key == 'total' &&
+          linea.selector_tipo == 'entidad_configurada' && linea.selector_entidad == 'cliente' && linea.selector_key == 'cobrar'
+      end
+      errores << 'La plantilla de venta a crédito debe tener exactamente una línea de débito total configurada como CxC de cliente.' unless cuentas_por_cobrar.one?
+    end
+    if key == 'recibo_ingreso'
+      aplicaciones = lineas.select { |linea| linea.ambito == 'aplicacion' }
+      pagos_recibo = lineas.select { |linea| linea.ambito == 'pago' }
+      depositos = aplicaciones.select { |linea| linea.importe_key == 'deposito' }
+      moras = aplicaciones.select { |linea| linea.importe_key == 'mora' }
+      errores << 'La plantilla de recibo debe incluir aplicaciones y formas de pago.' if aplicaciones.empty? || pagos_recibo.empty?
+      errores << 'La plantilla de recibo debe tener exactamente una línea para liquidar la CxC histórica de la factura.' unless
+        depositos.one? && depositos.first.selector_tipo == 'cuenta_origen' && depositos.first.selector_key == 'cuenta_por_cobrar'
+      errores << 'La plantilla de recibo debe tener exactamente una línea de mora en una cuenta fija.' unless
+        moras.one? && moras.first.selector_tipo == 'cuenta_fija' && moras.first.omitir_si_cero == true
+      errores << 'La plantilla de recibo solo admite líneas por aplicación y por forma de pago.' if
+        lineas.any? { |linea| !%w[aplicacion pago].include?(linea.ambito) }
+    end
+    if key == 'nota_credito_venta'
+      roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar]
+      roles_configurados = lineas.map(&:selector_key)
+      errores << 'La plantilla de nota de crédito debe incluir ingreso_ventas y cuenta_por_cobrar.' unless
+        roles_configurados.count('ingreso_ventas') == 1 && roles_configurados.count('cuenta_por_cobrar') == 1
+      errores << 'La plantilla solo admite una línea por cada rol histórico permitido.' if
+        roles_configurados.uniq.length != roles_configurados.length || (roles_configurados - roles_permitidos).any?
+      errores << 'Las líneas de la plantilla deben usar cuentas históricas, ámbito detalle y valor_funcional.' if
+        lineas.any? { |linea| linea.ambito != 'detalle' || linea.selector_tipo != 'cuenta_origen' || linea.importe_key != 'valor_funcional' }
+      lados = {
+        'ingreso_ventas' => 'debito', 'descuento_ventas' => 'credito',
+        'itbis_ventas' => 'debito', 'cuenta_por_cobrar' => 'credito'
+      }
+      errores << 'Cada rol debe estar en su lado inverso: débito de ingresos/ITBIS y crédito de descuentos/CxC.' if
+        lineas.any? { |linea| lados[linea.selector_key] != linea.lado }
+      errores << 'Las líneas opcionales de descuento e ITBIS deben omitirse cuando el importe histórico sea cero.' if
+        lineas.any? { |linea| %w[descuento_ventas itbis_ventas].include?(linea.selector_key) && linea.omitir_si_cero != true }
+      errores << 'Las líneas de ingreso y CxC son obligatorias y no se pueden omitir por importe cero.' if
+        lineas.any? { |linea| %w[ingreso_ventas cuenta_por_cobrar].include?(linea.selector_key) && linea.omitir_si_cero == true }
+    end
+    if key == 'nota_credito_reversion_regularizacion_faltante'
+      inventario = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
+      cogs = lineas.select { |linea| linea.rol_contable_semantico == 'costo_ventas' }
+      errores << 'La reversa parcial requiere exactamente dos líneas: débito a inventario y crédito a COGS, ambas desde snapshots históricos.' unless
+        lineas.length == 2 && inventario.one? && cogs.one? &&
+        [inventario.first, cogs.first].all? do |linea|
+          linea.ambito == 'documento' && linea.selector_tipo == 'cuenta_origen' &&
+            linea.importe_key == 'valor_funcional' && linea.omitir_si_cero == false &&
+            linea.cuenta_contable_id.nil? && linea.configuracion_entidad_cuenta_id.nil?
+        end && inventario.first.lado == 'debito' && cogs.first.lado == 'credito'
+    end
+    if key == 'conduce_independiente_costo_diferido'
+      debit = lineas.select { |linea| linea.rol_contable_semantico == 'mercancia_entregada_no_facturada' }
+      credit = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
+      errores << 'El despacho diferido requiere exactamente débito a una cuenta fija elegible del grupo 1 y crédito a articulo/inventario.' unless
+        lineas.length == 2 && debit.one? && credit.one? && debit.first.ambito == 'detalle' &&
+          debit.first.lado == 'debito' && debit.first.importe_key == 'valor_funcional' &&
+          debit.first.selector_tipo == 'cuenta_fija' && credit.first.ambito == 'detalle' &&
+          credit.first.lado == 'credito' && credit.first.importe_key == 'valor_funcional' &&
+          credit.first.selector_tipo == 'entidad_configurada' && credit.first.selector_entidad == 'articulo' && credit.first.selector_key == 'inventario'
+    elsif key == 'factura_venta_costo_conduce_independiente'
+      debit = lineas.select { |linea| linea.rol_contable_semantico == 'costo_ventas' }
+      credit = lineas.select { |linea| linea.rol_contable_semantico == 'mercancia_entregada_no_facturada' }
+      errores << 'La reclasificación requiere exactamente débito a articulo/costo_ventas y crédito a la cuenta transitoria histórica de la asignación.' unless
+        lineas.length == 2 && debit.one? && credit.one? && debit.first.ambito == 'documento' &&
+          debit.first.lado == 'debito' && debit.first.importe_key == 'valor_funcional' &&
+          debit.first.selector_tipo == 'entidad_configurada' && debit.first.selector_entidad == 'articulo' && debit.first.selector_key == 'costo_ventas' &&
+          credit.first.ambito == 'documento' && credit.first.lado == 'credito' && credit.first.importe_key == 'valor_funcional' &&
+          credit.first.selector_tipo == 'cuenta_origen' && credit.first.selector_key == 'mercancia_entregada_no_facturada'
+    elsif key == 'factura_venta_costo_conduce_independiente_directo'
+      debit = lineas.select { |linea| linea.rol_contable_semantico == 'costo_ventas' }
+      credit = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
+      errores << 'El COGS directo requiere exactamente débito a articulo/costo_ventas y crédito a articulo/inventario.' unless
+        lineas.length == 2 && debit.one? && credit.one? && [debit.first, credit.first].all? { |linea| linea.ambito == 'documento' && linea.importe_key == 'valor_funcional' } &&
+          debit.first.lado == 'debito' && debit.first.selector_tipo == 'entidad_configurada' && debit.first.selector_entidad == 'articulo' && debit.first.selector_key == 'costo_ventas' &&
+          credit.first.lado == 'credito' && credit.first.selector_tipo == 'entidad_configurada' && credit.first.selector_entidad == 'articulo' && credit.first.selector_key == 'inventario'
+    elsif key == 'regularizacion_faltante_compra'
+      costo = lineas.select { |linea| linea.rol_contable_semantico == 'costo_ventas' }
+      inventario = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
+      errores << 'La regularización requiere exactamente dos líneas por asignación: débito a COGS histórico del faltante y crédito a inventario histórico de la compra.' unless
+        lineas.length == 2 && costo.one? && inventario.one? &&
+          [costo.first, inventario.first].all? { |linea| linea.ambito == 'documento' && linea.importe_key == 'valor_funcional' && linea.selector_tipo == 'cuenta_origen' && linea.omitir_si_cero == false } &&
+          costo.first.lado == 'debito' && costo.first.selector_key == 'costo_ventas_faltante' &&
+          inventario.first.lado == 'credito' && inventario.first.selector_key == 'inventario_compra_fuente'
+    end
+    errores.uniq
+  end
+
+  def errores_roles_contables
+    lineas = lineas_plantillas_asientos_automaticos.to_a
+    roles = lineas.map(&:rol_contable_semantico).compact
+    errores = lineas.map(&:error_rol_contable_semantico).compact
+    duplicados = contar_roles(roles).select { |_rol, cantidad| cantidad > 1 }.keys
+    duplicados.each { |rol| errores << "El rol contable #{rol} aparece en más de una línea de la plantilla." }
+
+    if %w[factura_venta_credito factura_venta_contado].include?(key)
+      errores << 'La plantilla debe incluir una línea identificable de ingreso de ventas.' unless roles.count('ingreso_ventas') == 1
+      lineas.each do |linea|
+        next unless linea.ambito == 'detalle' && %w[base_neta base_bruta descuento_valor].include?(linea.importe_key)
+        next if linea.rol_contable_semantico
+
+        errores << "La línea #{linea.orden} usa un importe de venta o descuento sin una cuenta histórica identificable."
+      end
+      lineas.each do |linea|
+        next unless linea.importe_key == 'itbis' && linea.ambito != 'documento'
+
+        errores << "La línea #{linea.orden} usa ITBIS fuera del ámbito documento; no puede etiquetarse como ITBIS de ventas."
+      end
+    elsif key == 'factura_venta_costo_ventas'
+      %w[costo_ventas inventario].each do |rol|
+        errores << "La plantilla debe incluir una línea identificable con el rol #{rol}." unless roles.count(rol) == 1
+      end
+      lineas.each do |linea|
+        next unless linea.ambito == 'detalle' && linea.importe_key == 'valor_funcional'
+        next if linea.rol_contable_semantico
+
+        errores << "La línea #{linea.orden} usa costo valorizado sin una cuenta histórica identificable."
+      end
+    elsif key == 'transferencia_inventario_produccion'
+      %w[inventario_terminado inventario_ingrediente].each do |rol|
+        errores << "La plantilla debe incluir una línea identificable con el rol #{rol}." unless roles.count(rol) == 1
+      end
+      errores << 'La transferencia solo admite débito de WAC terminado y crédito de WAC ingrediente sobre articulo/inventario.' if
+        lineas.length != 2 || lineas.any? do |linea|
+          importe_y_lado = { 'wac_producto_terminado' => 'debito', 'wac_ingrediente' => 'credito' }
+          linea.ambito != 'detalle' || importe_y_lado[linea.importe_key] != linea.lado || linea.omitir_si_cero != true ||
+            linea.selector_tipo != 'entidad_configurada' || linea.selector_entidad != 'articulo' || linea.selector_key != 'inventario'
+        end
+    elsif key == 'conduce_independiente_costo_diferido'
+      %w[mercancia_entregada_no_facturada inventario].each do |rol|
+        errores << "La plantilla debe incluir una línea identificable con el rol #{rol}." unless roles.count(rol) == 1
+      end
+      errores << 'El despacho diferido solo admite débito transitorio grupo 1 y crédito de inventario WAC, ambos por detalle y valor_funcional.' if
+        lineas.length != 2 || lineas.any? do |linea|
+          linea.ambito != 'detalle' || linea.importe_key != 'valor_funcional' ||
+            linea.error_rol_contable_semantico.present?
+        end
+    elsif key == 'factura_venta_costo_conduce_independiente'
+      %w[costo_ventas mercancia_entregada_no_facturada].each do |rol|
+        errores << "La plantilla debe incluir una línea identificable con el rol #{rol}." unless roles.count(rol) == 1
+      end
+      errores << 'La reclasificación solo admite débito de COGS configurado y crédito de la cuenta transitoria histórica, por valor_funcional.' if
+        lineas.length != 2 || lineas.any? do |linea|
+          linea.ambito != 'documento' || linea.importe_key != 'valor_funcional' ||
+            linea.error_rol_contable_semantico.present?
+        end
+    elsif key == 'factura_venta_costo_conduce_independiente_directo'
+      %w[costo_ventas inventario].each do |rol|
+        errores << "La plantilla debe incluir una línea identificable con el rol #{rol}." unless roles.count(rol) == 1
+      end
+      errores << 'El COGS directo solo admite débito de costo configurado y crédito de inventario configurado, por valor_funcional.' if
+        lineas.length != 2 || lineas.any? do |linea|
+          linea.ambito != 'documento' || linea.importe_key != 'valor_funcional' || linea.error_rol_contable_semantico.present?
+        end
+    elsif key == 'regularizacion_faltante_compra'
+      %w[costo_ventas inventario].each do |rol|
+        errores << "La plantilla de regularización debe incluir exactamente una línea con el rol #{rol}." unless roles.count(rol) == 1
+      end
+      errores << 'La regularización solo admite dos cuentas históricas de origen por valor_funcional.' if
+        lineas.length != 2 || lineas.any? do |linea|
+          linea.ambito != 'documento' || linea.importe_key != 'valor_funcional' ||
+            linea.selector_tipo != 'cuenta_origen' || linea.omitir_si_cero != false || linea.error_rol_contable_semantico.present?
+        end
+    elsif key == 'nota_credito_venta'
+      {
+        'ingreso_ventas' => 'debito',
+        'descuento_ventas' => 'credito',
+        'itbis_ventas' => 'debito',
+        'cuenta_por_cobrar' => 'credito'
+      }.each do |rol, lado|
+        next unless roles.include?(rol)
+        next if lineas.any? { |linea| linea.rol_contable_semantico == rol && linea.lado == lado }
+
+        errores << "El rol #{rol} debe estar configurado en #{lado} para invertir la venta histórica."
+      end
+    elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(key)
+      lineas_inventario = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
+      if lineas_inventario.any?
+        linea = lineas_inventario.first
+        errores << 'El débito verificable de inventario debe ser una única línea por detalle con valor_funcional WAC, omitir_si_cero y cuenta articulo/inventario.' unless
+          lineas_inventario.one? && linea.ambito == 'detalle' && linea.lado == 'debito' &&
+          linea.importe_key == 'valor_funcional' && linea.omitir_si_cero == true &&
+          linea.selector_tipo == 'entidad_configurada' && linea.selector_entidad == 'articulo' &&
+          linea.selector_key == 'inventario'
+      end
+    end
+
     errores.uniq
   end
 
@@ -42,6 +243,10 @@ class PlantillaAsientoAutomatico < ApplicationRecord
     errores = errores_de_completitud
     raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, errores if errores.any?
     true
+  end
+
+  def contar_roles(roles)
+    roles.each_with_object(Hash.new(0)) { |rol, conteo| conteo[rol] += 1 }
   end
 
   private
@@ -61,7 +266,7 @@ class PlantillaAsientoAutomatico < ApplicationRecord
 
   def no_activar_incompleta
     return unless estado && (new_record? || will_save_change_to_estado?)
-    errores_de_completitud.each { |mensaje| errors.add(:base, mensaje) }
+    (errores_de_completitud + errores_roles_contables).each { |mensaje| errors.add(:base, mensaje) }
   end
 
   def version_activa_inmutable
