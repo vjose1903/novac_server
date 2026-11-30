@@ -4,7 +4,7 @@ class RecibosIngresosController < ApplicationController
 
   # GET /recibos_ingresos
   def index
-    return Response.new(params, nil, RecibosIngreso.where({estado: true}).order('id DESC'), nil, get_parametros_opcionales).send_response self
+    return Response.new(params, nil, RecibosIngreso.where({estado: true}).order('id DESC'), nil, get_parametros_opcionales, RecibosIngreso.models_includes).send_response self
   end
 
   # GET /recibos_ingresos/1
@@ -17,6 +17,32 @@ class RecibosIngresosController < ApplicationController
     arg = params["arg"]
     resultado = RecibosIngreso.filtrarRecibos(arg, parse_pagination_params(params))
     resultado.send_response self
+  end
+
+  def preview_asiento
+    unless current_user
+      return render json: { data: nil, msg: ['Para previsualizar el asiento debe iniciar sesión.'] }, status: :unauthorized
+    end
+    unless tiene_permiso_recibo_ingreso?('create') && tiene_permiso_asiento_automatico?('preview')
+      return render json: { data: nil, msg: ['No tiene permiso para crear recibos y previsualizar asientos contables.'] }, status: :forbidden
+    end
+
+    atributos = preview_recibo_params
+    fecha = CuadreCaja.blocks_documents_today? ? CabeceraFactura.calculateNextDay : DateTime.now
+    plantillas = PlantillaAsientoAutomatico.vigente('recibo_ingreso', fecha).where.not(publicada_at: nil)
+      .includes(:lineas_plantillas_asientos_automaticos).to_a
+    raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['No hay una plantilla publicada y vigente para previsualizar el recibo.'] if plantillas.empty?
+    raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Hay más de una plantilla publicada y vigente para recibos.'] if plantillas.length > 1
+
+    data = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar_borrador_recibo(
+      plantilla: plantillas.first,
+      atributos: atributos,
+      fecha: fecha
+    )
+    render json: { data: data, msg: [] }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+    Contabilidad::AsientosAutomaticos::CuentaNoResueltaError, Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError => error
+    render json: { data: nil, msg: Array(error.respond_to?(:errores) ? error.errores.presence || error.message : error.message) }, status: :unprocessable_entity
   end
 
 
@@ -39,18 +65,99 @@ class RecibosIngresosController < ApplicationController
   end
 
   def revertirRecibos
-    resultado = RecibosIngreso.revertirRecibo(params)
-    resultado.send_response self
+    unless request.post?
+      unless tiene_permiso_recibo_ingreso?('destroy')
+        return render json: { data: nil, msg: ['No tiene permiso para anular recibos de ingreso.'] }, status: :forbidden
+      end
+
+      resultado = RecibosIngreso.revertirRecibo(params)
+      return resultado.send_response self
+    end
+
+    unless tiene_permiso_recibo_ingreso?('revertir_recibo')
+      return render json: { data: nil, msg: ['No tiene permiso para revertir recibos de ingreso.'] }, status: :forbidden
+    end
+
+    atributos = if params[:reversion_recibo_ingreso].present?
+      params.require(:reversion_recibo_ingreso).permit(:fecha_efectiva, :motivo, :request_key).to_h.symbolize_keys
+    else
+      params.permit(:fecha_efectiva, :motivo, :request_key).to_h.symbolize_keys
+    end
+    reversion = Contabilidad::AsientosAutomaticos::ReversorRecibo.new.revertir!(
+      recibo_id: params.require(:id),
+      tipo: params[:tipo].presence || 'by_id',
+      fecha_efectiva: atributos[:fecha_efectiva],
+      motivo: atributos[:motivo],
+      request_key: atributos[:request_key],
+      actor: current_user
+    )
+    render json: {
+      data: {
+        reversion: {
+          id: reversion.id,
+          recibo_id: reversion.recibos_ingreso_id,
+          asiento_original_id: reversion.cabeza_asiento_original_id,
+          asiento_reverso_id: reversion.cabeza_asiento_reverso_id,
+          fecha_efectiva: reversion.fecha_efectiva,
+          motivo: reversion.motivo
+        },
+        recibo: RecibosIngresoSerializer.to_hash(reversion.recibos_ingreso, { all: true })
+      },
+      msg: ['Recibo de ingreso revertido mediante un asiento compensatorio.']
+    }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::AsientosAutomaticos::ReversorRecibo::Error,
+    ActiveRecord::RecordNotUnique => error
+    render json: { data: nil, msg: [error.message] }, status: :conflict
   end
 
 
   # DELETE /recibos_ingresos/1
   def destroy
+    unless tiene_permiso_recibo_ingreso?('destroy')
+      return render json: { data: nil, msg: ['No tiene permiso para eliminar recibos de ingreso.'] }, status: :forbidden
+    end
+
+    if recibo_contabilizado?(@recibos_ingreso)
+      return render json: { data: nil, msg: ['El recibo ya tiene un asiento contabilizado; debe conservarse y revertirse mediante un asiento compensatorio.'] }, status: :conflict
+    end
+
     resultado = borrar_entidad(@recibos_ingreso)
+    if @recibos_ingreso.persisted? && resultado.get_data&.dig(:disabled) != true
+      mensajes = @recibos_ingreso.errors.full_messages.presence || ['No se pudo eliminar el recibo de ingreso.']
+      return render json: { data: nil, msg: mensajes }, status: :conflict
+    end
     resultado.send_response self
   end
 
   private
+
+  def tiene_permiso_recibo_ingreso?(accion)
+    current_user && current_user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'recibo_ingreso' }, acciones: { descripcion: accion })
+      .exists?
+  end
+
+  def tiene_permiso_asiento_automatico?(accion)
+    current_user && current_user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'asiento_automatico' }, acciones: { descripcion: accion })
+      .exists?
+  end
+
+  def preview_recibo_params
+    params.permit(
+      :cliente_id, :bruto, :mora, :total, :forma_pago, :devuelta,
+      detalle_recibos: %i[cabecera_factura_id pago_total deposito mora descripcion pago_a_tiempo],
+      metodos_de_pago: %i[forma_pago monto]
+    ).to_h.symbolize_keys
+  end
+
+  def recibo_contabilizado?(recibo)
+    ContabilizacionAutomatica.where(
+      evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo.id, estado: 'procesada'
+    ).exists?
+  end
 
 
   def get_parametros_opcionales
@@ -70,6 +177,7 @@ class RecibosIngresosController < ApplicationController
       cliente:            validate_optional_param(params, 'cliente') ?           params['cliente'].to_boolean :           false,
       user:               validate_optional_param(params, 'user') ?              params['user'].to_boolean :              false,
       detalle_recibos:    validate_optional_param(params, 'detalle_recibos') ?   params['detalle_recibos'].to_boolean :   false,
+      contabilizacion_automatica_procesada: true,
     }
   end
 

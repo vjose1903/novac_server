@@ -5,8 +5,14 @@ class RecibosIngreso < ApplicationRecord
 
   has_many :detalle_recibos, dependent: :destroy
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
+  has_one :contabilizacion_automatica_procesada,
+    -> { where(evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', estado: 'procesada') },
+    class_name: 'ContabilizacionAutomatica', foreign_key: :origen_id
+  has_one :reversion_contable, class_name: 'ReversionReciboIngreso', dependent: :restrict_with_error
 
   has_many :incidencias, :as => :origen, dependent: :destroy, class_name: 'Incidencia'
+
+  before_destroy :proteger_recibo_contabilizado
 
   validates :total,    presence: { :message => 'El recibo no esta completado.' }, numericality: { greater_than: 0, :message => 'El total del recibo debe de ser mayor a 0.' }
 
@@ -19,6 +25,7 @@ class RecibosIngreso < ApplicationRecord
 			:tipo_factura,
 		{detalle_recibos: [:recibos_ingreso, :cabecera_factura]},
 		:metodos_de_pago,
+		:contabilizacion_automatica_procesada,
 		]
 		return includes
 	end
@@ -35,7 +42,14 @@ class RecibosIngreso < ApplicationRecord
 
     RecibosIngreso.transaction do
 
-			recibo                       = RecibosIngreso.where(:id => params[:id]).first_or_initialize
+      recibo                       = RecibosIngreso.where(:id => params[:id]).first_or_initialize
+      if recibo.persisted? && ContabilizacionAutomatica.where(
+        evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo.id, estado: 'procesada'
+      ).exists?
+        res.add_msg('El recibo ya tiene un asiento contabilizado y no se puede editar; reviértalo mediante el flujo contable correspondiente.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
 
       today_cuadre                 = CuadreCaja.blocks_documents_today?
 
@@ -64,6 +78,14 @@ class RecibosIngreso < ApplicationRecord
       recibo.balance_cliente       = params[:balance_cliente]
       recibo.estado                = params.has_key?(:estado) ? params[:estado] : true
 
+      res_valid = bloquear_facturas_recibo!(params[:detalle_recibos], recibo.cliente_id)
+      unless res_valid.status_valid
+        res.add_msgs(res_valid.get_msgs.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+        return res
+      end
+
 			recibo.valid?
       recibo.errors.delete(:total)
 
@@ -86,16 +108,36 @@ class RecibosIngreso < ApplicationRecord
 
           res_valid                = updateSecuencias(tipo_factura_id)
 
-          if res_valid.status_valid
+          contabilizacion_exitosa = true
+          mensajes_contabilidad = begin
+            res_valid.status_valid ? contabilizar_recibo_si_aplica!(recibo) : []
+          rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+            Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
+            Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
+            Contabilidad::AsientosAutomaticos::PeriodoCerradoError,
+            Contabilidad::AsientosAutomaticos::ErrorPersistencia,
+            Contabilidad::AsientosAutomaticos::ConflictoIdempotenciaError,
+            ActiveRecord::RecordInvalid,
+            ArgumentError => error
+            contabilizacion_exitosa = false
+            res.add_msg("No se pudo contabilizar el recibo; la operación fue revertida. #{error.message}")
+            res.set_status(HTTP_STATUS_CODE[:conflict])
+            res_valid.set_status(HTTP_STATUS_CODE[:conflict])
+            transaction_rollback
+            []
+          end
+
+          if res_valid.status_valid && contabilizacion_exitosa
             data = {"recibo": RecibosIngresoSerializer.to_hash(recibo, { all: true }) }
             data = { **data, "devoluciones": devoluciones } unless devoluciones.blank?
 
             res.set_data(data)
             action = params[:id] ? 'actualizado' : 'creado'
             res.add_msg("Recibo #{action} correctamente.")
+            res.add_msgs(mensajes_contabilidad)
 
           else
-            res.add_msgs(result.get_msgs.to_a)
+            res.add_msgs(res_valid.get_msgs.to_a)
             res.set_status(HTTP_STATUS_CODE[:conflict])
           end
 
@@ -179,7 +221,14 @@ class RecibosIngreso < ApplicationRecord
 
       res_valid           = RecibosIngreso.puedeAnular(params)
       if res_valid.status_valid
-        res_valid         = @recibo_a_anular.procesoRevertirRecibo
+        if ContabilizacionAutomatica.where(
+          evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: @recibo_a_anular.id, estado: 'procesada'
+        ).exists?
+          res_valid.add_msg('El recibo ya tiene un asiento contabilizado; debe revertirse mediante un asiento compensatorio antes de anularlo.')
+          res_valid.set_status(HTTP_STATUS_CODE[:conflict])
+        else
+          res_valid         = @recibo_a_anular.procesoRevertirRecibo
+        end
 
         if res_valid.status_valid && @recibo_a_anular.destroy
           msg             = params[:tipo] === 'by_factura' ? 'Ultima transacción revertida correctamente.' : 'Recibo de ingreso anulado correctamente.'
@@ -239,5 +288,101 @@ class RecibosIngreso < ApplicationRecord
     end
 
     return res
+  end
+
+  private_class_method def self.contabilizar_recibo_si_aplica!(recibo)
+    return [] unless system_has_contabilidad == true
+
+    fecha = recibo.fecha_equivalente&.to_date
+    raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['El recibo no tiene una fecha efectiva válida para contabilizar.'] unless fecha
+
+    plantillas = PlantillaAsientoAutomatico.vigente('recibo_ingreso', fecha).limit(2).to_a
+    if plantillas.empty?
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['No hay una plantilla publicada y vigente para contabilizar el recibo de ingreso. Configure y publique recibo_ingreso antes de registrar cobros.']
+    end
+    if plantillas.length > 1
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Hay más de una plantilla publicada y vigente para el recibo de ingreso.']
+    end
+
+    previsualizador = Contabilidad::AsientosAutomaticos::Previsualizador.new
+    previsualizacion = previsualizador.previsualizar_recibo(plantilla: plantillas.first, recibo: recibo)
+    unless previsualizacion[:puede_contabilizar]
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, [previsualizacion[:bloqueo]]
+    end
+
+    contexto = {
+      tercero: recibo.cliente,
+      entidad: recibo.cliente,
+      detalles: recibo.detalle_recibos.includes(:cabecera_factura).order(:id).to_a,
+      pagos: recibo.metodos_de_pago.order(:id).to_a
+    }
+    propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
+      plantilla: plantillas.first,
+      fecha: fecha,
+      evento_key: 'recibo_ingreso',
+      origen_type: 'RecibosIngreso',
+      origen_id: recibo.id,
+      revision: 1,
+      importes: { total: recibo.total },
+      contexto: contexto
+    )
+    asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
+      propuesta: propuesta,
+      usuario_creador_id: recibo.user_id,
+      comentario: "Recibo de ingreso ##{recibo.id}"
+    )
+    ["Asiento automático ##{asiento.id} creado para el recibo de ingreso."]
+  end
+
+  private_class_method def self.bloquear_facturas_recibo!(detalles, cliente_id)
+    res = Response.new
+    aplicaciones = Array(detalles)
+    if aplicaciones.empty?
+      res.add_msg('El recibo debe aplicarse al menos a una factura.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    ids = aplicaciones.map do |detalle|
+      detalle[:cabecera_factura_id] || detalle['cabecera_factura_id']
+    end
+    unless ids.all? { |id| id.to_s.match?(/\A\d+\z/) } && ids.uniq.length == ids.length
+      res.add_msg('Las facturas aplicadas deben ser válidas y no repetirse en el recibo.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    facturas = CabeceraFactura.where(id: ids.map(&:to_i)).order(:id).lock.to_a
+    unless facturas.length == ids.length && facturas.all? do |factura|
+      factura.estado && factura.tipo.to_s.downcase == 'venta' && factura.cliente_id.to_s == cliente_id.to_s
+    end
+      res.add_msg('Cada factura aplicada debe existir, estar activa y pertenecer al cliente del recibo.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    if system_has_contabilidad == true
+      selector_origen = Struct.new(:selector_tipo, :selector_key, :orden).new('cuenta_origen', 'cuenta_por_cobrar', 0)
+      resolver = Contabilidad::AsientosAutomaticos::CuentaResolver.new
+      facturas.each do |factura|
+        begin
+          resolver.resolver(selector_origen, { factura_origen: factura })
+        rescue Contabilidad::AsientosAutomaticos::CuentaNoResueltaError => error
+          res.add_msg("La factura #{factura.id} no tiene una cuenta histórica de CxC identificable; no se puede registrar este recibo contablemente. #{error.message}")
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          return res
+        end
+      end
+    end
+    res
+  end
+
+  private def proteger_recibo_contabilizado
+    return true unless ContabilizacionAutomatica.where(
+      evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: id, estado: 'procesada'
+    ).exists?
+
+    errors.add(:base, 'No se puede eliminar un recibo contabilizado; debe conservarse y revertirse mediante un asiento compensatorio.')
+    throw(:abort)
   end
 end
