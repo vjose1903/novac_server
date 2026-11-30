@@ -12,6 +12,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   attribute :retirado_en_venta,                          if: Proc.new { self.get_param('all') || self.get_param('retirado_en_venta') }
   attribute :calcular_saco,                              if: Proc.new { self.get_param('all') || self.get_param('calcular_saco') }
   attribute :detalle_factura_nota,                       if: Proc.new { self.get_param('all') || self.get_param('detalle_factura_nota') }
+  attribute :asignaciones_conduces,                      if: Proc.new { self.get_param('all') || self.get_param('asignaciones_conduces') }
   attribute :is_devuelto,                                if: Proc.new { self.get_param('all') || self.get_param('is_devuelto') }
   attribute :is_defectuoso,                              if: Proc.new { self.get_param('all') || self.get_param('is_defectuoso') }
 
@@ -39,7 +40,13 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
     object.retirado&.to_f
   end
 
-  ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
+  ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :asignaciones_conduces, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
+
+  def asignaciones_conduces
+    object.asignaciones_despachos_independientes.order(:id).map do |asignacion|
+      { detalle_conduce_id: asignacion.detalle_conduce_id, cantidad_base: asignacion.cantidad_base.to_f }
+    end
+  end
 
   def articulo
     articulo_in_detalle = get_param('articulo_in_detalle')

@@ -8,6 +8,9 @@ class DetalleFacturaNota < ApplicationRecord
   belongs_to :detalle_factura
 	belongs_to :tipo_factura
 
+  has_many :asignaciones_despachos, class_name: 'AsignacionDespachoNotaCredito',
+    dependent: :restrict_with_error, inverse_of: :detalle_factura_nota
+
   def self.crear_detalle_factura_nota(params, padre, is_save=false)
     res = Response.new
 

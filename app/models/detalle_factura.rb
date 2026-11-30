@@ -6,6 +6,8 @@ class DetalleFactura < ApplicationRecord
     numericality: { greater_than: 0, message: 'Cantidad en unidades debe ser mayor a 0.' }
 
   has_one :detalles_facturas_notas
+  has_many :asignaciones_despachos_independientes, class_name: 'AsignacionConduceFactura',
+    dependent: :restrict_with_error, inverse_of: :detalle_factura
 
   # ===================================================================================================================================================
   def otras_validaciones(params)
@@ -128,6 +130,11 @@ class DetalleFactura < ApplicationRecord
        !Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(cabecera)
       return Response.new
     end
+    # Una línea vinculada a un despacho independiente ya salió físicamente y
+    # tiene WAC/COGS desde el conduce. La asociación se valida y persiste luego
+    # de guardar todas las líneas, dentro de la misma transacción de factura.
+    asignaciones_conduces = params[:asignaciones_conduces] || params['asignaciones_conduces']
+    return Response.new if asignaciones_conduces.is_a?(Array) && asignaciones_conduces.any?
 
     operador = cabecera["pre_factura"].present? ? "+" : operador_inventario(cabecera)
     movimiento_key = nil
@@ -166,11 +173,22 @@ class DetalleFactura < ApplicationRecord
       Inventario::CompraValorizada.registrar!(
         factura: factura_origen,
         detalle: self,
+        configuracion: cabecera.respond_to?(:inventario_costeo_configuracion_snapshot) ? cabecera.inventario_costeo_configuracion_snapshot : nil,
         request_key: "compra-valor:#{factura_origen.id}:#{id}:#{key_digest}"
+      )
+    elsif factura_origen&.tipo.to_s.downcase == 'venta' &&
+        !factura_origen.is_nota? && factura_origen.pre_factura.blank? &&
+        (!factura_origen.is_adelantada? || Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(factura_origen)) &&
+        Inventario::MovimientoFisico.inventariable?(articulo)
+      Inventario::SalidaValorizada.registrar!(
+        factura: factura_origen,
+        detalle: self,
+        movimiento_fisico: res.get_data,
+        actor: factura_origen.user
       )
     end
     res
-  rescue Inventario::CompraValorizada::Error => error
+  rescue Inventario::CompraValorizada::Error, Inventario::SalidaValorizada::Error => error
     Response.new.tap do |response|
       response.add_msg(error.message)
       response.set_status(HTTP_STATUS_CODE[:conflict])

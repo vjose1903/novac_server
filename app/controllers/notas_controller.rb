@@ -32,7 +32,25 @@ class NotasController < ApplicationController
   end
 
   def cancelarNota
-		parametros_anulacion = params.permit(:id, :idempotency_key, :motivo_anulacion, nota: [:id, :idempotency_key, :motivo_anulacion])
+		unless current_user
+			return render json: { data: nil, msg: ['Para anular una nota debe iniciar sesión.'] }, status: :unauthorized
+		end
+
+		nota = Nota.find_by(id: params[:id])
+		unless nota
+			return render json: { data: nil, msg: ['No se encontró la nota solicitada.'] }, status: :not_found
+		end
+
+		permiso = permiso_cancelacion_nota(nota)
+		unless permiso && current_user.roles_permisos_acciones
+			.joins(permiso_accion: %i[permiso accion])
+			.where(permisos: { descripcion: permiso }, acciones: { descripcion: 'cancelar_nota' })
+			.exists?
+			return render json: { data: nil, msg: ['No tiene permiso para anular esta nota.'] }, status: :forbidden
+		end
+
+		parametros_anulacion = params.permit(:id, :idempotency_key, :motivo_anulacion, nota: [:idempotency_key, :motivo_anulacion])
+		parametros_anulacion[:id] = nota.id
 		resultado = Nota.anular_nota(parametros_anulacion)
     resultado.send_response self
   end
@@ -46,4 +64,12 @@ class NotasController < ApplicationController
 
 			return respuesta.send_response self if @nota.nil?
     end
+
+		def permiso_cancelacion_nota(nota)
+			tipo = nota.tipo_factura_id.to_i
+			return 'nota_credito' if [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i).include?(tipo)
+			return 'nota_debito' if [TiposNotasId.debito, TiposNotasId.debito_electronica].compact.map(&:to_i).include?(tipo)
+
+			nil
+		end
 end

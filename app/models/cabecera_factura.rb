@@ -4,7 +4,7 @@ class CabeceraFactura < ApplicationRecord
   TOLERANCIA_IMPORTES_FACTURA = BigDecimal('0.01').freeze
   MENSAJE_BLOQUEO_ASIENTO_PROCESADO = 'La factura tiene un asiento automático procesado y no se puede modificar, anular ni eliminar. Se requiere un flujo seguro de reversa antes de cambiarla; ese flujo todavía no está disponible.'.freeze
 
-  attr_accessor :inventory_idempotency_key
+  attr_accessor :inventory_idempotency_key, :inventario_costeo_configuracion_snapshot
 
   belongs_to :tipo_factura
   belongs_to :suplidor, optional: true
@@ -117,6 +117,9 @@ class CabeceraFactura < ApplicationRecord
     @is_electronica                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
     @res_valid_dgii                  = nil
 
+    error_payload_asignaciones = validar_payload_asignaciones_conduces(params)
+    return error_payload_asignaciones if error_payload_asignaciones
+
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :cabecera_factura)
       fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :cabecera_factura)
@@ -133,7 +136,22 @@ class CabeceraFactura < ApplicationRecord
           next
         end
 
-        res = validar_y_crear_factura(params, is_save, idempotency_key: idempotency_key)
+        configuracion_costeo_snapshot = nil
+        es_compra_con_costeo = obtener_parametro(params, :tipo).to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
+          requiere_costeo_compra?(params)
+        if es_compra_con_costeo
+          Contabilidad::AdvisoryLock.acquire!(Inventario::ConfiguracionCosteo::LOCK_KEY)
+          configuracion_costeo_snapshot = ConfiguracionInventarioCosteo.lock.find_by(
+            singleton_key: Inventario::ConfiguracionCosteo::SINGLETON_KEY
+          )
+        end
+
+        res = validar_y_crear_factura(
+          params,
+          is_save,
+          idempotency_key: idempotency_key,
+          configuracion_costeo_snapshot: configuracion_costeo_snapshot
+        )
         unless res.status_valid
           raise ActiveRecord::Rollback
         end
@@ -170,13 +188,16 @@ class CabeceraFactura < ApplicationRecord
   end
   
 
-  def self.validar_y_crear_factura(params, is_save, idempotency_key: nil)
+  def self.validar_y_crear_factura(params, is_save, idempotency_key: nil, configuracion_costeo_snapshot: nil)
     res_importes = validar_consistencia_importes(params)
     return res_importes unless res_importes.status_valid
 
     if obtener_parametro(params, :tipo).to_s.downcase == TiposFacturasDescripcion.compra.downcase && requiere_costeo_compra?(params)
       begin
-        Inventario::CompraValorizada.validar_configuracion!(requiere_itbis: requiere_itbis_compra?(params))
+        Inventario::CompraValorizada.validar_configuracion!(
+          requiere_itbis: requiere_itbis_compra?(params),
+          configuracion: configuracion_costeo_snapshot
+        )
       rescue Inventario::CompraValorizada::Error => error
         return set_error_response(Response.new, error.message)
       end
@@ -196,9 +217,12 @@ class CabeceraFactura < ApplicationRecord
     return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
 
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
+    cabecera_factura.inventario_costeo_configuracion_snapshot = configuracion_costeo_snapshot
     if cabecera_factura.is_adelantada?
       begin
-        cabecera_factura.evento_salida_factura_adelantada = Inventario::EventoSalidaFacturaAdelantada.capturar_para_factura!
+        detalles_payload = Array(obtener_parametro(params, :detalle_facturas))
+        articulo_ids = detalles_payload.map { |detalle| obtener_parametro(detalle, :articulo_id) }.compact
+        cabecera_factura.evento_salida_factura_adelantada = Inventario::EventoSalidaFacturaAdelantada.capturar_para_factura!(articulo_ids: articulo_ids)
       rescue Inventario::EventoSalidaFacturaAdelantada::Error => error
         return set_error_response(Response.new, error.message)
       end
@@ -242,25 +266,39 @@ class CabeceraFactura < ApplicationRecord
     cabecera_factura.update_column(:identificador, cabecera_factura.make_identificador)
     MetodoDePago.reemplazar!(cabecera_factura, pagos) if pagos
 
-    res_dgii = procesar_dgii(cabecera_factura, data_secuencias)
-    return set_error_response(res, res_dgii.get_msgs.to_a) unless res_dgii.status_valid
-
     res_valid = finalizar_cabecera_factura(cabecera_factura, data_secuencias)
 
     return set_error_response(res, res_valid.get_msgs.to_a) unless res_valid.status_valid
 
+    begin
+      persistir_asignaciones_conduces_factura!(cabecera_factura, params)
+    rescue AsignacionConduceFactura::Error => error
+      return set_error_response(Response.new, error.message)
+    end
+
     mensajes_contabilidad = begin
-      contabilizar_compra_si_aplica!(cabecera_factura)
+      contabilizar_venta_si_aplica!(cabecera_factura) + contabilizar_compra_si_aplica!(cabecera_factura) +
+        contabilizar_costo_venta_si_aplica!(cabecera_factura) +
+        Contabilidad::AsientosAutomaticos::ReclasificacionConduceFacturado.procesar_asignaciones_factura!(
+          factura: cabecera_factura, actor: cabecera_factura.user
+        )
     rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
       Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
       Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
       Contabilidad::AsientosAutomaticos::PeriodoCerradoError,
       Contabilidad::AsientosAutomaticos::ErrorPersistencia,
       Contabilidad::AsientosAutomaticos::ConflictoIdempotenciaError,
+      Inventario::SalidaValorizada::Error,
+      Inventario::FuenteAsientoInventarioCompra::Error,
       ActiveRecord::RecordInvalid,
       ArgumentError => error
-      return set_error_response(Response.new, "No se pudo crear el asiento automático de la compra; la operación de factura fue revertida. #{error.message}")
+      return set_error_response(Response.new, "No se pudo crear el asiento automático de la factura; la operación fue revertida. #{error.message}")
     end
+
+    # En las facturas electrónicas, primero se valida y registra el asiento local.
+    # Así una plantilla incompleta o un período cerrado no envía el documento a DGII.
+    res_dgii = procesar_dgii(cabecera_factura, data_secuencias)
+    return set_error_response(res, res_dgii.get_msgs.to_a) unless res_dgii.status_valid
 
     respuesta = success_create_response(cabecera_factura)
     respuesta.add_msgs(mensajes_contabilidad)
@@ -327,6 +365,72 @@ class CabeceraFactura < ApplicationRecord
     return hash[key.to_s] if hash.key?(key.to_s)
 
     nil
+  end
+
+  private_class_method def self.bloquear_asignaciones_conduces_sin_integracion(params)
+    wrapper = obtener_parametro(params, :cabecera_factura)
+    origenes = [params, wrapper].compact.select { |origen| origen.respond_to?(:key?) }
+    detalles = origenes.flat_map do |origen|
+      lineas = obtener_parametro(origen, :detalle_facturas)
+      lineas.is_a?(Array) ? lineas : (lineas.respond_to?(:key?) ? [lineas] : [])
+    end
+    root_asignacion = origenes.any? do |origen|
+      origen.respond_to?(:key?) && (origen.key?(:asignaciones_conduces) || origen.key?('asignaciones_conduces'))
+    end
+
+    asignaciones_presentes = root_asignacion || detalles.any? do |detalle|
+      next false unless detalle.respond_to?(:key?)
+      next false unless detalle.key?(:asignaciones_conduces) || detalle.key?('asignaciones_conduces')
+
+      asignaciones = obtener_parametro(detalle, :asignaciones_conduces)
+      !asignaciones.is_a?(Array) || asignaciones.any?
+    end
+    return nil unless asignaciones_presentes
+
+    set_error_response(
+      Response.new,
+      'La facturación con asignación de despachos independientes sigue bloqueada hasta completar la devolución y reversa por despacho. No se guardó la factura ni se aplicaron movimientos.'
+    )
+  end
+
+  private_class_method def self.validar_payload_asignaciones_conduces(params)
+    origenes = [params, obtener_parametro(params, :cabecera_factura)].compact.select { |origen| origen.respond_to?(:key?) }
+    if origenes.any? { |origen| origen.key?(:asignaciones_conduces) || origen.key?('asignaciones_conduces') }
+      return set_error_response(Response.new, 'Las asignaciones de conduces deben enviarse dentro de cada detalle de factura.')
+    end
+
+    detalles = origenes.flat_map do |origen|
+      lineas = obtener_parametro(origen, :detalle_facturas)
+      lineas.is_a?(Array) ? lineas : []
+    end
+    detalles.each do |detalle|
+      next unless detalle.respond_to?(:key?) && (detalle.key?(:asignaciones_conduces) || detalle.key?('asignaciones_conduces'))
+
+      asignaciones = obtener_parametro(detalle, :asignaciones_conduces)
+      unless asignaciones.is_a?(Array)
+        return set_error_response(Response.new, 'asignaciones_conduces debe ser una lista de IDs y cantidades base.')
+      end
+    end
+    nil
+  end
+
+  private_class_method def self.persistir_asignaciones_conduces_factura!(factura, params)
+    detalles_payload = obtener_parametro(params, :detalle_facturas)
+    detalles_payload ||= obtener_parametro(obtener_parametro(params, :cabecera_factura), :detalle_facturas)
+    return if detalles_payload.blank?
+
+    detalles_guardados = factura.detalle_facturas.order(:id).to_a
+    raise AsignacionConduceFactura::Error, 'No se pudieron emparejar las líneas recibidas con las líneas persistidas.' unless detalles_guardados.length == detalles_payload.length
+
+    detalles_payload.each_with_index do |payload, index|
+      asignaciones = obtener_parametro(payload, :asignaciones_conduces)
+      next if asignaciones.blank?
+
+      AsignacionConduceFactura.persistir_lote!(
+        detalle_factura: detalles_guardados[index],
+        asignaciones: asignaciones
+      )
+    end
   end
 
   private_class_method def self.booleano?(valor)
@@ -676,6 +780,7 @@ class CabeceraFactura < ApplicationRecord
   end
 
   private_class_method def self.contabilizar_compra_si_aplica!(factura)
+    return [] unless system_has_contabilidad == true
     return [] unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
 
     mensajes = []
@@ -717,6 +822,72 @@ class CabeceraFactura < ApplicationRecord
 
     tercero = factura.suplidor
     detalles = factura.detalle_facturas.includes(:articulo).to_a
+    fuente_inventario_configurada = Inventario::FuenteAsientoInventarioCompra.rol_configurado?(plantillas.first)
+    importes_por_detalle = fuente_inventario_configurada ?
+      Inventario::FuenteAsientoInventarioCompra.importes_por_detalle!(factura: factura, detalles: detalles) : {}
+    previsualizacion = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(
+      plantilla: plantillas.first,
+      factura: factura,
+      importes_por_detalle: importes_por_detalle
+    )
+    unless previsualizacion[:puede_contabilizar]
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, [previsualizacion[:bloqueo]]
+    end
+
+    propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
+      plantilla: plantillas.first,
+      fecha: fecha,
+      evento_key: evento_key,
+      origen_type: 'CabeceraFactura',
+      origen_id: factura.id,
+      revision: 1,
+      importes: {
+        total: factura.total_factura,
+        itbis: factura.itbis,
+        descuento_valor: factura.descuento
+      },
+      importes_por_detalle: importes_por_detalle,
+      contexto: { tercero: tercero, entidad: tercero, detalles: detalles },
+      conversion_factor: previsualizacion.fetch(:conversion).fetch(:moneda_funcional_factor)
+    )
+    asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
+      propuesta: propuesta,
+      usuario_creador_id: factura.user_id,
+      comentario: "Factura de compra ##{factura.id}"
+    )
+    if fuente_inventario_configurada
+      Inventario::FuenteAsientoInventarioCompra.registrar_lote!(
+        factura: factura,
+        plantilla: plantillas.first,
+        asiento: asiento,
+        detalles: detalles,
+        importes_por_detalle: importes_por_detalle,
+        configuracion: factura.inventario_costeo_configuracion_snapshot
+      )
+    end
+    mensajes << "Asiento automático ##{asiento.id} creado para la factura de compra."
+    mensajes
+  end
+
+  private_class_method def self.contabilizar_venta_si_aplica!(factura)
+    return [] unless system_has_contabilidad == true
+    return [] unless factura.tipo.to_s.downcase == 'venta'
+    return [] if factura.is_adelantada? || factura.is_nota? || factura.pre_factura.present?
+
+    evento_key = Contabilidad::AsientosAutomaticos::Previsualizador.new.evento_key_para!(factura)
+    fecha = factura.fecha_equivalente&.to_date
+    raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura de venta no tiene una fecha efectiva válida para contabilizar.'] unless fecha
+
+    plantillas = PlantillaAsientoAutomatico.vigente(evento_key, fecha).limit(2).to_a
+    if plantillas.empty?
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ["No hay una plantilla publicada y vigente para contabilizar #{evento_key}. Configure y publique la regla antes de registrar ventas normales."]
+    end
+    if plantillas.length > 1
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ["Hay más de una versión publicada y vigente de #{evento_key}."]
+    end
+
+    detalles = factura.detalle_facturas.includes(:articulo).order(:id).to_a
+    pagos = factura.metodos_de_pago.order(:id).to_a
     previsualizacion = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(
       plantilla: plantillas.first,
       factura: factura
@@ -737,16 +908,77 @@ class CabeceraFactura < ApplicationRecord
         itbis: factura.itbis,
         descuento_valor: factura.descuento
       },
-      contexto: { tercero: tercero, entidad: tercero, detalles: detalles },
+      contexto: { tercero: factura.cliente, entidad: factura.cliente, detalles: detalles, pagos: pagos },
       conversion_factor: previsualizacion.fetch(:conversion).fetch(:moneda_funcional_factor)
     )
     asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
       propuesta: propuesta,
       usuario_creador_id: factura.user_id,
-      comentario: "Factura de compra ##{factura.id}"
+      comentario: "Factura de venta ##{factura.id}"
     )
-    mensajes << "Asiento automático ##{asiento.id} creado para la factura de compra."
-    mensajes
+    ["Asiento automático ##{asiento.id} creado para la factura de venta."]
+  end
+
+  private_class_method def self.contabilizar_costo_venta_si_aplica!(factura)
+    return [] unless system_has_contabilidad == true
+    return [] unless factura.tipo.to_s.downcase == 'venta'
+    return [] if factura.is_nota? || factura.pre_factura.present?
+    return [] if factura.is_adelantada? && !Inventario::EventoSalidaFacturaAdelantada.descuenta_al_facturar?(factura)
+
+    fecha = factura.fecha_equivalente&.to_date
+    raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La venta no tiene una fecha efectiva válida para contabilizar su costo.'] unless fecha
+    detalles = factura.detalle_facturas.includes(:articulo).order(:id).to_a
+    inventariables = detalles.select { |detalle| detalle.articulo && Inventario::MovimientoFisico.inventariable?(detalle.articulo) }
+    return [] if inventariables.empty?
+
+    importes_por_detalle = Inventario::SalidaValorizada.importes_por_detalle!(factura: factura)
+    total_costo = importes_por_detalle.values.sum { |importe| BigDecimal((importe[:valor_funcional] || importe['valor_funcional']).to_s) }
+    return [] unless total_costo.positive?
+
+    detalles_asignados = detalles.select { |detalle| detalle.asignaciones_despachos_independientes.exists? }
+    detalles_asignados_ids = detalles_asignados.map(&:id)
+    detalles_sin_cobertura_wac = FaltanteInventarioValorizado.where(
+      origen_type: 'CabeceraFactura', origen_id: factura.id,
+      tipo: 'faltante', cantidad_wac_cubierta_base: 0
+    ).pluck(:origen_detalle_id)
+    detalles_omitidos_ids = (detalles_asignados_ids + detalles_sin_cobertura_wac).uniq
+    if detalles_asignados_ids.any?
+      importes_por_detalle = importes_por_detalle.reject do |detalle_id, _importe|
+        detalles_asignados_ids.include?(detalle_id.to_s)
+      end
+      return [] if importes_por_detalle.values.none? do |importe|
+        BigDecimal((importe[:valor_funcional] || importe['valor_funcional']).to_s).positive?
+      end
+    end
+
+    plantillas = PlantillaAsientoAutomatico.vigente('factura_venta_costo_ventas', fecha).limit(2).to_a
+    if plantillas.empty?
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['No hay una plantilla publicada y vigente para contabilizar el costo de ventas. Complete y publique factura_venta_costo_ventas.']
+    end
+    if plantillas.length > 1
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Hay más de una plantilla publicada y vigente para el costo de ventas.']
+    end
+
+    cliente = factura.cliente
+    propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
+      plantilla: plantillas.first,
+      fecha: fecha,
+      evento_key: 'factura_venta_costo_ventas',
+      origen_type: 'CabeceraFactura',
+      origen_id: factura.id,
+      revision: 1,
+      importes: {},
+      importes_por_detalle: importes_por_detalle,
+      contexto: { tercero: cliente, entidad: cliente, detalles: detalles },
+      conversion_factor: BigDecimal('1'),
+      detalles_omitidos_ids: detalles_omitidos_ids
+    )
+    asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
+      propuesta: propuesta,
+      usuario_creador_id: factura.user_id,
+      comentario: "Costo de ventas de factura ##{factura.id}"
+    )
+    ["Asiento automático ##{asiento.id} creado para el costo de ventas de la factura."]
   end
 
   private_class_method def self.compra_contado_efectivo?(factura)
@@ -1219,6 +1451,13 @@ class CabeceraFactura < ApplicationRecord
     DetalleConduce.where(detalle_factura_id: detalle_ids).exists?
   end
 
+  def tiene_asignaciones_despachos_independientes?
+    detalle_ids = detalle_facturas.pluck(:id)
+    return false if detalle_ids.empty?
+
+    AsignacionConduceFactura.where(detalle_factura_id: detalle_ids).exists?
+  end
+
   def tiene_asiento_automatico_procesado?
     return false unless persisted?
 
@@ -1238,6 +1477,20 @@ class CabeceraFactura < ApplicationRecord
 
       if factura.tiene_asiento_automatico_procesado?
         res.add_msg(MENSAJE_BLOQUEO_ASIENTO_PROCESADO)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+
+      if factura.tiene_asignaciones_despachos_independientes?
+        res.add_msg('La factura tiene despachos independientes asignados; no se puede editar hasta implementar una reversa y reproceso seguros.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+
+      if factura.tipo.to_s.downcase == 'venta' && MovimientoInventarioValorizado.exists?(
+        origen_type: 'CabeceraFactura', origen_id: factura.id, tipo: 'venta', direccion: 'salida'
+      )
+        res.add_msg('La factura tiene una salida de inventario valorizada con costo promedio móvil y no se puede editar hasta implementar un flujo seguro de reversa y reproceso.')
         res.set_status(HTTP_STATUS_CODE[:conflict])
         return res
       end
@@ -1294,6 +1547,9 @@ class CabeceraFactura < ApplicationRecord
   # ====================================================================================================
   def self.updateFactura(params)
     res = Response.new
+    bloqueo_asignaciones = bloquear_asignaciones_conduces_sin_integracion(params)
+    return bloqueo_asignaciones if bloqueo_asignaciones
+
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :cabecera_factura)
       fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :cabecera_factura)
@@ -2159,6 +2415,11 @@ class CabeceraFactura < ApplicationRecord
 
         if documento.tiene_asiento_automatico_procesado?
           documento.errors.add(:base, MENSAJE_BLOQUEO_ASIENTO_PROCESADO)
+          success_deleted = false
+        end
+
+        if success_deleted && documento.tiene_asignaciones_despachos_independientes?
+          documento.errors.add(:base, 'La factura conserva asignaciones de despachos independientes; no se puede anular ni eliminar sin una reversa contable y física segura.')
           success_deleted = false
         end
 

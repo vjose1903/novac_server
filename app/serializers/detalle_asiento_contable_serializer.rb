@@ -28,7 +28,7 @@ class DetalleAsientoContableSerializer
       :id, :valor_credito, :valor_debito,
       :cuenta_contable_auxiliar, :cuenta_contable_auxiliar_id,
       :cuenta_contable_control, :cuenta_contable_control_id,
-      :cuenta_comun, :tercero_type, :tercero_id, :origen_type, :origen_id,
+      :cuenta_comun, :forma_pago, :rol_contable, :tercero_type, :tercero_id, :origen_type, :origen_id,
       :origen_detalle_type, :origen_detalle_id, :entidad_type, :entidad_id
     ]
   end

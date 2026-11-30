@@ -86,7 +86,7 @@ class FacturaAplicada < ApplicationRecord
     res                = Response.new
 
     facturas_aplicadas = {}
-    ids                = params[:ids].split(",").map(&:to_i)
+    ids                = params[:ids].to_s.split(",").map(&:to_i)
     tipos_nota_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact
     facturas = FacturaAplicada.where(cabecera_factura_id: ids).joins(:nota)
       .where(notas: { estado: true, tipo_factura_id: tipos_nota_credito })
@@ -103,6 +103,14 @@ class FacturaAplicada < ApplicationRecord
         facturas_aplicadas[fact_aplicada.cabecera_factura_id][:detalles][detalle.detalle_factura_id] += detalle.cantidad_en_unidades.to_d.to_f
       end
     end
+
+    if ActiveModel::Type::Boolean.new.cast(params[:incluir_capacidades_faltantes])
+      Inventario::CapacidadesFaltantesNotaCredito.call(ids).each do |factura_id, capacidades|
+        facturas_aplicadas[factura_id] ||= { detalles: {} }
+        facturas_aplicadas[factura_id][:capacidades_faltantes] = capacidades
+      end
+    end
+
     res.set_data(facturas_aplicadas)
 
     return res

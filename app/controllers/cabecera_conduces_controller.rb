@@ -1,4 +1,5 @@
 class CabeceraConducesController < ApplicationController
+  before_action :authorize_reversion!, only: [:revertirConduce]
   before_action :set_cabecera_conduce, only: [:show, :destroy, :revertirConduce]
 
   # GET /cabecera_conduces
@@ -19,8 +20,30 @@ class CabeceraConducesController < ApplicationController
     resultado.send_response self
   end
 
+  def getDisponiblesParaFacturar
+    user = get_current_user
+    unless user
+      return render json: { data: nil, msg: ['Para consultar los despachos debe iniciar sesión.'] }, status: :unauthorized
+    end
+
+    autorizado = user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(
+        permisos: { descripcion: 'asignacion_conduce_factura' },
+        acciones: { descripcion: 'get_disponibles' }
+      )
+      .exists?
+    unless autorizado
+      return render json: { data: nil, msg: ['No tiene permiso para consultar despachos independientes disponibles para facturar.'] }, status: :forbidden
+    end
+
+    Inventario::ConducesIndependientesDisponibles
+      .consultar(cliente_id: params[:cliente_id], articulo_id: params[:articulo_id])
+      .send_response self
+  end
+
   def revertirConduce
-    resultado = CabeceraConduce.revertir(@cabecera_conduce)
+    resultado = CabeceraConduce.revertir(@cabecera_conduce, params, actor: get_current_user)
     resultado.send_response self
   end
 
@@ -63,6 +86,21 @@ class CabeceraConducesController < ApplicationController
     @cabecera_conduce = respuesta.get_data
 
     return respuesta.send_response self if @cabecera_conduce.nil?
+  end
+
+  def authorize_reversion!
+    unless current_user
+      render json: { data: nil, msg: ['Para revertir un conduce debe iniciar sesión.'] }, status: :unauthorized
+      return
+    end
+
+    autorizado = current_user.roles_permisos_acciones
+      .joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'conduce' }, acciones: { descripcion: 'destroy' })
+      .exists?
+    return if autorizado
+
+    render json: { data: nil, msg: ['No tiene permiso para anular conduces.'] }, status: :forbidden
   end
 
 

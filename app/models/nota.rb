@@ -10,6 +10,7 @@ class Nota < ApplicationRecord
 
   has_many :facturas_aplicadas,      dependent: :destroy
   has_many :detalles_facturas_notas, through: :facturas_aplicadas, dependent: :destroy
+  has_many :asignaciones_faltantes_nota_credito, class_name: 'AsignacionFaltanteNotaCredito', dependent: :restrict_with_error
 
   has_one  :document_reference_as_origin,     :as => :document_origin,     dependent: :destroy, class_name: 'DocumentReference'
   has_one  :document_reference_as_referenced, :as => :document_referenced, dependent: :destroy, class_name: 'DocumentReference'
@@ -94,7 +95,11 @@ class Nota < ApplicationRecord
         end
       end
     rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict, Inventario::Ledger::Error,
-           CreationError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => error
+           CreationError, Inventario::AsignadorFaltantesNotaCredito::Error,
+           ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound,
+           Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+           Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
+           Contabilidad::AsientosAutomaticos::ErrorPersistencia => error
       res.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
       res.set_status(HTTP_STATUS_CODE[:conflict])
     rescue StandardError => error
@@ -214,6 +219,9 @@ class Nota < ApplicationRecord
         record_id: nota.id,
         response_payload: { state: 'prepared', status: HTTP_STATUS_CODE[:conflict], data: nil, msg: [] }
       )
+      allocation_response = persistir_asignaciones_despachos!(nota, params)
+      raise CreationError, allocation_response.get_msgs.to_a.join(' ') unless allocation_response.status_valid
+      Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.validar!(nota: nota, preflight: true)
     end
     nota
   end
@@ -489,11 +497,14 @@ class Nota < ApplicationRecord
       nota = Nota.lock.find(request.record_id)
       dgii_response = request.response_payload['dgii_response'] || {}
       dgii_data = dgii_response['data'] || {}
+      validar_nota_credito_sin_faltantes!(nota)
       persistir_respuesta_dgii_en_nota!(
         nota, dgii_data, messages: dgii_response['msg'], default_status: 'Aceptado', active: true
       )
       applied = apply_nota_balances_and_stock!(nota, {}, idempotency_key)
       raise CreationError, applied.get_msgs.to_a.join(' ') unless applied.status_valid
+
+      Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id)
 
       estado_response = aplicar_estado_facturas_credito_confirmado!(nota)
       raise CreationError, estado_response.get_msgs.to_a.join(' ') unless estado_response.status_valid
@@ -507,6 +518,7 @@ class Nota < ApplicationRecord
     response
   rescue StandardError => error
     response.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
+    response.add_msg('DGII aceptó la nota, pero sus cambios locales siguen pendientes y no se confirmaron. Reintente con la misma clave de idempotencia después de corregir la causa; no cree otra nota con una clave distinta.')
     response.set_status(HTTP_STATUS_CODE[:conflict])
     response
   end
@@ -559,8 +571,20 @@ class Nota < ApplicationRecord
     details_response = persist_nota_details!(nota)
     return details_response unless details_response.status_valid
 
-    response = apply_nota_balances_and_stock!(nota, params, idempotency_key)
+    allocation_response = persistir_asignaciones_despachos!(nota, params)
+    return allocation_response unless allocation_response.status_valid
+
+    payload_faltantes = normalizar_payload_asignaciones_faltantes!(params)
+    asignaciones_faltantes = Inventario::AsignadorFaltantesNotaCredito.new.prevalidar_nota!(nota: nota,
+      payload_por_detalle: payload_faltantes)
+    Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.validar!(nota: nota, preflight: true,
+      asignaciones_faltantes: asignaciones_faltantes)
+
+    response = apply_nota_balances_and_stock!(nota, params, idempotency_key,
+      asignaciones_faltantes: asignaciones_faltantes, payload_faltantes: payload_faltantes)
     return response unless response.status_valid
+
+    Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id)
 
     sequence_response = Nota.update_secuencias(sequences, increment_secuencia_comprobante: true)
     return sequence_response unless sequence_response.status_valid
@@ -587,6 +611,9 @@ class Nota < ApplicationRecord
     invoice_ids = applications.map { |row| (row[:cabecera_factura_id] || row['cabecera_factura_id']).to_i }.uniq.sort
     invoices = CabeceraFactura.where(id: invoice_ids).order(:id).lock.to_a
     raise CreationError, 'Una o más facturas seleccionadas ya no existen.' unless invoices.map(&:id) == invoice_ids
+    if AsignacionRegularizacionFaltante.activas_para_facturas?(invoice_ids)
+      raise CreationError, 'Una compra seleccionada tiene faltantes regularizados pendientes de reversa física, WAC y contable; no se puede aplicar una nota de crédito hasta completar esa reversa.'
+    end
 
     source_lines = applications.flat_map do |application|
       lines = application[:detalles_facturas_notas] || application['detalles_facturas_notas'] || []
@@ -613,6 +640,13 @@ class Nota < ApplicationRecord
     tipo_factura_id = params[:tipo_factura_id] || params['tipo_factura_id']
     credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(tipo_factura_id.to_s.to_i)
     return true unless credito
+    facturas_venta = invoices.select { |factura| factura.tipo.to_s.downcase == 'venta' }
+    if FaltanteInventarioValorizado.facturas_venta_con_faltantes?(facturas_venta.map(&:id))
+      tipo_normal = tipo_factura_id.to_s.to_i == TiposNotasId.credito.to_i
+      unless tipo_normal && Inventario::AsignadorFaltantesNotaCredito.operativa?
+        raise CreationError, FaltanteInventarioValorizado::NOTA_CREDITO_BLOQUEADA_MESSAGE
+      end
+    end
 
     tipo_factura_id = params[:tipo_factura_id] || params['tipo_factura_id']
     validar_creditos_acumulados!(applications, invoices) if [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(tipo_factura_id.to_s.to_i)
@@ -717,6 +751,20 @@ class Nota < ApplicationRecord
       .where.not(record_id: 0).select(:record_id)
   end
 
+  def self.validar_nota_credito_sin_faltantes!(nota)
+    return true unless [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i)
+
+    factura_ids = FacturaAplicada.where(nota_id: nota.id).order(:cabecera_factura_id).pluck(:cabecera_factura_id).uniq
+    facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.to_a
+    raise CreationError, 'Una factura aplicada a la nota ya no existe.' unless facturas.map(&:id) == factura_ids.sort
+
+    ids_venta = facturas.select { |factura| factura.tipo.to_s.downcase == 'venta' }.map(&:id)
+    if FaltanteInventarioValorizado.facturas_venta_con_faltantes?(ids_venta)
+      raise CreationError, FaltanteInventarioValorizado::NOTA_CREDITO_BLOQUEADA_MESSAGE
+    end
+    true
+  end
+
   def self.centavos_nota!(value, label)
     amount = BigDecimal(value.to_s)
     raise CreationError, "#{label} debe ser un importe decimal finito." unless amount.finite?
@@ -724,6 +772,26 @@ class Nota < ApplicationRecord
     (amount * 100).round(0, BigDecimal::ROUND_HALF_UP).to_i
   rescue ArgumentError, TypeError, FloatDomainError
     raise CreationError, "#{label} debe ser un importe decimal válido."
+  end
+
+  def self.credit_note_allocation_write_allowed?(nota)
+    return false unless nota&.id.present?
+
+    type_id = nota.tipo_factura_id.to_i
+    normal_credit_id = TiposNotasId.credito&.to_i
+    electronic_credit_id = TiposNotasId.credito_electronica&.to_i
+    if normal_credit_id.present? && type_id == normal_credit_id
+      nota.estado?
+    elsif electronic_credit_id.present? && type_id == electronic_credit_id
+      credit_note_pending_ids.where(record_id: nota.id)
+        .where("response_payload->>'state' = ?", 'prepared').exists?
+    else
+      false
+    end
+  end
+
+  def self.credit_note_pending_ids
+    pending_credit_note_ids
   end
 
   def self.persist_nota_details!(nota)
@@ -741,6 +809,101 @@ class Nota < ApplicationRecord
     response.add_msgs(error.record.errors.full_messages)
     response.set_status(HTTP_STATUS_CODE[:conflict])
     response
+  end
+
+  def self.persistir_asignaciones_despachos!(nota, params)
+    response = Response.new
+    credit_note_types = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i)
+    return response unless credit_note_types.include?(nota.tipo_factura_id.to_i)
+
+    applications_params = read_param(params, :facturas_aplicadas)
+    return response unless applications_params.is_a?(Array)
+
+    params_by_invoice = applications_params.index_by do |application|
+      read_param(application, :cabecera_factura_id).to_i
+    end
+    nota.facturas_aplicadas.includes(detalles_facturas_notas: { detalle_factura: :cabecera_factura }).each do |application|
+      application_params = params_by_invoice[application.cabecera_factura_id]
+      raise CreationError, 'No se encontró el payload de la factura aplicada para validar sus despachos.' unless application_params
+
+      line_params = read_param(application_params, :detalles_facturas_notas)
+      raise CreationError, 'Debe enviar una lista de detalles válida para la factura aplicada.' unless line_params.is_a?(Array)
+      line_params_by_source = line_params.index_by { |line| read_param(line, :detalle_factura_id).to_i }
+
+      application.detalles_facturas_notas.each do |note_detail|
+        source = note_detail.detalle_factura
+        invoice = source&.cabecera_factura
+        source_params = line_params_by_source[note_detail.detalle_factura_id]
+        raise CreationError, 'No se encontró el payload de una línea aplicada.' unless source_params
+
+        allocation_payload = read_param(source_params, :asignaciones_despachos)
+        tiene_asignaciones_factura = invoice.present? && !invoice.is_adelantada? &&
+          AsignacionConduceFactura.exists?(detalle_factura_id: source.id)
+        if tiene_asignaciones_factura
+          begin
+            AsignacionDespachoNotaCredito.factura_normal_tiene_despachos!(source)
+          rescue AsignacionDespachoNotaCredito::Error => error
+            raise CreationError, error.message
+          end
+        end
+        if tiene_asignaciones_factura && (nota.tipo_factura_id.to_i != TiposNotasId.credito.to_i ||
+            nota.serie.to_s == SerieFactura.electronica.to_s)
+          raise CreationError, 'Los despachos independientes asignados solo admiten notas de crédito normales; eCF y otros tipos requieren una integración fiscal completa.'
+        end
+        factura_normal_con_despachos = invoice.present? && !invoice.is_adelantada? &&
+          nota.tipo_factura_id.to_i == TiposNotasId.credito.to_i &&
+          tiene_asignaciones_factura
+        requires_allocation = note_detail.cantidad_en_unidades.to_d.positive? &&
+          ((Inventario::MovimientoFisico.inventariable?(note_detail.articulo) && invoice&.is_adelantada? &&
+            invoice.evento_salida_factura_adelantada == 'al_conducir') || factura_normal_con_despachos)
+        if requires_allocation
+          unless application.cabecera_factura_id == invoice.id && allocation_payload.is_a?(Array)
+            raise CreationError, 'La devolución de una factura adelantada requiere asignar explícitamente sus unidades a los despachos disponibles.'
+          end
+          AsignacionDespachoNotaCredito.persistir_lote!(
+            detalle_factura_nota: note_detail,
+            asignaciones: allocation_payload
+          )
+        elsif allocation_payload.present?
+          raise CreationError, 'No se aceptan asignaciones de despacho para esta línea de factura.'
+        end
+      end
+    end
+    response
+  rescue AsignacionDespachoNotaCredito::Error, ActiveRecord::RecordInvalid => error
+    response.add_msg(error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message)
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    response
+  rescue CreationError => error
+    response.add_msg(error.message)
+    response.set_status(HTTP_STATUS_CODE[:conflict])
+    response
+  end
+
+  def self.normalizar_payload_asignaciones_faltantes!(params)
+    payload = read_param(params, :asignaciones_faltantes)
+    if payload.respond_to?(:to_unsafe_h)
+      payload = payload.to_unsafe_h
+    end
+    raise CreationError, 'Las asignaciones de faltantes deben ser un objeto indexado por detalle de factura.' unless
+      payload.nil? || payload.is_a?(Hash)
+    payload_por_detalle = (payload || {}).each_with_object({}) do |(detalle_id, segmentos), result|
+      id = detalle_id.to_i
+      raise CreationError, 'El identificador de detalle de factura de una asignación no es válido.' unless id.positive?
+      result[id] = segmentos
+    end
+
+    payload_por_detalle
+  rescue Inventario::AsignadorFaltantesNotaCredito::Error => error
+    raise CreationError, error.message
+  end
+  private_class_method :normalizar_payload_asignaciones_faltantes!
+
+  def self.read_param(params, key)
+    return nil unless params.respond_to?(:key?)
+    return params[key] if params.key?(key)
+
+    params[key.to_s]
   end
 
   def self.replay_nota_request(request, params = {}, idempotency_key = nil, is_electronica: false)
@@ -829,7 +992,7 @@ class Nota < ApplicationRecord
     end
   end
 
-  def self.apply_nota_balances_and_stock!(nota, params, idempotency_key)
+  def self.apply_nota_balances_and_stock!(nota, params, idempotency_key, asignaciones_faltantes: {}, payload_faltantes: {})
     response = Response.new
     credit_note = [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(nota.tipo_factura_id)
     debit_note = [TiposNotasId.debito, TiposNotasId.debito_electronica].include?(nota.tipo_factura_id)
@@ -849,6 +1012,25 @@ class Nota < ApplicationRecord
 
       factura_aplicada.detalles_facturas_notas.each do |detalle|
         next unless BigDecimal(detalle.cantidad_en_unidades.to_s).positive?
+
+        if Inventario::AsignadorFaltantesNotaCredito.requiere_asignacion?(detalle.detalle_factura)
+          plan = asignaciones_faltantes[detalle.id]
+          raise CreationError, FaltanteInventarioValorizado::NOTA_CREDITO_BLOQUEADA_MESSAGE unless plan.is_a?(Array) && plan.any?
+          begin
+            Inventario::AsignadorFaltantesNotaCredito.new.procesar_linea!(
+              nota: nota,
+              detalle: detalle,
+              segmentos: payload_faltantes.fetch(detalle.detalle_factura_id),
+              actor: nota.user,
+              request_key_prefix: "nota:#{idempotency_key}:detalle:#{detalle.id}:faltantes"
+            )
+          rescue Inventario::AsignadorFaltantesNotaCredito::Error => error
+            response.add_msg(error.message)
+            response.set_status(HTTP_STATUS_CODE[:conflict])
+            return response
+          end
+          next
+        end
 
         line_fingerprint = Inventario::Idempotency.fingerprint({
           nota_id: nota.id,
@@ -872,6 +1054,50 @@ class Nota < ApplicationRecord
           request_fingerprint: line_fingerprint
         )
         return response unless response.status_valid
+
+        factura_origen = detalle.detalle_factura&.cabecera_factura
+        factura_linea = detalle.detalle_factura
+        factura_normal_con_despachos = factura_origen.present? && !factura_origen.is_adelantada? &&
+          nota.tipo_factura_id.to_i == TiposNotasId.credito.to_i &&
+          AsignacionConduceFactura.exists?(detalle_factura_id: factura_linea&.id)
+        requiere_asignaciones_despacho = (factura_origen&.is_adelantada? &&
+          factura_origen.evento_salida_factura_adelantada == 'al_conducir') || factura_normal_con_despachos
+        if requiere_asignaciones_despacho &&
+            (Inventario::MovimientoFisico.inventariable?(detalle.articulo) || factura_normal_con_despachos)
+          begin
+            Inventario::DevolucionVentaValorizada.new.registrar_asignaciones_despacho!(
+              nota: nota,
+              detalle: detalle,
+              actor: nota.user
+            )
+          rescue Inventario::DevolucionVentaValorizada::Error => error
+            response.add_msg(error.message)
+            response.set_status(HTTP_STATUS_CODE[:conflict])
+            return response
+          end
+        elsif Inventario::DevolucionVentaValorizada.salida_wac_existente?(detalle: detalle)
+          begin
+            Inventario::DevolucionVentaValorizada.new.registrar!(
+              nota: nota,
+              detalle: detalle,
+              actor: nota.user,
+              request_key: "nota:#{idempotency_key}:detalle:#{detalle.id}:wac-devolucion"
+            )
+          rescue Inventario::DevolucionVentaValorizada::Error => error
+            response.add_msg(error.message)
+            response.set_status(HTTP_STATUS_CODE[:conflict])
+            return response
+          end
+        elsif system_has_contabilidad == true && Inventario::MovimientoFisico.inventariable?(detalle.articulo)
+          response.add_msg('El módulo contable está activo, pero la factura origen no tiene una salida WAC verificable para la devolución.')
+          response.set_status(HTTP_STATUS_CODE[:conflict])
+          return response
+        elsif Inventario::MovimientoFisico.inventariable?(detalle.articulo) &&
+            Inventario::DevolucionVentaValorizada.ledger_wac_existente?(articulo_id: detalle.articulo_id)
+          response.add_msg('El artículo ya tiene un ledger WAC, pero la factura origen no conserva una salida valorizada verificable; la devolución requiere diagnóstico para evitar desalinear inventario físico y valorizado.')
+          response.set_status(HTTP_STATUS_CODE[:conflict])
+          return response
+        end
       end
     end
 
@@ -906,6 +1132,7 @@ class Nota < ApplicationRecord
   end
 
   private_class_method :lock_invoice_rows_and_validate_returns!, :persist_nota_details!, :apply_nota_balances_and_stock!,
+    :persistir_asignaciones_despachos!, :read_param,
     :respuesta_conflicto,
     :reasignar_secuencia_dgii_durable!, :claim_dgii_sequence_retry!, :persist_dgii_response_receipt!, :persistir_respuesta_dgii_en_nota!, :reconciliar_submission_receipt!,
     :validar_totales_aplicaciones!, :validar_creditos_acumulados!, :centavos_nota!,
@@ -1166,6 +1393,17 @@ class Nota < ApplicationRecord
         factura_ids = aplicaciones.map(&:cabecera_factura_id).uniq.sort
         facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.to_a
         raise Inventario::Idempotency::Conflict, 'Una factura aplicada a la nota ya no existe.' unless facturas.map(&:id) == factura_ids
+        nota_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i)
+        tiene_faltantes = nota_credito && FaltanteInventarioValorizado.facturas_venta_con_faltantes?(
+          facturas.select { |factura| factura.tipo.to_s.downcase == 'venta' }.map(&:id)
+        )
+        anular_con_faltantes = false
+        if tiene_faltantes
+          unless Inventario::AnuladorNotaConFaltantes.operativa?
+            raise Inventario::Idempotency::Conflict, FaltanteInventarioValorizado::NOTA_CREDITO_BLOQUEADA_MESSAGE
+          end
+          anular_con_faltantes = true
+        end
         facturas_por_id = facturas.index_by(&:id)
 
         aplicaciones = FacturaAplicada.where(nota_id: nota.id).order(:cabecera_factura_id, :id).lock.to_a
@@ -1187,12 +1425,75 @@ class Nota < ApplicationRecord
         end
 
         credit_note = nota.tipo_factura_id.to_i == TiposNotasId.credito
-        reversals = credit_note ? lock_note_source_movements!(nota, detalles_nota) : []
+        fecha_anulacion = Time.current
+        if anular_con_faltantes
+          plan_faltantes = Inventario::PreflightAnulacionNotaConFaltantes.prevalidar!(
+            nota: nota, fecha_efectiva: fecha_anulacion.to_date
+          )
+          validate_shortfall_cancellation_coverage!(nota, detalles_nota, plan_faltantes)
+          validate_shortfall_invoices_unpaid!(facturas)
+          reversals = []
+          valued_reversals = []
+        else
+          reversals = credit_note ? lock_note_source_movements!(nota, detalles_nota) : []
+          valued_reversals = credit_note ? lock_note_source_valued_movements!(nota, detalles_nota) : []
+        end
 
         cliente = Cliente.lock.find_by(id: nota.cliente_id) if nota.cliente_id
         raise Inventario::Idempotency::Conflict, 'El cliente asociado a la nota ya no existe.' if nota.cliente_id && !cliente
         validate_nota_cancellation_balances!(nota, cliente, aplicaciones, facturas_por_id)
-        fecha_anulacion = Time.current
+
+        if anular_con_faltantes
+          actor = User.find(actor_id)
+          Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.revertir!(
+            nota: nota, fecha_efectiva: fecha_anulacion.to_date, motivo: reason, actor: actor
+          )
+
+          Inventario::AnuladorNotaConFaltantes.new.anular!(
+            nota: nota, actor: actor, fecha_efectiva: fecha_anulacion.to_date,
+            request_key: idempotency_key, motivo_anulacion: reason,
+            finalizar_nota: lambda do |nota_a_finalizar, _fecha, key, motivo|
+              if cliente
+                response_cliente = Cliente.calculate_balance_cliente(cliente.id, nota_a_finalizar.total.to_d.abs, '+')
+                unless response_cliente.status_valid
+                  raise Inventario::Idempotency::Conflict,
+                    response_cliente.get_msgs.to_a.join(' ').presence || 'No se pudo revertir el balance del cliente.'
+                end
+              end
+
+              nota_a_finalizar.update!(estado: false, anulada_at: fecha_anulacion,
+                anulada_por_id: actor_id.to_i, motivo_anulacion: motivo)
+
+              aplicaciones.each do |aplicacion|
+                factura = facturas_por_id.fetch(aplicacion.cabecera_factura_id)
+                if !factura.is_contado || (factura.is_viaje && !factura.pagada)
+                  factura.balance = ((factura.balance || 0).to_d + aplicacion.total.to_d.abs).truncate(2).to_f
+                end
+                recalcular_estado_factura_tras_anulacion!(factura)
+                factura.tiene_nota = FacturaAplicada.joins(:nota)
+                  .where(cabecera_factura_id: factura.id, notas: { estado: true })
+                  .where.not(notas: { id: nota_a_finalizar.id }).exists?
+                factura.save!
+              end
+
+              data = {
+                id: nota_a_finalizar.id,
+                estado: false,
+                anulada_at: nota_a_finalizar.anulada_at,
+                anulada_por_id: nota_a_finalizar.anulada_por_id,
+                motivo_anulacion: nota_a_finalizar.motivo_anulacion
+              }
+              res.set_data(data)
+              Inventario::Idempotency.store_request!(
+                entity_type: 'nota', action: 'cancel', key: key, fingerprint: fingerprint,
+                record_id: nota_a_finalizar.id, actor_id: actor_id.to_i,
+                response_payload: { state: 'succeeded', status: res.get_status, data: res.get_data, msg: res.get_msgs }
+              )
+              true
+            end
+          )
+          next
+        end
 
         # Reverse stock first, then balances. Any failed reversal rolls back the
         # full cancellation, including its durable idempotency receipt.
@@ -1228,6 +1529,15 @@ class Nota < ApplicationRecord
           end
         end
 
+        valued_reversals.group_by { |_, movimiento| movimiento.articulo_id }.each_value do |filas_articulo|
+          Inventario::LedgerValorizado.revertir_lote!(
+            movimientos: filas_articulo.map(&:last),
+            fecha_efectiva: fecha_anulacion.to_date,
+            actor: nota.user,
+            request_key_prefix: "nota:cancel:#{idempotency_key}:wac"
+          )
+        end
+
         if cliente
           operador_cliente = credit_note ? '+' : '-'
           cliente_response = Cliente.calculate_balance_cliente(cliente.id, nota.total.to_d.abs, operador_cliente)
@@ -1235,6 +1545,13 @@ class Nota < ApplicationRecord
             raise Inventario::Idempotency::Conflict, cliente_response.get_msgs.to_a.join(' ').presence || 'No se pudo revertir el balance del cliente.'
           end
         end
+
+        Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.revertir!(
+          nota: nota,
+          fecha_efectiva: fecha_anulacion.to_date,
+          motivo: reason,
+          actor: User.find(actor_id)
+        )
 
         nota.update!(estado: false, anulada_at: fecha_anulacion, anulada_por_id: actor_id.to_i, motivo_anulacion: reason)
 
@@ -1307,6 +1624,57 @@ class Nota < ApplicationRecord
     end
   end
 
+  def self.validate_shortfall_cancellation_coverage!(nota, detalles_nota, plan)
+    unless plan[:resultado] == Inventario::PreflightAnulacionNotaConFaltantes::RESULTADO_BLOQUEADO &&
+        plan[:anulacion_habilitada] == false && plan[:lineas].present?
+      raise Inventario::Idempotency::Conflict, FaltanteInventarioValorizado::NOTA_CREDITO_BLOQUEADA_MESSAGE
+    end
+
+    asignaciones_por_detalle = plan[:lineas].index_by { |linea| linea.fetch(:detalle_factura_nota_id) }
+    detalles_nota.each do |detalle|
+      cantidad = detalle.cantidad_en_unidades.to_d
+      asignaciones = asignaciones_por_detalle[detalle.id]
+      articulo = Articulo.includes(:tipo_articulo).find_by(id: detalle.articulo_id)
+      raise Inventario::Idempotency::Conflict, 'El artículo de la nota no existe.' unless articulo
+      inventariable = Inventario::MovimientoFisico.inventariable?(articulo)
+
+      if cantidad.positive? && inventariable && asignaciones.nil?
+        raise Inventario::Idempotency::Conflict,
+          'La anulación con faltantes solo admite notas donde cada línea inventariable positiva esté completamente asignada.'
+      end
+
+      expected_physical_ids = asignaciones ? asignaciones.fetch(:asignaciones).filter_map { |row| row[:movimiento_fisico_id] }.sort : []
+      expected_wac_ids = asignaciones ? asignaciones.fetch(:asignaciones).filter_map { |row| row[:movimiento_wac_id] }.sort : []
+      physical_ids = MovimientosInventario.where(origen_type: 'Nota', origen_id: nota.id,
+        origen_detalle_type: 'DetalleFacturaNota', origen_detalle_id: detalle.id).order(:id).lock.pluck(:id)
+      wac_ids = MovimientoInventarioValorizado.where(origen_type: 'Nota', origen_id: nota.id,
+        origen_detalle_type: 'DetalleFacturaNota', origen_detalle_id: detalle.id).order(:id).lock.pluck(:id)
+
+      unless physical_ids == expected_physical_ids && wac_ids == expected_wac_ids
+        raise Inventario::Idempotency::Conflict,
+          'Los movimientos físicos/WAC de la línea no coinciden exactamente con sus asignaciones; la anulación se bloqueó.'
+      end
+      if !inventariable && (physical_ids.any? || wac_ids.any?)
+        raise Inventario::Idempotency::Conflict, 'Una línea no inventariable conserva movimientos de inventario inesperados.'
+      end
+    end
+
+    true
+  end
+
+  def self.validate_shortfall_invoices_unpaid!(facturas)
+    facturas.each do |factura|
+      next unless factura.tipo.to_s.downcase == 'venta'
+
+      if factura.is_contado || factura.pagada == true || factura.detalle_recibos.exists? ||
+          PagoFacturaDetalle.exists?(cabecera_factura_id: factura.id)
+        raise Inventario::Idempotency::Conflict,
+          'No se anulan notas de ventas contado o con pagos/recibos desde el flujo de faltantes.'
+      end
+    end
+    true
+  end
+
   def self.lock_note_source_movements!(nota, detalles_nota)
     positive_details = detalles_nota.select do |detalle|
       raise Inventario::Idempotency::Conflict, 'Una nota de crédito legacy no conserva la cantidad devuelta en unidad base.' if detalle.cantidad_en_unidades.blank?
@@ -1344,6 +1712,93 @@ class Nota < ApplicationRecord
 
       [detalle, original]
     end.sort_by { |(_, movimiento)| movimiento.id }
+  end
+
+  def self.lock_note_source_valued_movements!(nota, detalles_nota)
+    positive_details = detalles_nota.select do |detalle|
+      raise Inventario::Idempotency::Conflict, 'Una nota de crédito legacy no conserva la cantidad devuelta en unidad base.' if detalle.cantidad_en_unidades.blank?
+
+      detalle.cantidad_en_unidades.to_d.positive?
+    end
+    return [] if positive_details.empty?
+
+    movements = MovimientoInventarioValorizado.where(
+      origen_type: 'Nota', origen_id: nota.id,
+      origen_detalle_type: 'DetalleFacturaNota', origen_detalle_id: positive_details.map(&:id),
+      tipo: 'devolucion_venta', direccion: 'entrada', reversa_de_id: nil
+    ).order(:id).lock.to_a
+    by_detail = movements.group_by(&:origen_detalle_id)
+
+    positive_details.flat_map do |detalle|
+      fisico = MovimientosInventario.where(
+        origen_type: 'Nota', origen_id: nota.id,
+        origen_detalle_type: 'DetalleFacturaNota', origen_detalle_id: detalle.id,
+        articulo_id: detalle.articulo_id, evento: 'nota_credito_devolucion', reversa_de_id: nil
+      ).order(:id).lock.to_a
+      articulo = Articulo.includes(:tipo_articulo).find_by(id: detalle.articulo_id)
+      raise Inventario::Idempotency::Conflict, 'El artículo de la devolución ya no existe.' unless articulo
+      next if fisico.empty? && !Inventario::MovimientoFisico.inventariable?(articulo)
+      raise Inventario::Idempotency::Conflict, 'La nota no conserva su entrada física exacta para revertir la valorización.' unless fisico.one?
+
+      linked = by_detail[detalle.id] || []
+      factura = detalle.detalle_factura&.cabecera_factura
+      factura_normal_con_despachos = factura.present? && !factura.is_adelantada? &&
+        AsignacionConduceFactura.exists?(detalle_factura_id: detalle.detalle_factura_id)
+      if (factura&.is_adelantada? && factura.evento_salida_factura_adelantada == 'al_conducir') || factura_normal_con_despachos
+        asignaciones = AsignacionDespachoNotaCredito.where(detalle_factura_nota_id: detalle.id).includes(:detalle_conduce).order(:detalle_conduce_id).lock.to_a
+        raise Inventario::Idempotency::Conflict, 'La nota no conserva sus asignaciones explícitas a despachos; requiere revisión manual.' if asignaciones.empty?
+        if factura_normal_con_despachos
+          begin
+            AsignacionDespachoNotaCredito.factura_normal_tiene_despachos!(detalle.detalle_factura)
+          rescue AsignacionDespachoNotaCredito::Error => error
+            raise Inventario::Idempotency::Conflict, error.message
+          end
+        end
+        total_asignado = asignaciones.sum { |asignacion| asignacion.cantidad_base.to_d }
+        unless total_asignado == detalle.cantidad_en_unidades.to_d &&
+               fisico.first.cantidad_en_unidades.to_d == total_asignado && OperadoresMovimiento.return_operador(fisico.first.accion) == '+'
+          raise Inventario::Idempotency::Conflict, 'Las asignaciones de despacho no coinciden con la entrada física de la devolución.'
+        end
+
+        pares = asignaciones.map do |asignacion|
+          unless asignacion.snapshot_contable_capturado? &&
+              asignacion.valor_wac_devuelto.to_d.positive? &&
+              asignacion.valor_funcional_cogs_devuelto.to_d >= 0
+            raise Inventario::Idempotency::Conflict, 'La asignación no conserva un snapshot de costo capturado; la anulación requiere revisión manual.'
+          end
+          despacho = asignacion.detalle_conduce
+          salida = MovimientoInventarioValorizado.where(
+            origen_type: 'CabeceraConduce', origen_id: despacho&.cabecera_conduce_id,
+            origen_detalle_type: 'DetalleConduce', origen_detalle_id: despacho&.id,
+            articulo_id: detalle.articulo_id, tipo: 'venta', direccion: 'salida', reversa_de_id: nil
+          ).order(:id).lock.to_a
+          unless salida.one?
+            raise Inventario::Idempotency::Conflict, 'El despacho asignado no conserva una salida WAC única para revertir.'
+          end
+          wac = linked.select { |movement| movement.movimiento_venta_origen_id == salida.first.id }
+          unless wac.one? && wac.first.cantidad_base.to_d == asignacion.cantidad_base.to_d && wac.first.articulo_id == detalle.articulo_id
+            raise Inventario::Idempotency::Conflict, 'La nota no conserva un movimiento WAC exacto para cada despacho asignado; requiere revisión manual.'
+          end
+          unless asignacion.valor_wac_devuelto.to_d == wac.first.valor_funcional.to_d
+            raise Inventario::Idempotency::Conflict, 'El movimiento WAC difiere del snapshot inmutable de la asignación.'
+          end
+          [detalle, wac.first]
+        end
+        unless pares.length == asignaciones.length && linked.length == asignaciones.length && pares.map { |(_, movement)| movement.id }.uniq.length == linked.length
+          raise Inventario::Idempotency::Conflict, 'Los movimientos WAC no coinciden de forma exacta con las asignaciones de despacho.'
+        end
+        pares
+      else
+        unless linked.one? && linked.first.movimiento_venta_origen_id.present? &&
+               linked.first.cantidad_base.to_d == detalle.cantidad_en_unidades.to_d &&
+               linked.first.articulo_id == detalle.articulo_id &&
+               fisico.first.cantidad_en_unidades.to_d == linked.first.cantidad_base.to_d &&
+               OperadoresMovimiento.return_operador(fisico.first.accion) == '+'
+          raise Inventario::Idempotency::Conflict, 'La nota no conserva un movimiento WAC único que coincida con su devolución física; requiere revisión manual.'
+        end
+        [[detalle, linked.first]]
+      end
+    end
   end
 
   def self.validate_nota_cancellation_balances!(nota, cliente, aplicaciones, facturas_por_id)
@@ -1392,7 +1847,8 @@ class Nota < ApplicationRecord
   end
 
   private_class_method :validate_nota_cancellation_scope!, :lock_note_source_movements!, :validate_nota_cancellation_balances!,
-    :recalcular_estado_factura_tras_anulacion!, :replay_nota_cancellation_request
+    :recalcular_estado_factura_tras_anulacion!, :replay_nota_cancellation_request, :validate_shortfall_cancellation_coverage!,
+    :validate_shortfall_invoices_unpaid!, :lock_note_source_valued_movements!
 
   # =========================================================================================================================================================
 
