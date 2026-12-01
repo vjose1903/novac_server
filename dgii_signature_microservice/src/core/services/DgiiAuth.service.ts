@@ -4,6 +4,7 @@ import { hasValue, isEmpty } from '../../utils/typescript/functions';
 import fs from 'fs';
 import { TokenData } from '../types/token.types';
 import { DateUtils } from '@vjose1903/dateutils';
+import restClient from 'dgii-ecf/dist/networking/restClient';
 
 export class DgiiAuthService {
   public authToken: TokenData | null = null;
@@ -16,6 +17,7 @@ export class DgiiAuthService {
   private authQueue: { resolve: (result: { success: boolean; message?: string }) => void; reject: (error: any) => void }[] = [];
   private env: ENVIRONMENT;
   private tokenRefreshIntervalId: NodeJS.Timeout | null = null;
+  private ready: Promise<void>;
 
   get ecf() {
     return this._ecf;
@@ -40,12 +42,21 @@ export class DgiiAuthService {
   }
 
   private constructor() {
-    this.initialize();
+    this.ready = this.initialize();
+  }
+
+  public async ensureReady() {
+    await this.ready;
   }
 
   private async initialize() {
     this.environment = process.env;
     this.env = ENVIRONMENT[this.environment.ENV as keyof typeof ENVIRONMENT];
+
+    // The SDK's shared Axios client defaults to no timeout. Keep DGII calls
+    // bounded below the Rails→microservice timeout (100s) so Rails can classify
+    // a post-transmission timeout as unknown and reconcile instead of resending.
+    restClient.defaults.timeout = 30000;
 
     await this.loadCertificates();
   }
@@ -136,7 +147,7 @@ export class DgiiAuthService {
       this.isAuthenticating = true;
 
       // Implementar funciรณn de reintento
-      const maxRetries = 3;
+      const maxRetries = 0;
       const retryDelay = 2000; // 2 segundos
       let retryCount = 0;
 

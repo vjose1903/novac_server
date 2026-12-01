@@ -29,8 +29,10 @@ services:
       RAILS_SERVE_STATIC_FILES: "true"
       DISABLE_DATABASE_ENVIRONMENT_CHECK: 1
       API_BASE_URL_DGII_MICROSERVICE: "http://dgii-microservice-prod:9091"
+      DGII_STATUS_API_KEY: "${DGII_STATUS_API_KEY}"
       DGII_CERTIFICATION_DATE: "2025-05-15"
       USE_DGII_MICROSERVICE: "true"
+      DGII_ENV: "PROD"
       PORT: "3000"
       RAILS_MAX_THREADS: "5"
       WEB_CONCURRENCY: "2"
@@ -66,6 +68,35 @@ services:
     restart: always
     depends_on:
       - db-prod
+
+  dgii-outbox-worker-prod:
+    profiles:
+      - "dgii"
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: dgii-outbox-worker-prod
+    environment:
+      ALMACEN: "ADM"
+      RAILS_ENV: "production"
+      TULU: "N0v@cgu@rd"
+      FRAGA: "novacSystem"
+      MONTU: "1RzMbNCVAhqkNzH0mTO8f27-kfq1oum6a"
+      API_BASE_URL_DGII_MICROSERVICE: "http://dgii-microservice-prod:9091"
+      DGII_CERTIFICATION_DATE: "2025-05-15"
+      USE_DGII_MICROSERVICE: "true"
+      DGII_ENV: "PROD"
+      RAILS_MAX_THREADS: "5"
+      GOOGLE_APPLICATION_CREDENTIALS: "/run/secrets/firebase-service-account.json"
+    depends_on:
+      - db-prod
+      - dgii-microservice-prod
+    restart: always
+    volumes:
+      - ./secrets/firebase-service-account.json:/run/secrets/firebase-service-account.json:ro
+      - ./config/initializers/google/google_api_credentials.json:/usr/src/novac_server/config/initializers/google/google_api_credentials.json:ro
+    command: >
+      sh -c "./wait-for-it.sh db-prod:5432 -- sh -c 'until pg_isready -h db-prod -p 5432; do sleep 1; done; exec bundle exec rake dgii:outbox_work'"
 
   nginx-proxy:
     image: jwilder/nginx-proxy

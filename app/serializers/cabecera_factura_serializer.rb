@@ -34,11 +34,13 @@ class CabeceraFacturaSerializer < ActiveModel::Serializer
 	end
 
 	def self.default_fields
-		[:id, :tipo_factura_id, :suplidor_id, :cliente_id, :user_id, :fecha_viaje, :fecha_equivalente, :fecha_vencimiento, :fecha_valida, :fecha_completada, :numero_comprobante, :numero_factura, :condicion, :forma_pago, :metodos_de_pago, :total_factura, :itbis, :descuento, :Bruto, :estado, :tipo, :NoCliente_nombre, :NoCliente_direccion, :NoCliente_rnc, :costoYgasto, :pagada, :vendedor_id, :balance, :devuelta, :is_adelantada, :is_nota, :is_viaje, :is_external, :tiene_nota, :aplicada_a, :identificador, :serie, :fecha_hora_firma, :qr_url_dgii, :trackId, :security_code, :is_aceptada, :dgii_message, :movimientos_viaje, :tipo_factura, :detalle_facturas, :cliente, :suplidor, :usuario, :vendedor, :notas, :pagos, :cotizacion, :pre_factura, :document_reference, :is_ncf_modificado]
+		[:id, :tipo_factura_id, :suplidor_id, :cliente_id, :user_id, :fecha_viaje, :fecha_equivalente, :fecha_vencimiento, :fecha_valida, :fecha_completada, :numero_comprobante, :numero_factura, :condicion, :forma_pago, :metodos_de_pago, :total_factura, :itbis, :descuento, :Bruto, :estado, :tipo, :NoCliente_nombre, :NoCliente_direccion, :NoCliente_rnc, :costoYgasto, :pagada, :vendedor_id, :balance, :devuelta, :is_adelantada, :is_nota, :is_viaje, :is_external, :tiene_nota, :aplicada_a, :identificador, :serie, :fecha_hora_firma, :qr_url_dgii, :trackId, :security_code, :is_aceptada, :dgii_message, :movimientos_viaje, :tipo_factura, :detalle_facturas, :cliente, :suplidor, :usuario, :vendedor, :notas, :pagos, :cotizacion, :pre_factura, :document_reference, :is_ncf_modificado, :dgii_send_status, :dgii_fiscal_status, :dgii_sequence_status, :dgii_contingency, :dgii_print_mode, :dgii_send_job_id]
 	end
 
 	def self.show_field?(field, params, object)
 		case field
+		when :dgii_send_job_id, :dgii_print_mode
+			params[field]
 		when :movimientos_viaje
 			params[:movimientos_viaje]
 		when :cliente

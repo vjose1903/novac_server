@@ -19,13 +19,16 @@ services:
     environment:
       ALMACEN: "$$ALMACEN$$"
       RAILS_ENV: "development"
+      RAILS_LOG_LEVEL: "warn"
       TULU: "N0v@cgu@rd"
       FRAGA: "novacSystem"
       MONTU: "$$MONTU$$"
       VIRTUAL_HOST: "localhost,novac.loca.lt,10.0.0.252"
       API_BASE_URL_DGII_MICROSERVICE: "http://dgii-microservice-dev:$$DGII_MICROSERVICE_PORT$$"
+      DGII_STATUS_API_KEY: "${DGII_STATUS_API_KEY}"
       DGII_CERTIFICATION_DATE: "$$DGII_DATE$$"
       USE_DGII_MICROSERVICE: "$$USE_DGII_MICROSERVICE$$"
+      DGII_ENV: "DEV"
       PORT: "$$DB_PORT$$"
       RAILS_MAX_THREADS: "5"
       WEB_CONCURRENCY: "0"
@@ -62,6 +65,35 @@ services:
     restart: unless-stopped
     depends_on:
       - db-dev
+
+  dgii-outbox-worker-dev:
+    profiles:
+      - "dgii"
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: dgii-outbox-worker-dev
+    environment:
+      ALMACEN: "$$ALMACEN$$"
+      RAILS_ENV: "development"
+      RAILS_LOG_LEVEL: "warn"
+      TULU: "N0v@cgu@rd"
+      FRAGA: "novacSystem"
+      MONTU: "$$MONTU$$"
+      API_BASE_URL_DGII_MICROSERVICE: "http://dgii-microservice-dev:$$DGII_MICROSERVICE_PORT$$"
+      DGII_CERTIFICATION_DATE: "$$DGII_DATE$$"
+      USE_DGII_MICROSERVICE: "$$USE_DGII_MICROSERVICE$$"
+      DGII_ENV: "DEV"
+      RAILS_MAX_THREADS: "5"
+      GOOGLE_APPLICATION_CREDENTIALS: "/run/secrets/firebase-service-account.json"
+    depends_on:
+      - db-dev
+      - dgii-microservice-dev
+    volumes:
+      - .:/usr/src/novac_server
+      - ./secrets/firebase-service-account.json:/run/secrets/firebase-service-account.json:ro
+    command: >
+      sh -c "./wait-for-it.sh db-dev:5432 -- sh -c 'until pg_isready -h db-dev -p 5432; do sleep 1; done; exec bundle exec rake dgii:outbox_work'"
 
   nginx-proxy-dev:
     image: jwilder/nginx-proxy

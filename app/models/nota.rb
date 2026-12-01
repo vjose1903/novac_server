@@ -1,10 +1,30 @@
 class Nota < ApplicationRecord
+
+  # Creation helpers share context only within the current request thread.
+  def self.dgii_creation_context
+    Thread.current[:novac_dgii_creation_context] ||= {}
+    Thread.current[:novac_dgii_creation_context][name] ||= {}
+  end
+
   belongs_to :cliente, optional: true
   belongs_to :user
   belongs_to :tipo_factura
 
   has_many :facturas_aplicadas,      dependent: :destroy
   has_many :detalles_facturas_notas, through: :facturas_aplicadas, dependent: :destroy
+  has_one :dgii_send_job, as: :document, dependent: :restrict_with_error
+
+  def dgii_print_mode
+    return 'normal' if %w[accepted accepted_conditional].include?(dgii_fiscal_status)
+    return 'blocked' if dgii_fiscal_status == 'rejected' || dgii_send_status == 'needs_review'
+    return 'contingency' if dgii_contingency
+
+    'wait'
+  end
+
+  def dgii_send_job_id
+    dgii_send_job&.id
+  end
 
   has_one  :document_reference_as_origin,     :as => :document_origin,     dependent: :destroy, class_name: 'DocumentReference'
   has_one  :document_reference_as_referenced, :as => :document_referenced, dependent: :destroy, class_name: 'DocumentReference'
@@ -20,12 +40,15 @@ class Nota < ApplicationRecord
 
   def self.create_nota(params)
     res                                    = Response.new
-    @tipo_de_factura                       = TipoFactura.find_by_id(params[:tipo_factura_id])
-    @is_electronica                        = params[:serie].present? && params[:serie] == SerieFactura.electronica
-    @increment_secuencia_comprobante       = false
-    @res_valid_dgii                        = nil
+    dgii_result = nil
+    dgii_job_id = nil
 
     Nota.transaction do
+      ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
+      dgii_creation_context[:tipo_de_factura]                 = TipoFactura.find_by_id(params[:tipo_factura_id])
+      dgii_creation_context[:is_electronica]                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
+      dgii_creation_context[:increment_secuencia_comprobante] = false
+      dgii_creation_context[:res_valid_dgii]                  = nil
 
       res_check_facturas                    = Nota.check_facturas(params)
 
@@ -92,39 +115,21 @@ class Nota < ApplicationRecord
                 nota.identificador          = Nota.makeIdentificador(nota)
 
                 if nota.save!
-                  if @is_electronica && dgii_microservice_enabled?
-                    @res_valid_dgii                 = DGII_MANAGER.send(nota)
-                    
-                    data_response_dgii              = @res_valid_dgii.get_data
-                    max_reintentos                  = 5
-                    reintentos                      = 0
-
-                    while !@res_valid_dgii.status_valid && data_response_dgii[:secuenciaUtilizada] == true && data_secuencias && reintentos < max_reintentos
-                      break unless reasignar_secuencia_dgii(nota, data_secuencias)
-
-                      reintentos += 1
-                      @res_valid_dgii    = DGII_MANAGER.send(nota)
-                      data_response_dgii = @res_valid_dgii.get_data
-                    end
-
-                    if data_response_dgii[:secuenciaUtilizada]
-                      @increment_secuencia_comprobante = true
-                    end
-
-                    unless @res_valid_dgii.status_valid
-                      result_revert = nota.revert_movimientos_facturas
-
-                      unless result_revert.status_valid
-                        return result_revert
-                      end
-
-                      unless @increment_secuencia_comprobante
-                        res.add_msgs(@res_valid_dgii.get_msgs.to_a)
-                        res.set_status(HTTP_STATUS_CODE[:conflict])
-                      end
-                    end
+                  if dgii_creation_context[:is_electronica] && dgii_microservice_enabled?
+                    job = DgiiSendJob.enqueue_for!(nota, DGII_MANAGER.snapshot(nota))
+                    nota.update_columns(
+                      dgii_send_status: 'queued',
+                      dgii_fiscal_status: nil,
+                      dgii_sequence_status: 'reserved',
+                      dgii_contingency: false,
+                      is_aceptada: 'Pendiente'
+                    )
+                    dgii_job_id = job.id
+                    dgii_creation_context[:increment_secuencia_comprobante] = true
+                    res.set_data(nota, { all: true })
+                    res.add_msg("#{nota.tipo_factura.descripcion} creada y encolada para envío a DGII.")
                   else
-                    @increment_secuencia_comprobante = true
+                    dgii_creation_context[:increment_secuencia_comprobante] = true
                   end
 
                   res_valid                 = res.status_valid ? Nota.update_secuencias(data_secuencias) : res
@@ -170,12 +175,21 @@ class Nota < ApplicationRecord
         res.set_status(HTTP_STATUS_CODE[:conflict])
       end
 
+      dgii_result = dgii_creation_context[:res_valid_dgii]
       raise ActiveRecord::Rollback unless res.status_valid
     end
 
-    res = @res_valid_dgii if !@res_valid_dgii.nil? && !@res_valid_dgii.status_valid
+    res = dgii_result if !dgii_result.nil? && !dgii_result.status_valid
+
+    if dgii_job_id
+      DgiiSendWorker.prepare_job_now(dgii_job_id)
+      res.set_data(DgiiSendJob.find(dgii_job_id).document,
+        { all: true, dgii_send_job_id: true, dgii_print_mode: true })
+    end
 
     return res
+  ensure
+    dgii_creation_context.clear
   end
 
   private_class_method def self.reasignar_secuencia_dgii(nota, data_secuencias)
@@ -273,7 +287,7 @@ class Nota < ApplicationRecord
   end
 
   def self.factura_permite_nota_electronica?(factura)
-    return true unless @is_electronica
+    return true unless dgii_creation_context[:is_electronica]
 
     return false unless factura.numero_comprobante.present? && factura.fecha_equivalente.present?
     return true unless factura.serie == SerieFactura.electronica
@@ -310,7 +324,7 @@ class Nota < ApplicationRecord
     next_secuencia_comprobante                    = data_secuencias[:actual_paquete_comprobante][:secuencia]
 
 
-    data_secuencias[:actual_secuencia_nota]       = @tipo_de_factura.secuencia_factura
+    data_secuencias[:actual_secuencia_nota]       = dgii_creation_context[:tipo_de_factura].secuencia_factura
     data_secuencias[:numero_documento]            = data_secuencias[:actual_secuencia_nota][:secuencia] + 1
 
     numero_comprobante                            = Nota.format_comprobante(next_secuencia_comprobante, params)
@@ -327,11 +341,11 @@ class Nota < ApplicationRecord
   def self.format_comprobante(next_secuencia_comprobante, params)
     comprobante = nil
 
-    serie_indicator                        = @is_electronica ? 'E' : 'B'
-    secuencial_length                      = @is_electronica ? '10' : '8'
+    serie_indicator                        = dgii_creation_context[:is_electronica] ? 'E' : 'B'
+    secuencial_length                      = dgii_creation_context[:is_electronica] ? '10' : '8'
 
-    # data_secuencias[:numero_comprobante]   = "B#{@tipo_de_factura.referencia}#{"%08d" % next_secuencia_comprobante}"
-    comprobante                            = "#{serie_indicator}#{@tipo_de_factura.referencia}#{"%0#{secuencial_length}d" % next_secuencia_comprobante}"
+    # data_secuencias[:numero_comprobante]   = "B#{dgii_creation_context[:tipo_de_factura].referencia}#{"%08d" % next_secuencia_comprobante}"
+    comprobante                            = "#{serie_indicator}#{dgii_creation_context[:tipo_de_factura].referencia}#{"%0#{secuencial_length}d" % next_secuencia_comprobante}"
 
     comprobante
   end
@@ -367,11 +381,11 @@ class Nota < ApplicationRecord
       puts " "
       puts " "
       puts " "
-      puts "@increment_secuencia_comprobante >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> ".red + " #{@increment_secuencia_comprobante}"
+      puts "dgii_creation_context[:increment_secuencia_comprobante] >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> ".red + " #{dgii_creation_context[:increment_secuencia_comprobante]}"
       puts " "
       puts " "
       puts " "
-      if @increment_secuencia_comprobante
+      if dgii_creation_context[:increment_secuencia_comprobante]
         res_aumento  = SecuenciaComprobante.aumentar_secuencia_comprobante(data_secuencias[:actual_paquete_comprobante][:id]) if data_secuencias[:actual_paquete_comprobante][:is_paquete]
       end
 

@@ -3,7 +3,7 @@ class NotaSerializer < ActiveModel::Serializer
 
 
 
-  ALL_OR_FIELD_FIELDS = [:id, :total, :bruto, :itbis, :identificador, :numero_documento, :numero_comprobante, :fecha_equivalente, :fecha_valida, :no_cliente_nombre, :no_cliente_direccion, :no_cliente_rnc, :estado, :tipo_factura_id, :serie, :razon, :fecha_hora_firma, :qr_url_dgii, :trackId, :security_code, :is_aceptada, :dgii_message, :cliente, :usuario, :tipo_factura, :facturas_aplicadas].freeze
+  ALL_OR_FIELD_FIELDS = [:id, :total, :bruto, :itbis, :identificador, :numero_documento, :numero_comprobante, :fecha_equivalente, :fecha_valida, :no_cliente_nombre, :no_cliente_direccion, :no_cliente_rnc, :estado, :tipo_factura_id, :serie, :razon, :fecha_hora_firma, :qr_url_dgii, :trackId, :security_code, :is_aceptada, :dgii_message, :dgii_send_status, :dgii_fiscal_status, :dgii_sequence_status, :dgii_contingency, :dgii_print_mode, :dgii_send_job_id, :cliente, :usuario, :tipo_factura, :facturas_aplicadas].freeze
 
 
   def self.to_hash(object, params={})
@@ -16,10 +16,12 @@ class NotaSerializer < ActiveModel::Serializer
   end
 
   def self.default_fields
-    [:id, :total, :bruto, :itbis, :identificador, :numero_documento, :numero_comprobante, :fecha_equivalente, :fecha_valida, :no_cliente_nombre, :no_cliente_direccion, :no_cliente_rnc, :estado, :tipo_factura_id, :serie, :razon, :fecha_hora_firma, :qr_url_dgii, :trackId, :security_code, :is_aceptada, :dgii_message, :cliente, :usuario, :tipo_factura, :facturas_aplicadas]
+    [:id, :total, :bruto, :itbis, :identificador, :numero_documento, :numero_comprobante, :fecha_equivalente, :fecha_valida, :no_cliente_nombre, :no_cliente_direccion, :no_cliente_rnc, :estado, :tipo_factura_id, :serie, :razon, :fecha_hora_firma, :qr_url_dgii, :trackId, :security_code, :is_aceptada, :dgii_message, :dgii_send_status, :dgii_fiscal_status, :dgii_sequence_status, :dgii_contingency, :dgii_print_mode, :dgii_send_job_id, :cliente, :usuario, :tipo_factura, :facturas_aplicadas]
   end
 
   def self.show_field?(field, params)
+    return params[field] if %i[dgii_print_mode dgii_send_job_id].include?(field)
+
     ALL_OR_FIELD_FIELDS.include?(field) ? (params[:all] || params[field]) : params[field]
   end
 

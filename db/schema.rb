@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_01_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -48,9 +48,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.datetime "updated_at", precision: nil, null: false
     t.boolean "is_materia_prima"
     t.boolean "calcular_saco"
+    t.bigint "sub_tipo_articulo_id"
     t.index ["estado", "nombre"], name: "index_articulos_on_estado_and_nombre", unique: true, where: "(estado = true)"
     t.index ["imagen_id"], name: "index_articulos_on_imagen_id"
+    t.index ["sub_tipo_articulo_id"], name: "index_articulos_on_sub_tipo_articulo_id"
     t.index ["tipo_articulo_id"], name: "index_articulos_on_tipo_articulo_id"
+  end
+
+  create_table "bancos", force: :cascade do |t|
+    t.string "nombre", null: false
+    t.string "rnc"
+    t.string "comentario"
+    t.string "telefono"
+    t.string "direccion"
+    t.string "ejecutivo_cuenta"
+    t.string "telefono_ejecutivo_cuenta"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
   end
 
   create_table "cabecera_conduces", force: :cascade do |t|
@@ -113,10 +128,33 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.boolean "is_ncf_modificado", default: false
     t.string "NoCliente_rnc"
     t.boolean "is_external", default: false
+    t.boolean "can_pagar"
+    t.string "dgii_send_status"
+    t.string "dgii_fiscal_status"
+    t.string "dgii_sequence_status"
+    t.boolean "dgii_contingency", default: false, null: false
     t.index ["cliente_id"], name: "index_cabecera_facturas_on_cliente_id"
     t.index ["suplidor_id"], name: "index_cabecera_facturas_on_suplidor_id"
     t.index ["tipo_factura_id"], name: "index_cabecera_facturas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_cabecera_facturas_on_user_id"
+  end
+
+  create_table "cabezas_asientos_contables", force: :cascade do |t|
+    t.bigint "usuario_creador_id", null: false
+    t.bigint "usuario_anulador_id"
+    t.bigint "periodo_fiscal_id", null: false
+    t.string "comentario"
+    t.string "tipo"
+    t.date "fecha_equivalente"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.boolean "is_validated"
+    t.string "codigo"
+    t.datetime "fecha_anulacion"
+    t.index ["periodo_fiscal_id"], name: "index_cabezas_asientos_contables_on_periodo_fiscal_id"
+    t.index ["usuario_anulador_id"], name: "index_cabezas_asientos_contables_on_usuario_anulador_id"
+    t.index ["usuario_creador_id"], name: "index_cabezas_asientos_contables_on_usuario_creador_id"
   end
 
   create_table "calendar_event_links", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -205,6 +243,45 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["vehiculo_id"], name: "index_camiones_viajes_on_vehiculo_id"
   end
 
+  create_table "categorias_entidades_contables", force: :cascade do |t|
+    t.bigint "cuenta_contable_control_id", null: false
+    t.bigint "cuenta_contable_auxiliar_id"
+    t.bigint "configuracion_entidad_cuenta_id", null: false
+    t.string "descripcion"
+    t.string "key"
+    t.string "entidad"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_entidad_cuenta_id"], name: "idx_cat_ent_cont_cuenta_cont_config_ent"
+    t.index ["cuenta_contable_auxiliar_id"], name: "idx_cat_ent_cont_cuenta_cont_aux"
+    t.index ["cuenta_contable_control_id"], name: "idx_cat_ent_cont_cuenta_cont_cont"
+  end
+
+  create_table "cheques", force: :cascade do |t|
+    t.bigint "cuenta_bancaria_id", null: false
+    t.bigint "divisa_id", null: false
+    t.float "tasa"
+    t.float "monto"
+    t.float "monto_local"
+    t.float "balance"
+    t.string "comentario"
+    t.datetime "fecha_equivalente"
+    t.bigint "user_creador_id", null: false
+    t.bigint "last_user_update_id"
+    t.date "fecha_update"
+    t.bigint "user_anulador_id"
+    t.date "fecha_anulacion"
+    t.integer "secuencia"
+    t.string "estado", default: "active"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_bancaria_id"], name: "index_cheques_on_cuenta_bancaria_id"
+    t.index ["divisa_id"], name: "index_cheques_on_divisa_id"
+    t.index ["last_user_update_id"], name: "index_cheques_on_last_user_update_id"
+    t.index ["user_anulador_id"], name: "index_cheques_on_user_anulador_id"
+    t.index ["user_creador_id"], name: "index_cheques_on_user_creador_id"
+  end
+
   create_table "choferes_viajes", force: :cascade do |t|
     t.bigint "user_id", null: false
     t.bigint "recibos_ingreso_id", null: false
@@ -212,6 +289,52 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.datetime "updated_at", null: false
     t.index ["recibos_ingreso_id"], name: "index_choferes_viajes_on_recibos_ingreso_id"
     t.index ["user_id"], name: "index_choferes_viajes_on_user_id"
+  end
+
+  create_table "cierre_cuentas", force: :cascade do |t|
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "cuenta_contable_id", null: false
+    t.float "enero", default: 0.0
+    t.float "enero_debito", default: 0.0
+    t.float "enero_credito", default: 0.0
+    t.float "febrero", default: 0.0
+    t.float "febrero_debito", default: 0.0
+    t.float "febrero_credito", default: 0.0
+    t.float "marzo", default: 0.0
+    t.float "marzo_debito", default: 0.0
+    t.float "marzo_credito", default: 0.0
+    t.float "abril", default: 0.0
+    t.float "abril_debito", default: 0.0
+    t.float "abril_credito", default: 0.0
+    t.float "mayo", default: 0.0
+    t.float "mayo_debito", default: 0.0
+    t.float "mayo_credito", default: 0.0
+    t.float "junio", default: 0.0
+    t.float "junio_debito", default: 0.0
+    t.float "junio_credito", default: 0.0
+    t.float "julio", default: 0.0
+    t.float "julio_debito", default: 0.0
+    t.float "julio_credito", default: 0.0
+    t.float "agosto", default: 0.0
+    t.float "agosto_debito", default: 0.0
+    t.float "agosto_credito", default: 0.0
+    t.float "septiembre", default: 0.0
+    t.float "septiembre_debito", default: 0.0
+    t.float "septiembre_credito", default: 0.0
+    t.float "octubre", default: 0.0
+    t.float "octubre_debito", default: 0.0
+    t.float "octubre_credito", default: 0.0
+    t.float "noviembre", default: 0.0
+    t.float "noviembre_debito", default: 0.0
+    t.float "noviembre_credito", default: 0.0
+    t.float "diciembre", default: 0.0
+    t.float "diciembre_debito", default: 0.0
+    t.float "diciembre_credito", default: 0.0
+    t.float "total_anual", default: 0.0
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_contable_id"], name: "index_cierre_cuentas_on_cuenta_contable_id"
+    t.index ["periodo_fiscal_id"], name: "index_cierre_cuentas_on_periodo_fiscal_id"
   end
 
   create_table "clientes", force: :cascade do |t|
@@ -263,6 +386,22 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.jsonb "config", default: {}, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+  end
+
+  create_table "configuraciones_entidades_cuentas", force: :cascade do |t|
+    t.string "descripcion"
+    t.string "entidad"
+    t.bigint "cuenta_contable_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.string "key"
+    t.boolean "is_nacional"
+    t.boolean "has_comun"
+    t.boolean "has_individual"
+    t.boolean "has_categoria"
+    t.boolean "has_sub_categoria"
+    t.string "agrupacion_default"
+    t.index ["cuenta_contable_id"], name: "index_configuraciones_entidades_cuentas_on_cuenta_contable_id"
   end
 
   create_table "contenido_articulos", force: :cascade do |t|
@@ -408,6 +547,81 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["user_id"], name: "index_cuadre_cajas_on_user_id"
   end
 
+  create_table "cuentas_bancarias", force: :cascade do |t|
+    t.bigint "banco_id", null: false
+    t.bigint "tipo_cuenta_bancaria_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "cuenta_contable_id", null: false
+    t.bigint "cuenta_contable_prima_id"
+    t.date "fecha_apertura"
+    t.string "numero_cuenta"
+    t.string "comentario"
+    t.string "descripcion"
+    t.boolean "is_nacional"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.float "balance_inicial_banco", default: 0.0
+    t.float "balance_inicial_libro", default: 0.0
+    t.date "fecha_primera_conciliacion"
+    t.boolean "has_chequera", default: false
+    t.index ["banco_id"], name: "index_cuentas_bancarias_on_banco_id"
+    t.index ["cuenta_contable_id"], name: "index_cuentas_bancarias_on_cuenta_contable_id"
+    t.index ["cuenta_contable_prima_id"], name: "index_cuentas_bancarias_on_cuenta_contable_prima_id"
+    t.index ["divisa_id"], name: "index_cuentas_bancarias_on_divisa_id"
+    t.index ["tipo_cuenta_bancaria_id"], name: "index_cuentas_bancarias_on_tipo_cuenta_bancaria_id"
+  end
+
+  create_table "cuentas_contables", force: :cascade do |t|
+    t.bigint "grupo_cuenta_id", null: false
+    t.string "descripcion"
+    t.string "codigo"
+    t.integer "nivel"
+    t.string "origen"
+    t.string "tipo"
+    t.boolean "is_control"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "cuenta_control_id"
+    t.boolean "is_auto_created", default: false
+    t.index ["grupo_cuenta_id"], name: "index_cuentas_contables_on_grupo_cuenta_id"
+  end
+
+  create_table "depositos", force: :cascade do |t|
+    t.bigint "cuenta_bancaria_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "user_creador_id", null: false
+    t.bigint "user_anulador_id"
+    t.bigint "last_user_update_id"
+    t.float "tasa"
+    t.float "monto"
+    t.float "monto_local"
+    t.string "comentario"
+    t.string "numero_referencia"
+    t.date "fecha_equivalente"
+    t.date "fecha_anulacion"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_bancaria_id"], name: "index_depositos_on_cuenta_bancaria_id"
+    t.index ["divisa_id"], name: "index_depositos_on_divisa_id"
+    t.index ["last_user_update_id"], name: "index_depositos_on_last_user_update_id"
+    t.index ["user_anulador_id"], name: "index_depositos_on_user_anulador_id"
+    t.index ["user_creador_id"], name: "index_depositos_on_user_creador_id"
+  end
+
+  create_table "detalle_cheques", force: :cascade do |t|
+    t.bigint "cheque_id", null: false
+    t.string "comentario"
+    t.float "tasa"
+    t.float "monto"
+    t.float "monto_local"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cheque_id"], name: "index_detalle_cheques_on_cheque_id"
+  end
+
   create_table "detalle_conduces", force: :cascade do |t|
     t.bigint "cabecera_conduce_id"
     t.bigint "detalle_factura_id"
@@ -464,6 +678,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["recibos_ingreso_id"], name: "index_detalle_recibos_on_recibos_ingreso_id"
   end
 
+  create_table "detalles_asientos_contables", force: :cascade do |t|
+    t.bigint "cabeza_asiento_contable_id", null: false
+    t.bigint "cuenta_contable_auxiliar_id", null: false
+    t.bigint "cuenta_contable_control_id", null: false
+    t.float "valor_debito"
+    t.float "valor_credito"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabeza_asiento_contable_id"], name: "idx_det_as_cont_cabeza_asi_cont"
+    t.index ["cuenta_contable_auxiliar_id"], name: "idx_det_as_cont_cuenta_cont_aux"
+    t.index ["cuenta_contable_control_id"], name: "idx_det_as_cont_cuenta_cont_cont"
+  end
+
   create_table "detalles_facturas_notas", force: :cascade do |t|
     t.bigint "factura_aplicada_id", null: false
     t.bigint "articulo_id", null: false
@@ -490,6 +717,25 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["tipo_factura_id"], name: "index_detalles_facturas_notas_on_tipo_factura_id"
   end
 
+  create_table "detalles_periodos_fiscales", force: :cascade do |t|
+    t.bigint "periodo_fiscal_id", null: false
+    t.boolean "enero"
+    t.boolean "febrero"
+    t.boolean "marzo"
+    t.boolean "abril"
+    t.boolean "mayo"
+    t.boolean "junio"
+    t.boolean "julio"
+    t.boolean "agosto"
+    t.boolean "septiembre"
+    t.boolean "octubre"
+    t.boolean "noviembre"
+    t.boolean "diciembre"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["periodo_fiscal_id"], name: "index_detalles_periodos_fiscales_on_periodo_fiscal_id"
+  end
+
   create_table "detalles_produccion", force: :cascade do |t|
     t.bigint "produccion_id"
     t.bigint "articulo_id"
@@ -500,6 +746,82 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.datetime "updated_at", precision: nil, null: false
     t.index ["articulo_id"], name: "index_detalles_produccion_on_articulo_id"
     t.index ["produccion_id"], name: "index_detalles_produccion_on_produccion_id"
+  end
+
+  create_table "dgii_send_job_attempts", force: :cascade do |t|
+    t.bigint "dgii_send_job_id", null: false
+    t.integer "attempt_number", null: false
+    t.string "stage", null: false
+    t.string "status", default: "in_progress", null: false
+    t.string "fiscal_status"
+    t.string "track_id"
+    t.string "request_id"
+    t.string "error_code"
+    t.text "error_message"
+    t.datetime "started_at", null: false
+    t.datetime "finished_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "transmission_started_at"
+    t.index ["dgii_send_job_id", "attempt_number"], name: "index_dgii_send_job_attempts_unique_number", unique: true
+    t.index ["dgii_send_job_id"], name: "index_dgii_send_job_attempts_on_dgii_send_job_id"
+    t.index ["track_id"], name: "index_dgii_send_job_attempts_on_track_id"
+  end
+
+  create_table "dgii_send_jobs", force: :cascade do |t|
+    t.string "document_type", null: false
+    t.bigint "document_id", null: false
+    t.jsonb "payload", default: {}, null: false
+    t.jsonb "prepared_payload", default: {}, null: false
+    t.string "status", default: "queued", null: false
+    t.string "stage", default: "preparing", null: false
+    t.string "fiscal_status"
+    t.string "sequence_status", default: "reserved", null: false
+    t.string "customer_delivery_status", default: "pending", null: false
+    t.datetime "customer_delivery_started_at"
+    t.datetime "customer_delivery_completed_at"
+    t.text "signed_xml_ciphertext"
+    t.text "signed_extended_xml_ciphertext"
+    t.string "signed_xml_sha256"
+    t.string "track_id"
+    t.jsonb "track_ids", default: [], null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "next_attempt_at"
+    t.datetime "lease_expires_at"
+    t.string "lease_token"
+    t.string "last_error_code"
+    t.text "last_error_message"
+    t.datetime "last_attempt_at"
+    t.datetime "resolved_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.string "encf"
+    t.integer "reconciliation_attempts", default: 0, null: false
+    t.string "drive_archive_status", default: "not_required", null: false
+    t.integer "drive_archive_attempts", default: 0, null: false
+    t.datetime "drive_archive_next_attempt_at"
+    t.datetime "drive_archive_started_at"
+    t.datetime "drive_archive_completed_at"
+    t.text "drive_archive_last_error"
+    t.index ["document_type", "document_id"], name: "index_dgii_send_jobs_on_document_type_and_document_id", unique: true
+    t.index ["drive_archive_status", "drive_archive_next_attempt_at", "id"], name: "index_dgii_send_jobs_for_drive_archive"
+    t.index ["encf"], name: "index_dgii_send_jobs_unique_encf", unique: true, where: "(encf IS NOT NULL)"
+    t.index ["lease_expires_at"], name: "index_dgii_send_jobs_on_lease_expires_at"
+    t.index ["status", "next_attempt_at", "created_at"], name: "index_dgii_send_jobs_for_worker"
+    t.index ["track_id"], name: "index_dgii_send_jobs_on_track_id"
+    t.check_constraint "sequence_status::text = ANY (ARRAY['reserved'::character varying, 'unused'::character varying, 'used'::character varying, 'unknown'::character varying]::text[])", name: "dgii_send_jobs_sequence_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sending'::character varying, 'sent_pending_validation'::character varying, 'accepted'::character varying, 'accepted_conditional'::character varying, 'rejected'::character varying, 'unknown'::character varying, 'needs_review'::character varying]::text[])", name: "dgii_send_jobs_status_check"
+  end
+
+  create_table "dgii_worker_controls", force: :cascade do |t|
+    t.boolean "paused", default: false, null: false
+    t.string "pause_reason"
+    t.datetime "heartbeat_at"
+    t.integer "circuit_failures", default: 0, null: false
+    t.datetime "circuit_failure_since"
+    t.datetime "circuit_open_until"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
   end
 
   create_table "divisas", force: :cascade do |t|
@@ -561,6 +883,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["suplidor_id"], name: "index_ecf_receptions_on_suplidor_id"
   end
 
+  create_table "entidad_cuentas_contables", force: :cascade do |t|
+    t.string "origen_entidad_type", null: false
+    t.bigint "origen_entidad_id", null: false
+    t.string "key"
+    t.string "tipo_agrupacion_contable"
+    t.bigint "cuenta_contable_id"
+    t.string "origen_categoria_type"
+    t.bigint "origen_categoria_id"
+    t.bigint "configuracion_entidad_cuenta_id", null: false
+    t.boolean "is_comun", default: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_entidad_cuenta_id"], name: "idx_ent_cuenta_cont_config_ent"
+    t.index ["cuenta_contable_id"], name: "index_entidad_cuentas_contables_on_cuenta_contable_id"
+    t.index ["origen_categoria_type", "origen_categoria_id"], name: "index_entidad_cuentas_contables_on_origen_categoria"
+    t.index ["origen_entidad_type", "origen_entidad_id"], name: "index_entidad_cuentas_contables_on_origen_entidad"
+  end
+
   create_table "facturas_aplicadas", force: :cascade do |t|
     t.bigint "nota_id", null: false
     t.bigint "cabecera_factura_id", null: false
@@ -577,11 +917,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.bigint "articulo_id"
     t.float "cantidad"
     t.float "costo"
-    t.integer "articulo_combo"
     t.float "precio"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.string "medida"
+    t.bigint "articulo_combo_id"
     t.index ["articulo_id"], name: "index_formulas_productos_terminados_on_articulo_id"
   end
 
@@ -604,6 +944,16 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["is_working_day"], name: "index_global_holidays_on_is_working_day"
     t.index ["observed_date"], name: "index_global_holidays_on_observed_date"
     t.index ["year"], name: "index_global_holidays_on_year"
+  end
+
+  create_table "grupos_de_cuentas", force: :cascade do |t|
+    t.string "descripcion"
+    t.integer "grupo"
+    t.string "origen"
+    t.string "tipo"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
   end
 
   create_table "historico_producciones", force: :cascade do |t|
@@ -636,6 +986,25 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.string "origen_type"
     t.bigint "origen_id"
     t.index ["origen_type", "origen_id"], name: "index_incidencias_on_origen"
+  end
+
+  create_table "lineas_plantillas_asientos_automaticos", force: :cascade do |t|
+    t.bigint "plantilla_asiento_automatico_id", null: false
+    t.integer "orden", null: false
+    t.string "concepto", null: false
+    t.string "lado", null: false
+    t.string "importe_key", null: false
+    t.string "selector_tipo", null: false
+    t.string "selector_entidad"
+    t.string "selector_key"
+    t.bigint "cuenta_contable_id"
+    t.bigint "configuracion_entidad_cuenta_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_entidad_cuenta_id"], name: "idx_on_configuracion_entidad_cuenta_id_906051a7d5"
+    t.index ["cuenta_contable_id"], name: "idx_on_cuenta_contable_id_ca73f501aa"
+    t.index ["plantilla_asiento_automatico_id", "orden"], name: "idx_lineas_plantillas_asientos_auto_orden", unique: true
+    t.index ["plantilla_asiento_automatico_id"], name: "idx_on_plantilla_asiento_automatico_id_dea2e7a4ee"
   end
 
   create_table "mantenimiento_articulos", force: :cascade do |t|
@@ -747,6 +1116,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["provincia_id"], name: "index_municipios_on_provincia_id"
   end
 
+  create_table "nombre_bancos", force: :cascade do |t|
+    t.string "nombre"
+    t.string "identificador"
+  end
+
   create_table "notas", force: :cascade do |t|
     t.bigint "cliente_id"
     t.bigint "user_id", null: false
@@ -774,9 +1148,56 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.string "is_aceptada"
     t.string "dgii_message"
     t.string "no_cliente_rnc"
+    t.string "dgii_send_status"
+    t.string "dgii_fiscal_status"
+    t.string "dgii_sequence_status"
+    t.boolean "dgii_contingency", default: false, null: false
     t.index ["cliente_id"], name: "index_notas_on_cliente_id"
     t.index ["tipo_factura_id"], name: "index_notas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_notas_on_user_id"
+  end
+
+  create_table "pago_factura_detalles", force: :cascade do |t|
+    t.bigint "pago_factura_id", null: false
+    t.bigint "cabecera_factura_id", null: false
+    t.float "balance_anterior_factura"
+    t.float "balance_factura"
+    t.float "deposito"
+    t.boolean "is_ultimo"
+    t.string "descripcion"
+    t.boolean "pago_a_tiempo"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "index_pago_factura_detalles_on_cabecera_factura_id"
+    t.index ["pago_factura_id"], name: "index_pago_factura_detalles_on_pago_factura_id"
+  end
+
+  create_table "pago_facturas", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.bigint "suplidor_id", null: false
+    t.bigint "tipo_factura_id", null: false
+    t.integer "numero"
+    t.string "forma_pago"
+    t.boolean "estado", default: true
+    t.float "total"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "fecha_equivalente"
+    t.index ["suplidor_id"], name: "index_pago_facturas_on_suplidor_id"
+    t.index ["tipo_factura_id"], name: "index_pago_facturas_on_tipo_factura_id"
+    t.index ["user_id"], name: "index_pago_facturas_on_user_id"
+  end
+
+  create_table "periodos_fiscales", force: :cascade do |t|
+    t.date "fecha_inicio"
+    t.date "fecha_cierre"
+    t.boolean "estado", default: true
+    t.boolean "is_open", default: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "fecha_cerrado"
+    t.bigint "usuario_cerrador_id"
+    t.index ["usuario_cerrador_id"], name: "index_periodos_fiscales_on_usuario_cerrador_id"
   end
 
   create_table "permisos", force: :cascade do |t|
@@ -796,6 +1217,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["accion_id"], name: "index_permisos_acciones_on_accion_id"
     t.index ["permiso_id", "accion_id"], name: "index_permisos_acciones_on_permiso_id_and_accion_id"
     t.index ["permiso_id"], name: "index_permisos_acciones_on_permiso_id"
+  end
+
+  create_table "plantillas_asientos_automaticos", force: :cascade do |t|
+    t.string "key", null: false
+    t.string "nombre", null: false
+    t.text "descripcion"
+    t.integer "version", default: 1, null: false
+    t.date "vigente_desde", null: false
+    t.date "vigente_hasta"
+    t.boolean "estado", default: false, null: false
+    t.datetime "publicada_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["key", "estado", "vigente_desde"], name: "idx_plantillas_asientos_auto_vigencia"
+    t.index ["key", "version"], name: "idx_plantillas_asientos_auto_key_version", unique: true
   end
 
   create_table "producciones", force: :cascade do |t|
@@ -873,12 +1309,29 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["tipo_factura_id"], name: "index_secuencia_comprobantes_on_tipo_factura_id"
   end
 
+  create_table "secuencia_documentos", force: :cascade do |t|
+    t.string "origen_secuencia_type", null: false
+    t.bigint "origen_secuencia_id", null: false
+    t.integer "secuencia", default: 1
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["origen_secuencia_type", "origen_secuencia_id"], name: "index_secuencia_documentos_on_origen_secuencia"
+  end
+
   create_table "secuencia_facturas", force: :cascade do |t|
     t.bigint "tipo_factura_id"
     t.integer "secuencia"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.index ["tipo_factura_id"], name: "index_secuencia_facturas_on_tipo_factura_id"
+  end
+
+  create_table "sub_tipo_articulos", force: :cascade do |t|
+    t.bigint "tipo_articulo_id", null: false
+    t.string "descripcion"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["tipo_articulo_id"], name: "index_sub_tipo_articulos_on_tipo_articulo_id"
   end
 
   create_table "suplidores", force: :cascade do |t|
@@ -889,9 +1342,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.boolean "estado"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
+    t.bigint "divisa_id"
     t.index "immutable_unaccent((direccion)::text) gin_trgm_ops", name: "index_suplidores_on_unaccent_direccion_trgm", using: :gin
     t.index "immutable_unaccent((email)::text) gin_trgm_ops", name: "index_suplidores_on_unaccent_email_trgm", using: :gin
     t.index "immutable_unaccent((nombre)::text) gin_trgm_ops", name: "index_suplidores_on_unaccent_nombre_trgm", using: :gin
+    t.index ["divisa_id"], name: "index_suplidores_on_divisa_id"
     t.index ["nombre"], name: "index_suplidores_on_nombre"
   end
 
@@ -909,12 +1364,35 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.index ["user_id"], name: "index_tasas_de_cambio_on_user_id"
   end
 
+  create_table "tipo_articulo_cuentas_contables", force: :cascade do |t|
+    t.string "origen_tipo_type", null: false
+    t.bigint "origen_tipo_id", null: false
+    t.bigint "configuracion_entidad_cuenta_id"
+    t.bigint "cuenta_contable_control_id"
+    t.bigint "cuenta_contable_auxiliar_id"
+    t.string "key"
+    t.string "entidad"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_entidad_cuenta_id"], name: "idx_tipo_art_config_ent_cuenta"
+    t.index ["cuenta_contable_auxiliar_id"], name: "idx_tipo_art_cuenta_cont_aux"
+    t.index ["cuenta_contable_control_id"], name: "idx_tipo_art_cuenta_cont_cont"
+    t.index ["origen_tipo_type", "origen_tipo_id"], name: "index_tipo_articulo_cuentas_contables_on_origen_tipo"
+  end
+
   create_table "tipo_articulos", force: :cascade do |t|
     t.text "descripcion"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.string "tipo"
     t.string "codigo"
+  end
+
+  create_table "tipo_cuentas_bancarias", force: :cascade do |t|
+    t.string "descripcion"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
   end
 
   create_table "tipo_facturas", force: :cascade do |t|
@@ -924,6 +1402,34 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
     t.datetime "updated_at", precision: nil, null: false
     t.string "serie"
     t.string "key"
+  end
+
+  create_table "transferencias", force: :cascade do |t|
+    t.bigint "cuenta_bancaria_origen_id", null: false
+    t.bigint "cuenta_bancaria_destino_id"
+    t.bigint "divisa_id", null: false
+    t.bigint "user_creador_id", null: false
+    t.bigint "last_user_update_id"
+    t.bigint "user_anulador_id"
+    t.float "tasa"
+    t.float "monto"
+    t.float "monto_local"
+    t.string "comentario"
+    t.string "nombre_banco_tercero"
+    t.string "cuenta_bancaria_tercero"
+    t.string "numero_referencia"
+    t.date "fecha_equivalente"
+    t.boolean "estado", default: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "fecha_anulacion"
+    t.date "fecha_update"
+    t.index ["cuenta_bancaria_destino_id"], name: "index_transferencias_on_cuenta_bancaria_destino_id"
+    t.index ["cuenta_bancaria_origen_id"], name: "index_transferencias_on_cuenta_bancaria_origen_id"
+    t.index ["divisa_id"], name: "index_transferencias_on_divisa_id"
+    t.index ["last_user_update_id"], name: "index_transferencias_on_last_user_update_id"
+    t.index ["user_anulador_id"], name: "index_transferencias_on_user_anulador_id"
+    t.index ["user_creador_id"], name: "index_transferencias_on_user_creador_id"
   end
 
   create_table "users", force: :cascade do |t|
@@ -994,17 +1500,31 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
   add_foreign_key "cabecera_facturas", "suplidores"
   add_foreign_key "cabecera_facturas", "tipo_facturas"
   add_foreign_key "cabecera_facturas", "users"
+  add_foreign_key "cabezas_asientos_contables", "periodos_fiscales", column: "periodo_fiscal_id"
+  add_foreign_key "cabezas_asientos_contables", "users", column: "usuario_anulador_id"
+  add_foreign_key "cabezas_asientos_contables", "users", column: "usuario_creador_id"
   add_foreign_key "calendar_event_links", "calendar_events"
   add_foreign_key "calendar_events", "calendar_event_types"
   add_foreign_key "calendar_events", "users", column: "created_by_id"
   add_foreign_key "calendar_events", "users", column: "updated_by_id"
   add_foreign_key "camiones_viajes", "vehiculos"
+  add_foreign_key "categorias_entidades_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "categorias_entidades_contables", "cuentas_contables", column: "cuenta_contable_auxiliar_id"
+  add_foreign_key "categorias_entidades_contables", "cuentas_contables", column: "cuenta_contable_control_id"
+  add_foreign_key "cheques", "cuentas_bancarias", column: "cuenta_bancaria_id"
+  add_foreign_key "cheques", "divisas"
+  add_foreign_key "cheques", "users", column: "last_user_update_id"
+  add_foreign_key "cheques", "users", column: "user_anulador_id"
+  add_foreign_key "cheques", "users", column: "user_creador_id"
   add_foreign_key "choferes_viajes", "recibos_ingresos"
   add_foreign_key "choferes_viajes", "users"
+  add_foreign_key "cierre_cuentas", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "cierre_cuentas", "periodos_fiscales", column: "periodo_fiscal_id"
   add_foreign_key "clientes", "imagenes"
   add_foreign_key "clientes", "municipios"
   add_foreign_key "commertial_approval_receptions", "cabecera_facturas"
   add_foreign_key "commertial_approval_receptions", "suplidores"
+  add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables", column: "cuenta_contable_id"
   add_foreign_key "contenido_articulos", "articulos"
   add_foreign_key "costo_fletes", "municipios"
   add_foreign_key "costos_fletes_historiales", "costo_fletes"
@@ -1021,6 +1541,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
   add_foreign_key "cuadre_cajas", "users", column: "rejected_by_id"
   add_foreign_key "cuadre_cajas", "users", column: "reopened_by_id"
   add_foreign_key "cuadre_cajas", "users", column: "submitted_by_id"
+  add_foreign_key "cuentas_bancarias", "bancos"
+  add_foreign_key "cuentas_bancarias", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "cuentas_bancarias", "cuentas_contables", column: "cuenta_contable_prima_id"
+  add_foreign_key "cuentas_bancarias", "divisas"
+  add_foreign_key "cuentas_bancarias", "tipo_cuentas_bancarias", column: "tipo_cuenta_bancaria_id"
+  add_foreign_key "cuentas_contables", "cuentas_contables", column: "cuenta_control_id"
+  add_foreign_key "cuentas_contables", "grupos_de_cuentas", column: "grupo_cuenta_id"
+  add_foreign_key "depositos", "cuentas_bancarias", column: "cuenta_bancaria_id"
+  add_foreign_key "depositos", "divisas"
+  add_foreign_key "depositos", "users", column: "last_user_update_id"
+  add_foreign_key "depositos", "users", column: "user_anulador_id"
+  add_foreign_key "depositos", "users", column: "user_creador_id"
+  add_foreign_key "detalle_cheques", "cheques"
   add_foreign_key "detalle_conduces", "articulos"
   add_foreign_key "detalle_conduces", "cabecera_conduces"
   add_foreign_key "detalle_conduces", "detalle_facturas"
@@ -1028,21 +1561,32 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
   add_foreign_key "detalle_facturas", "cabecera_facturas"
   add_foreign_key "detalle_recibos", "cabecera_facturas"
   add_foreign_key "detalle_recibos", "recibos_ingresos"
+  add_foreign_key "detalles_asientos_contables", "cabezas_asientos_contables", column: "cabeza_asiento_contable_id"
+  add_foreign_key "detalles_asientos_contables", "cuentas_contables", column: "cuenta_contable_auxiliar_id"
+  add_foreign_key "detalles_asientos_contables", "cuentas_contables", column: "cuenta_contable_control_id"
   add_foreign_key "detalles_facturas_notas", "articulos"
   add_foreign_key "detalles_facturas_notas", "detalle_facturas"
   add_foreign_key "detalles_facturas_notas", "facturas_aplicadas"
+  add_foreign_key "detalles_periodos_fiscales", "periodos_fiscales", column: "periodo_fiscal_id"
   add_foreign_key "detalles_produccion", "articulos"
   add_foreign_key "detalles_produccion", "producciones"
+  add_foreign_key "dgii_send_job_attempts", "dgii_send_jobs"
   add_foreign_key "document_references", "users", column: "referenced_by_id"
   add_foreign_key "documentos_de_identidad", "clientes"
   add_foreign_key "documentos_de_identidad", "suplidores"
   add_foreign_key "documentos_de_identidad", "users"
   add_foreign_key "ecf_receptions", "suplidores"
+  add_foreign_key "entidad_cuentas_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "entidad_cuentas_contables", "cuentas_contables", column: "cuenta_contable_id"
   add_foreign_key "facturas_aplicadas", "cabecera_facturas"
   add_foreign_key "facturas_aplicadas", "notas"
   add_foreign_key "formulas_productos_terminados", "articulos"
+  add_foreign_key "formulas_productos_terminados", "articulos", column: "articulo_combo_id"
   add_foreign_key "historico_producciones", "articulos"
   add_foreign_key "historico_producciones", "users"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "plantillas_asientos_automaticos", column: "plantilla_asiento_automatico_id"
   add_foreign_key "mantenimiento_articulos", "articulos"
   add_foreign_key "mantenimiento_articulos", "users"
   add_foreign_key "modelos", "marcas"
@@ -1055,6 +1599,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
   add_foreign_key "notas", "clientes"
   add_foreign_key "notas", "tipo_facturas"
   add_foreign_key "notas", "users"
+  add_foreign_key "pago_factura_detalles", "cabecera_facturas"
+  add_foreign_key "pago_factura_detalles", "pago_facturas"
+  add_foreign_key "pago_facturas", "suplidores"
+  add_foreign_key "pago_facturas", "tipo_facturas"
+  add_foreign_key "pago_facturas", "users"
+  add_foreign_key "periodos_fiscales", "users", column: "usuario_cerrador_id"
   add_foreign_key "permisos_acciones", "acciones"
   add_foreign_key "permisos_acciones", "permisos"
   add_foreign_key "producciones", "users"
@@ -1066,9 +1616,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_10_19_100000) do
   add_foreign_key "roles_permisos_acciones", "roles"
   add_foreign_key "secuencia_comprobantes", "tipo_facturas"
   add_foreign_key "secuencia_facturas", "tipo_facturas"
+  add_foreign_key "sub_tipo_articulos", "tipo_articulos"
   add_foreign_key "tasas_de_cambio", "divisas"
   add_foreign_key "tasas_de_cambio", "users"
   add_foreign_key "tasas_de_cambio", "users", column: "last_user_update_id"
+  add_foreign_key "tipo_articulo_cuentas_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "tipo_articulo_cuentas_contables", "cuentas_contables", column: "cuenta_contable_auxiliar_id"
+  add_foreign_key "tipo_articulo_cuentas_contables", "cuentas_contables", column: "cuenta_contable_control_id"
+  add_foreign_key "transferencias", "cuentas_bancarias", column: "cuenta_bancaria_destino_id"
+  add_foreign_key "transferencias", "cuentas_bancarias", column: "cuenta_bancaria_origen_id"
+  add_foreign_key "transferencias", "divisas"
+  add_foreign_key "transferencias", "users", column: "last_user_update_id"
+  add_foreign_key "transferencias", "users", column: "user_anulador_id"
+  add_foreign_key "transferencias", "users", column: "user_creador_id"
   add_foreign_key "users", "imagenes"
   add_foreign_key "vehiculos", "users"
 end

@@ -1,4 +1,11 @@
 class CabeceraFactura < ApplicationRecord
+
+  # Creation helpers share context only within the current request thread.
+  def self.dgii_creation_context
+    Thread.current[:novac_dgii_creation_context] ||= {}
+    Thread.current[:novac_dgii_creation_context][name] ||= {}
+  end
+
   belongs_to :tipo_factura
   belongs_to :suplidor, optional: true
   belongs_to :cliente,  optional: true
@@ -9,6 +16,19 @@ class CabeceraFactura < ApplicationRecord
   has_many :detalle_recibos,  dependent: :destroy
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_many :facturas_aplicadas
+  has_one :dgii_send_job, as: :document, dependent: :restrict_with_error
+
+  def dgii_print_mode
+    return 'normal' if %w[accepted accepted_conditional].include?(dgii_fiscal_status)
+    return 'blocked' if dgii_fiscal_status == 'rejected' || dgii_send_status == 'needs_review'
+    return 'contingency' if dgii_contingency
+
+    'wait'
+  end
+
+  def dgii_send_job_id
+    dgii_send_job&.id
+  end
 
   has_one  :document_reference_as_origin,     :as => :document_origin,     dependent: :destroy, class_name: 'DocumentReference'
   has_one  :document_reference_as_referenced, :as => :document_referenced, dependent: :destroy, class_name: 'DocumentReference'
@@ -98,19 +118,36 @@ class CabeceraFactura < ApplicationRecord
   # ===================================================================================================================================================
 
   def self.create_factura(params, is_save = false)
-    res                              = Response.new
-    @tipo_de_documento               = TipoFactura.find_by_id(params[:FACTURA_DE])
-    @tipo_de_factura                 = TipoFactura.find_by_id(params[:tipo_factura_id])
-    @increment_secuencia_comprobante = false
-    @is_electronica                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
-    @res_valid_dgii                  = nil
+    res = Response.new
+    dgii_result = nil
+    dgii_job_id = nil
 
     CabeceraFactura.transaction do
+      # Serialize local e-NCF reservation across app processes. The transaction
+      # also contains the durable DGII outbox insert.
+      ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
+      dgii_creation_context[:tipo_de_documento]               = TipoFactura.find_by_id(params[:FACTURA_DE])
+      dgii_creation_context[:tipo_de_factura]                 = TipoFactura.find_by_id(params[:tipo_factura_id])
+      dgii_creation_context[:increment_secuencia_comprobante] = false
+      dgii_creation_context[:is_electronica]                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
+      dgii_creation_context[:res_valid_dgii]                  = nil
+      dgii_creation_context[:dgii_send_job_id]                = nil
+
       res = validar_y_crear_factura(params, is_save)
+      dgii_result = dgii_creation_context[:res_valid_dgii]
+      dgii_job_id = dgii_creation_context[:dgii_send_job_id]
       raise ActiveRecord::Rollback unless res.status_valid
     end
 
-    @res_valid_dgii&.status_valid == false ? @res_valid_dgii : res
+    if dgii_job_id
+      DgiiSendWorker.prepare_job_now(dgii_job_id)
+      res.set_data(DgiiSendJob.find(dgii_job_id).document,
+        { all: true, movimientos_viaje: true, dgii_send_job_id: true, dgii_print_mode: true })
+    end
+
+    dgii_result&.status_valid == false ? dgii_result : res
+  ensure
+    dgii_creation_context.clear
   end
   
 
@@ -130,7 +167,7 @@ class CabeceraFactura < ApplicationRecord
 
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
     pagos = nil
-    if params[:condicion] == 'Crédito' || factura_sin_metodo_pago?(params[:tipo], @tipo_de_documento&.descripcion, @tipo_de_factura&.descripcion)
+    if params[:condicion] == 'Crédito' || factura_sin_metodo_pago?(params[:tipo], dgii_creation_context[:tipo_de_documento]&.descripcion, dgii_creation_context[:tipo_de_factura]&.descripcion)
       cabecera_factura.forma_pago = nil
       pagos = []
     else
@@ -250,7 +287,7 @@ class CabeceraFactura < ApplicationRecord
     cabecera_factura.serie                    = params[:serie]
     cabecera_factura.is_external              = params[:is_external] if params.key?(:is_external)
 
-    cabecera_factura.otras_validaciones(params, @tipo_de_factura)
+    cabecera_factura.otras_validaciones(params, dgii_creation_context[:tipo_de_factura])
     cabecera_factura
   end
 
@@ -270,28 +307,42 @@ class CabeceraFactura < ApplicationRecord
 
   private_class_method def self.procesar_dgii(cabecera_factura, data_secuencias = nil)
     unless enviar_a_dgii?(cabecera_factura)
-      @increment_secuencia_comprobante = true
+      dgii_creation_context[:increment_secuencia_comprobante] = true
       return Response.new
+    end
+
+    if enviar_a_dgii?(cabecera_factura)
+      payload = DGII_MANAGER.snapshot(cabecera_factura)
+      job = DgiiSendJob.enqueue_for!(cabecera_factura, payload)
+      cabecera_factura.update_columns(
+        dgii_send_status: 'queued',
+        dgii_fiscal_status: nil,
+        dgii_sequence_status: 'reserved',
+        is_aceptada: 'Pendiente'
+      )
+      dgii_creation_context[:increment_secuencia_comprobante] = true
+      dgii_creation_context[:dgii_send_job_id] = job.id
+      return Response.new(nil, nil, { dgii_send_job_id: job.id, dgii_send_status: 'queued' })
     end
 
     max_reintentos = 5
     reintentos = 0
 
     loop do
-      @res_valid_dgii = DGII_MANAGER.send(cabecera_factura)
-      data_response_dgii = (@res_valid_dgii.get_data || {}).with_indifferent_access
-      break unless !@res_valid_dgii.status_valid && data_response_dgii[:secuenciaUtilizada] == true && data_secuencias && reintentos < max_reintentos
+      dgii_creation_context[:res_valid_dgii] = DGII_MANAGER.send(cabecera_factura)
+      data_response_dgii = (dgii_creation_context[:res_valid_dgii].get_data || {}).with_indifferent_access
+      break unless !dgii_creation_context[:res_valid_dgii].status_valid && data_response_dgii[:secuenciaUtilizada] == true && data_secuencias && reintentos < max_reintentos
 
       reintentos += 1
       unless reasignar_secuencia_dgii(cabecera_factura, data_secuencias)
-        @res_valid_dgii = Response.new(nil, HTTP_STATUS_CODE[:conflict], nil, ['No quedan paquetes de comprobantes disponibles para continuar con el envío.'])
+        dgii_creation_context[:res_valid_dgii] = Response.new(nil, HTTP_STATUS_CODE[:conflict], nil, ['No quedan paquetes de comprobantes disponibles para continuar con el envío.'])
         break
       end
     end
 
-    data_response_dgii = (@res_valid_dgii.get_data || {}).with_indifferent_access
-    @increment_secuencia_comprobante = data_response_dgii[:secuenciaUtilizada] == true
-    @res_valid_dgii
+    data_response_dgii = (dgii_creation_context[:res_valid_dgii].get_data || {}).with_indifferent_access
+    dgii_creation_context[:increment_secuencia_comprobante] = data_response_dgii[:secuenciaUtilizada] == true
+    dgii_creation_context[:res_valid_dgii]
   end
 
   private_class_method def self.reasignar_secuencia_dgii(cabecera_factura, data_secuencias)
@@ -321,9 +372,9 @@ class CabeceraFactura < ApplicationRecord
   private_class_method def self.enviar_a_dgii?(cabecera_factura)
     return false unless dgii_microservice_enabled?
 
-    es_compra = @tipo_de_documento.descripcion == TiposFacturasDescripcion.compra
+    es_compra = dgii_creation_context[:tipo_de_documento].descripcion == TiposFacturasDescripcion.compra
 
-    @is_electronica && !es_compra && cabecera_factura.is_external == false
+    dgii_creation_context[:is_electronica] && !es_compra && cabecera_factura.is_external == false
   end
 
   private_class_method def self.dgii_microservice_enabled?
@@ -345,7 +396,7 @@ class CabeceraFactura < ApplicationRecord
   end
 
   private_class_method def self.nombre_documento
-    case @tipo_de_factura.descripcion
+    case dgii_creation_context[:tipo_de_factura].descripcion
     when TiposFacturasDescripcion.cotizacion then 'Cotización'
     when TiposFacturasDescripcion.pre_venta  then 'Pre-Venta'
     else 'Factura'
@@ -417,7 +468,7 @@ class CabeceraFactura < ApplicationRecord
       :numero_comprobante         => nil,
     }
 
-    if params[:tipo] == 'venta' && @tipo_de_factura.descripcion != TiposFacturasDescripcion.pre_venta
+    if params[:tipo] == 'venta' && dgii_creation_context[:tipo_de_factura].descripcion != TiposFacturasDescripcion.pre_venta
 
       res_actual_paquete                            = SecuenciaComprobante.get_paquete_rnc_by_estado(params[:tipo_factura_id], true)
 
@@ -444,11 +495,11 @@ class CabeceraFactura < ApplicationRecord
 
   def self.format_comprobante(next_secuencia_comprobante, params)
     if params[:tipo] == 'venta'
-      return "%013d" % next_secuencia_comprobante if @tipo_de_factura.key == TiposFacturasKey.factura_sin_comprobante
+      return "%013d" % next_secuencia_comprobante if dgii_creation_context[:tipo_de_factura].key == TiposFacturasKey.factura_sin_comprobante
 
-      serie_indicator   = @is_electronica ? 'E' : 'B'
-      secuencial_length = @is_electronica ? '10' : '8'
-      return "#{serie_indicator}#{@tipo_de_factura.referencia}#{"%0#{secuencial_length}d" % next_secuencia_comprobante}"
+      serie_indicator   = dgii_creation_context[:is_electronica] ? 'E' : 'B'
+      secuencial_length = dgii_creation_context[:is_electronica] ? '10' : '8'
+      return "#{serie_indicator}#{dgii_creation_context[:tipo_de_factura].referencia}#{"%0#{secuencial_length}d" % next_secuencia_comprobante}"
     end
 
     return params[:numero_comprobante].upcase if params[:tipo] == TiposFacturasDescripcion.compra.downcase
@@ -478,7 +529,7 @@ class CabeceraFactura < ApplicationRecord
 
   # ===================================================================================================================================================
   def self.update_secuencias(data_secuencias)
-    return update_secuencia_compra(data_secuencias) if @tipo_de_documento.descripcion == TiposFacturasDescripcion.compra
+    return update_secuencia_compra(data_secuencias) if dgii_creation_context[:tipo_de_documento].descripcion == TiposFacturasDescripcion.compra
 
     update_secuencia_venta(data_secuencias)
   end
@@ -513,7 +564,7 @@ class CabeceraFactura < ApplicationRecord
   end
 
   private_class_method def self.debe_aumentar_paquete_comprobante?(data_secuencias)
-    @increment_secuencia_comprobante &&
+    dgii_creation_context[:increment_secuencia_comprobante] &&
       !data_secuencias[:actual_paquete_comprobante].nil? &&
       data_secuencias[:actual_paquete_comprobante][:id].present?
   end
@@ -522,7 +573,7 @@ class CabeceraFactura < ApplicationRecord
     puts " "
     puts " "
     puts " "
-    puts "@increment_secuencia_comprobante >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> ".red + " #{@increment_secuencia_comprobante}"
+    puts "dgii_creation_context[:increment_secuencia_comprobante] >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> ".red + " #{dgii_creation_context[:increment_secuencia_comprobante]}"
     puts " "
     puts " "
     puts " "
@@ -1711,25 +1762,29 @@ class CabeceraFactura < ApplicationRecord
     res = Response.new
     tipo_factura_descripcion_origin = current_factura.tipo_factura.descripcion
 
-    # Establecer variables globales necesarias
-    setup_encf_remplace_vars(current_factura)
-    return Response.new(nil, HTTP_STATUS_CODE[:bad_request], nil, ['Error buscando el tipo tipo_de_documento para reemplazar el comprobante.']) if @tipo_de_documento.nil?
-
     CabeceraFactura.transaction do
+      ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
+      setup_encf_remplace_vars(current_factura)
+      if dgii_creation_context[:tipo_de_documento].nil?
+        res = Response.new(nil, HTTP_STATUS_CODE[:bad_request], nil, ['Error buscando el tipo tipo_de_documento para reemplazar el comprobante.'])
+        raise ActiveRecord::Rollback
+      end
       res = ejecutar_encf_remplace(current_factura, tipo_factura_descripcion_origin)
       raise ActiveRecord::Rollback unless res.status_valid
     end
 
     res
+  ensure
+    dgii_creation_context.clear
   end
 
   private_class_method def self.setup_encf_remplace_vars(current_factura)
-    @is_electronica                  = true
-    @tipo_de_factura                 = current_factura.equivalent_tipo_factura
-    @increment_secuencia_comprobante = false
+    dgii_creation_context[:is_electronica]                  = true
+    dgii_creation_context[:tipo_de_factura]                 = current_factura.equivalent_tipo_factura
+    dgii_creation_context[:increment_secuencia_comprobante] = false
 
     key_target       = current_factura.is_contado ? TiposFacturasKey.venta_contado : TiposFacturasKey.venta_credito
-    @tipo_de_documento = TipoFactura.find_by(key: key_target, serie: SerieFactura.electronica)
+    dgii_creation_context[:tipo_de_documento] = TipoFactura.find_by(key: key_target, serie: SerieFactura.electronica)
   end
 
   private_class_method def self.ejecutar_encf_remplace(current_factura, tipo_factura_descripcion_origin)
@@ -1738,9 +1793,9 @@ class CabeceraFactura < ApplicationRecord
     # Obtener secuencias
     params_for_secuencias = {
       tipo:            current_factura.tipo,
-      tipo_factura_id: @tipo_de_factura.id,
+      tipo_factura_id: dgii_creation_context[:tipo_de_factura].id,
       serie:           SerieFactura.electronica,
-      FACTURA_DE:      @tipo_de_documento.id
+      FACTURA_DE:      dgii_creation_context[:tipo_de_documento].id
     }
 
     res_secuencias = CabeceraFactura.find_secuencias(params_for_secuencias)
@@ -1785,7 +1840,7 @@ class CabeceraFactura < ApplicationRecord
 
     # Asignar nuevos valores
     nueva_factura.serie              = SerieFactura.electronica
-    nueva_factura.tipo_factura_id    = @tipo_de_factura.id
+    nueva_factura.tipo_factura_id    = dgii_creation_context[:tipo_de_factura].id
     nueva_factura.numero_comprobante = data_secuencias[:numero_comprobante]
     nueva_factura.numero_factura     = data_secuencias[:numero_factura]
     nueva_factura.fecha_valida       = current_factura.fecha_valida.present? ? data_secuencias[:actual_paquete_comprobante]&.fecha_valida : nil
@@ -1794,7 +1849,7 @@ class CabeceraFactura < ApplicationRecord
     nueva_factura.detalle_facturas  = duplicar_detalles(current_factura.detalle_facturas)
     nueva_factura.movimientos_viaje = duplicar_movimientos(current_factura.movimientos_viaje)
 
-    nueva_factura.otras_validaciones(params_for_secuencias, @tipo_de_factura)
+    nueva_factura.otras_validaciones(params_for_secuencias, dgii_creation_context[:tipo_de_factura])
     nueva_factura
   end
 

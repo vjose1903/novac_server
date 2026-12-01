@@ -1,3 +1,4 @@
+import { withDgiiDeadline, assertDgiiRequestActive } from './DgiiRequestContext';
 import ECF, { ENVIRONMENT, Signature, Transformer, getCodeSixDigitfromSignature, generateFcQRCodeURL, convertECF32ToRFCE, generateEcfQRCodeURL } from 'dgii-ecf';
 import { TrackStatusEnum, TrackingStatusResponse, InvoiceSummaryResponse, InvoiceResponse } from 'dgii-ecf/dist/networking/types';
 import { getProperty, hasValue, isEmpty, retryUntil } from '../../utils/typescript/functions';
@@ -20,6 +21,7 @@ export class DgiiEcfService {
   private googleDrive: GoogleDriveUtils;
 
   private queue: Queue;
+  private ready: Promise<void>;
   private environment: any;
   private transformer: Transformer;
   private env: ENVIRONMENT;
@@ -42,8 +44,8 @@ export class DgiiEcfService {
     return this.jsonData.TipoeCF == tipoComprobanteE.factura_de_consumo && (this.jsonData as FacturaI).total_factura < 250000;
   }
 
-  private constructor() {
-    this.initialize();
+  private constructor(private readonly isolatedRequest = false) {
+    this.ready = this.initialize();
   }
 
   public static getInstance(): DgiiEcfService {
@@ -58,16 +60,14 @@ export class DgiiEcfService {
   }
 
   private async initialize() {
-    this.queue = new Queue({ concurrency: 3, autostart: true });
+    if (!this.isolatedRequest) this.queue = new Queue({ concurrency: 3, autostart: true });
     this.environment = process.env;
     this.emitted_folder = resolveFolderId(this.environment, 'EMITTED_FOLDER_ID');
     this.acuse_recepcion_folder = resolveFolderId(this.environment, 'ACUSE_RECEIVED_FOLDER_ID');
     this.rnc_emisor = this.environment.RNC_EMISOR;
 
     this.authService = DgiiAuthService.getInstance();
-    await this.authService.validateToken();
-
-    this.googleDrive = await GoogleDriveUtils.getInstance();
+    await this.authService.ensureReady();
 
     this.transformer = new Transformer();
 
@@ -77,35 +77,9 @@ export class DgiiEcfService {
   public async firmarYEnviarXML() {
     return new Promise<{ success: boolean; message?: any; data?: any }>(async (resolve, reject) => {
       try {
-        await this.authService.validateToken();
-
-        const { factura, parser } = this.convertToEcfXmlJson();
-        const fileName = `${this.environment.RNC_EMISOR}${this.jsonData.numero_comprobante}.xml`;
-
-        const qr_url_dgii_data = this.initializeQrData(factura, parser);
-        const { signedXml, signedExtendedXml } = await this.signDocuments(factura, qr_url_dgii_data);
-
-        const sendResponse = await this.sendDocument(signedXml, fileName);
-        const qr_url_dgii = this.generateQrUrl(qr_url_dgii_data, factura, parser);
-
-        // Subir archivo extendido en background si es necesario
-        this.uploadExtendedFileIfNeeded(fileName, signedExtendedXml);
-
-        const response = await this.validateSendResponse(sendResponse);
-
-        // Subir archivo principal en background
-        this.uploadMainFile(fileName, signedXml);
-
-        // Enviar al comprador en BACKGROUND (no bloquea la respuesta)
-        this.sendToCustomerInBackground(parser, response, signedXml, fileName);
-
-        const data = this.buildResponseData(factura, qr_url_dgii_data, fileName, qr_url_dgii, response);
-        const message = this.getMessage(response);
-
-        resolve({ success: true, data, message });
+        const prepared = await this.prepareSignedDocument(this.jsonData);
+        resolve(await this.transmitPreparedDocument(this.jsonData, prepared, true));
       } catch (error) {
-        console.error('Error en firmarYEnviarXML:', error);
-
         const raw_msg = this.getMessage(error);
         const msg = hasValue(raw_msg) ? `DGII mensaje: ${raw_msg}` : 'Error al firmar y enviar el XML.';
         const secuenciaUtilizada = this.esRechazoPorSecuenciaUtilizada(error);
@@ -118,6 +92,187 @@ export class DgiiEcfService {
         });
       }
     });
+  }
+
+  public async prepareSignedDocument(jsonData: FacturaI | NotaI) {
+    this.jsonData = jsonData;
+
+    const { factura, parser } = this.convertToEcfXmlJson();
+    const fileName = `${this.environment.RNC_EMISOR}${jsonData.numero_comprobante}.xml`;
+    const qrData = this.initializeQrData(factura, parser);
+    const { signedXml, signedExtendedXml } = await this.signDocuments(factura, qrData);
+    const qrUrlDgii = this.generateQrUrl(qrData, factura, parser);
+
+    return {
+      signedXml,
+      signedExtendedXml,
+      fiscalContext: { environment: this.env, issuer: this.rnc_emisor },
+      fileName,
+      qrData,
+      qr_url_dgii: qrUrlDgii,
+      fechaHoraFirma: factura.ECF.FechaHoraFirma,
+      securityCode: qrData.codigoseguridad,
+      razon: factura.ECF.InformacionReferencia?.CodigoModificacion
+        ? codigo_modificacion_labelE[num_codigo_modificacion_to_label[`_${factura.ECF.InformacionReferencia.CodigoModificacion}`]]
+        : undefined,
+    };
+  }
+
+  public async transmitPreparedDocument(jsonData: FacturaI | NotaI, prepared: any, awaitValidation = false) {
+    this.assertPreparedContext(prepared);
+    this.jsonData = jsonData;
+    if (!prepared.signedXml || !prepared.qr_url_dgii || !prepared.fechaHoraFirma ||
+        !prepared.securityCode || !prepared.fileName ||
+        prepared.qrData?.encf !== jsonData.numero_comprobante) {
+      throw Object.assign(new Error('Los datos de firma persistidos están incompletos o corresponden a otro comprobante.'),
+        { code: 'SIGNED_METADATA_INVALID', transmissionStatus: 'not_started' });
+    }
+    try {
+      await this.authService.validateToken();
+    } catch (error) {
+      const authError: any = error instanceof Error ? error : new Error('No fue posible autenticar con DGII.');
+      authError.code = 'DGII_AUTH_ERROR';
+      authError.transmissionStatus = 'not_started';
+      throw authError;
+    }
+    assertDgiiRequestActive();
+    const sendResponse = await this.sendDocument(prepared.signedXml, prepared.fileName);
+    // The durable Rails worker must persist a TrackId before polling it. Keep
+    // the old synchronous behavior only for the legacy endpoint.
+    const validatedResponse = awaitValidation ? await this.validateSendResponse(sendResponse) : sendResponse;
+
+    const driveArchive = awaitValidation ? await this.archivePreparedFiles(prepared) : { status: 'pending', error: undefined };
+    if (awaitValidation) {
+      const parser = new ParseDocument(jsonData);
+      parser.parse();
+      this.sendToCustomerInBackground(parser, validatedResponse, prepared.signedXml, prepared.fileName);
+    }
+
+    const data = {
+      ...this.buildResponseData(prepared, validatedResponse),
+      driveArchiveStatus: driveArchive.status,
+      driveArchiveError: driveArchive.error,
+    };
+    return { success: true, data, message: this.getMessage(validatedResponse) };
+  }
+
+  public async archiveForRequest(jsonData: FacturaI | NotaI, prepared: any) {
+    const service = new DgiiEcfService(true);
+    await service.ready;
+    service.assertPreparedContext(prepared);
+    service.jsonData = jsonData;
+    return service.archivePreparedFiles(prepared);
+  }
+
+  public async findEmittedXml(encf: string): Promise<{ fileName: string; webViewLink: string } | null> {
+    await this.ready;
+    const normalizedEncf = String(encf || '').trim().toUpperCase();
+    if (!/^E\d{12}$/.test(normalizedEncf)) throw new Error('El e-NCF no tiene un formato válido.');
+    if (!this.emitted_folder) {
+      const folderVariable = this.environment.ENV === 'DEV' ? 'DEV_EMITTED_FOLDER_ID' : 'EMITTED_FOLDER_ID';
+      throw new Error(`Falta configurar ${folderVariable} con una carpeta de Google Drive válida para ${this.environment.ENV}.`);
+    }
+
+    this.googleDrive = await GoogleDriveUtils.getInstance();
+    const fileName = `${this.rnc_emisor}${normalizedEncf}.xml`;
+    const [file] = await this.googleDrive.checkFileExistence(this.emitted_folder, fileName);
+    if (!file?.id) return null;
+    const webViewLink = file.webViewLink || `https://drive.google.com/open?id=${encodeURIComponent(file.id)}`;
+    return { fileName, webViewLink };
+  }
+
+  public async prepareForRequest(jsonData: FacturaI | NotaI) {
+    const service = new DgiiEcfService(true);
+    await service.ready;
+    return service.prepareSignedDocument(jsonData);
+  }
+
+  public async transmitForRequest(jsonData: FacturaI | NotaI, prepared: any) {
+    return withDgiiDeadline(async () => {
+      const service = new DgiiEcfService(true);
+      await service.ready;
+      return service.transmitPreparedDocument(jsonData, prepared);
+    }, 80000);
+  }
+
+  public async statusForRequest(trackId: string) {
+    return withDgiiDeadline(async () => {
+      await this.ready;
+      await this.authService.validateToken();
+      return this.ecf.statusTrackId(trackId);
+    }, 65000);
+  }
+
+  public async findTrackIdsForRequest(encf: string) {
+    return withDgiiDeadline(async () => {
+      await this.ready;
+      await this.authService.validateToken();
+      try {
+        const result = await this.ecf.trackStatuses(this.environment.RNC_EMISOR, encf);
+        const records = Array.isArray(result) ? result : result ? [result] : null;
+        if (!records || records.some(item => !item || typeof item !== 'object' || !item.trackId)) {
+          throw Object.assign(new Error('Respuesta de TrackIds no reconocida.'), { code: 'INVALID_TRACK_RESPONSE' });
+        }
+        return records;
+      } catch (error: any) {
+        const status = Number(error?.status || error?.response?.status);
+        const message = String(error?.message || error?.data?.estado || error?.data?.mensaje || '')
+          .trim().toLocaleLowerCase();
+        if (status === 400 && message.includes('trackid no encontrado')) return [];
+        throw error;
+      }
+    }, 65000);
+  }
+
+  public async findSummaryStatusForRequest(params: {
+    encf: string;
+    rncemisor: string;
+    securityCode: string;
+    rncComprador?: string;
+  }) {
+    await this.ready;
+    await this.authService.validateToken();
+    return this.ecf.inquiryStatus(
+      params.rncemisor,
+      params.encf,
+      params.rncComprador,
+      params.securityCode
+    );
+  }
+
+  public async findSummaryStatusForDocument(params: {
+    encf: string;
+    rncemisor: string;
+    securityCode: string;
+    rncComprador?: string;
+  }) {
+    return withDgiiDeadline(async () => {
+      const service = new DgiiEcfService(true);
+      await service.ready;
+      return service.findSummaryStatusForRequest(params);
+    }, 65000);
+  }
+
+  public async findTrackIdsForDocument(encf: string) {
+    const service = new DgiiEcfService(true);
+    await service.ready;
+    return service.findTrackIdsForRequest(encf);
+  }
+
+  public async finalizeForRequest(jsonData: FacturaI | NotaI, prepared: any, result: any) {
+    const service = new DgiiEcfService(true);
+    await service.ready;
+    service.assertPreparedContext(prepared);
+    service.jsonData = jsonData;
+    const { parser } = service.convertToEcfXmlJson();
+    if (!parser.rnc_comprador || service.isFCLessThan250K || result?.estado === TrackStatusEnum.REJECTED) {
+      return { deliveryStatus: 'not_applicable' };
+    }
+
+    await service.authService.validateToken();
+    service.googleDrive = await GoogleDriveUtils.getInstance();
+    const deliveryStatus = await service.sendToCustomer(parser, prepared.signedXml, prepared.fileName);
+    return { deliveryStatus };
   }
 
   private esRechazoPorSecuenciaUtilizada(error: any): boolean {
@@ -163,46 +318,20 @@ export class DgiiEcfService {
   }
 
   private async sendDocument(signedXml: string, fileName: string): Promise<any> {
-    const maxRetries = 5;
-    let retryCount = 0;
-    const retryDelay = 1000; // 1 segundos entre reintentos
+    // A reception POST is attempted once. Authentication is checked before it.
+    return this.isFCLessThan250K
+      ? this.ecf.sendSummary(signedXml, fileName)
+      : this.ecf.sendElectronicDocument(signedXml, fileName);
+  }
 
-    const attemptSend = async (): Promise<any> => {
-      try {
-        if (this.isFCLessThan250K) {
-          return await this.ecf.sendSummary(signedXml, fileName);
-        } else {
-          return await this.ecf.sendElectronicDocument(signedXml, fileName);
-        }
-      } catch (error) {
-        // Verificar si es un error relacionado con autenticación/certificado
-        const isAuthError = this.isCode03CertificateError(error) || this.isAuthenticationError(error);
-
-        if (isAuthError && retryCount < maxRetries) {
-          retryCount++;
-          console.log(`Error de autenticación/certificado detectado. Renovando token y reintentando (${retryCount}/${maxRetries})...`);
-
-          // Forzar renovación del token antes de reintentar
-          try {
-            await this.authService.forceTokenRenewal();
-            console.log('Token renovado exitosamente antes del reintento');
-          } catch (authError) {
-            console.error('Error al renovar token:', authError);
-          }
-
-          // Esperar antes del siguiente intento
-          await new Promise(resolve => setTimeout(resolve, retryDelay));
-
-          // Reintentar
-          return attemptSend();
-        }
-
-        // Si no es error de autenticación o ya agotamos los reintentos, lanzar el error
-        throw error;
-      }
+  private assertPreparedContext(prepared: any): void {
+    const context = prepared?.fiscalContext || {
+      environment: prepared?.qrData?.env, issuer: prepared?.qrData?.rncemisor,
     };
-
-    return attemptSend();
+    if (context.environment !== this.env || String(context.issuer) !== String(this.rnc_emisor)) {
+      throw Object.assign(new Error('El ambiente o emisor del XML no corresponde al servicio DGII actual.'),
+        { code: 'DGII_CONTEXT_MISMATCH', transmissionStatus: 'not_started' });
+    }
   }
 
   private isAuthenticationError(error: any): boolean {
@@ -242,12 +371,29 @@ export class DgiiEcfService {
     }
   }
 
-  private uploadExtendedFileIfNeeded(fileName: string, signedExtendedXml: string): void {
-    if (this.isFCLessThan250K && signedExtendedXml) {
-      const fc_extendido_file_name = fileName.replace('.xml', '_ext.xml');
-      setTimeout(() => {
-        this.googleDrive.uploadFile(this.emitted_folder, signedExtendedXml, fc_extendido_file_name).catch(error => console.error('Error al subir archivo extendido:', error));
-      }, 0);
+  private async archivePreparedFiles(prepared: any): Promise<{ status: 'uploaded' | 'failed'; error?: string }> {
+    try {
+      if (!prepared?.signedXml || !prepared?.fileName) {
+        throw new Error('No está disponible el XML firmado para archivarlo.');
+      }
+      if (!this.emitted_folder) {
+        const folderVariable = this.environment.ENV === 'DEV' ? 'DEV_EMITTED_FOLDER_ID' : 'EMITTED_FOLDER_ID';
+        throw new Error(`Falta configurar ${folderVariable} con una carpeta de Google Drive válida para ${this.environment.ENV}.`);
+      }
+
+      this.googleDrive = await GoogleDriveUtils.getInstance();
+      await this.googleDrive.uploadFile(this.emitted_folder, prepared.signedXml, prepared.fileName);
+
+      if (prepared.signedExtendedXml) {
+        const extendedFileName = prepared.fileName.replace('.xml', '_ext.xml');
+        await this.googleDrive.uploadFile(this.emitted_folder, prepared.signedExtendedXml, extendedFileName);
+      }
+
+      return { status: 'uploaded' };
+    } catch (error: any) {
+      const message = error?.message || 'Falló el almacenamiento del XML en Google Drive.';
+      console.error('No se pudo archivar el XML firmado en Google Drive:', message);
+      return { status: 'failed', error: message };
     }
   }
 
@@ -267,7 +413,7 @@ export class DgiiEcfService {
     });
   }
 
-  private async sendToCustomer(parser: ParseDocument, signedXml: string, fileName: string): Promise<void> {
+  private async sendToCustomer(parser: ParseDocument, signedXml: string, fileName: string): Promise<'completed' | 'not_applicable'> {
     // Usa el cache centralizado para evitar llamadas repetidas a DGII
     const responseCustomerDirectory = await customerDirectoryCache.getOrFetch({
       key: parser.rnc_comprador,
@@ -282,41 +428,25 @@ export class DgiiEcfService {
         const acuseFileName = fileName.replace(this.rnc_emisor, `${parser.rnc_comprador}`);
 
         this.googleDrive.uploadFile(this.acuse_recepcion_folder, acuseRecepcion, acuseFileName).catch(error => console.error('Error al subir acuse de recepción:', error));
+        return 'completed';
       }
     }
+
+    return 'not_applicable';
   }
 
-  private uploadMainFile(fileName: string, signedXml: string): void {
-    setTimeout(() => {
-      this.googleDrive.uploadFile(this.emitted_folder, signedXml, fileName).catch(error => console.error('Error al guardar el archivo XML:', error));
-    }, 0);
-  }
-
-  private buildResponseData(factura: EcfXmlJson, qr_url_dgii_data: QrUrlDgiiData, fileName: string, qr_url_dgii: string, response: any): any {
-    const estado = getProperty(response, 'estado');
-    const trackId = getProperty(response, 'trackId');
-    const mensajes = getProperty(response, 'mensajes');
-
-    const data: any = {
-      fecha_hora_firma: factura.ECF.FechaHoraFirma,
-      security_code: qr_url_dgii_data.codigoseguridad,
-      xml_file_name: fileName,
-      // DGII consume el e-NCF aunque la respuesta final sea un rechazo.
-      // Un estado o TrackId confirma que el documento llego a DGII.
+  private buildResponseData(prepared: any, response: any): any {
+    // Representation data belongs to the signed artifact, never to send time.
+    return {
+      fecha_hora_firma: prepared.fechaHoraFirma,
+      security_code: prepared.securityCode,
+      xml_file_name: prepared.fileName,
+      qr_url_dgii: prepared.qr_url_dgii,
+      razon: prepared.razon,
       secuenciaUtilizada: getProperty(response, 'secuenciaUtilizada') === true,
-      qr_url_dgii,
-      estado: estado || null,
-      trackId: trackId || null,
+      estado: getProperty(response, 'estado') || null,
+      trackId: getProperty(response, 'trackId') || null,
     };
-
-    if (this.jsonData.TipoeCF === tipoComprobanteE.nota_de_credito || this.jsonData.TipoeCF === tipoComprobanteE.nota_de_debito) {
-      const codigo_modificacion = getProperty(factura?.ECF?.InformacionReferencia, 'CodigoModificacion');
-      if (codigo_modificacion) {
-        data.razon = codigo_modificacion_labelE[num_codigo_modificacion_to_label[`_${codigo_modificacion}`]];
-      }
-    }
-
-    return data;
   }
 
   getMessage(response: TrackingStatusResponse | InvoiceSummaryResponse | InvoiceResponse) {
@@ -376,27 +506,40 @@ export class DgiiEcfService {
   }
 
   public async addToQueue(jsonData: any) {
-    return new Promise<{ success: boolean; message?: any; data?: any }>(async (resolve, reject) => {
-      try {
-        this.queue.push(async () => {
-          this.jsonData = jsonData;
-          this.firmarYEnviarXML()
-            .then(result => {
-              if (result && result.success) resolve(result);
-              else reject(result);
-            })
-            .catch(error => {
-              error ??= {};
-              error.success ??= false;
-              error.message ??= 'Error procesando la solicitud.';
-              error.secuenciaUtilizada ??= false;
+    await this.ready;
 
-              reject(error);
-            });
-        });
-      } catch (error) {
-        reject({ success: false, message: error.message || 'Error al agregar a la cola.', secuenciaUtilizada: false, rollback: true });
-      }
+    return new Promise<{ success: boolean; message?: any; data?: any }>((resolve, reject) => {
+      this.queue.push(async () => {
+        // The singleton only schedules work. Each invoice gets its own mutable
+        // request context, so concurrent signatures cannot overwrite jsonData.
+        const requestService = new DgiiEcfService(true);
+        try {
+          await requestService.ready;
+          requestService.jsonData = jsonData;
+          resolve(await requestService.firmarYEnviarXML());
+        } catch (error) {
+          reject(requestService.normalizeSendError(error));
+        }
+      });
     });
+  }
+
+  private normalizeSendError(error: any): any {
+    const data = error?.data || error?.response?.data;
+    const messages = Array.isArray(data?.mensajes) ? data.mensajes : Array.isArray(error?.mensajes) ? error.mensajes : [];
+    const sequenceUsed = this.esRechazoPorSecuenciaUtilizada(error) || Boolean(error?.trackId || data?.trackId);
+
+    return {
+      success: false,
+      code: error?.code || error?.cause?.code || 'DGII_SEND_ERROR',
+      message: this.getMessage(error) || 'No fue posible completar el envío a DGII.',
+      httpStatus: error?.httpStatus || error?.status || error?.response?.status ||
+        (['ECONNABORTED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(error?.code || error?.cause?.code) ? 504 : undefined),
+      trackId: error?.trackId || data?.trackId || null,
+      mensajes: messages.map((item: any) => ({ codigo: item?.codigo, valor: item?.valor })),
+      secuenciaUtilizada: sequenceUsed,
+      sequenceStatus: sequenceUsed ? 'used' : 'unknown',
+      retryable: !error?.response || error?.response?.status >= 500,
+    };
   }
 }

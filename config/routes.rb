@@ -3,6 +3,27 @@ Rails.application.routes.draw do
   get "up" => "health#show"
   get "up/dgii" => "health#dgii"
 
+  scope :dgii do
+    resources :send_jobs, controller: 'dgii_send_jobs', only: [:index, :show] do
+      member do
+        get :find_xml
+        post :reconcile
+        post :retry
+        post :force_retry
+        post :finish_initial_wait
+        post :confirm_not_received
+      end
+      collection do
+        get :operations
+        post :pause
+        post :resume
+        post :resume_transmissions
+        post :bulk_retry
+        post :bulk_force_retry
+      end
+    end
+  end
+
   scope :api do
     get "dashboard" => "dashboard#index", as: :api_dashboard
   end
@@ -199,6 +220,9 @@ Rails.application.routes.draw do
 
   scope :dgii do
     get 'login/prueba',                   to: 'facturacion_electronica#login_prueba'
+    get 'service_status',                 to: 'dgii_service_statuses#index'
+    get 'service_status/maintenance_windows', to: 'dgii_service_statuses#maintenance_windows'
+    get 'service_status/environment',      to: 'dgii_service_statuses#environment'
   end
 
   resources :ecf_receptions, only: [:index, :show] do
