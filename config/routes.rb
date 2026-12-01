@@ -1,5 +1,7 @@
 Rails.application.routes.draw do
 
+  mount ActionCable.server => "/cable"
+
   get "up" => "health#show"
   get "up/dgii" => "health#dgii"
 
@@ -223,6 +225,7 @@ Rails.application.routes.draw do
     get 'service_status',                 to: 'dgii_service_statuses#index'
     get 'service_status/maintenance_windows', to: 'dgii_service_statuses#maintenance_windows'
     get 'service_status/environment',      to: 'dgii_service_statuses#environment'
+    post 'service_status/socket_ticket',   to: 'dgii_service_statuses#socket_ticket'
   end
 
   resources :ecf_receptions, only: [:index, :show] do
