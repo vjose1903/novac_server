@@ -177,6 +177,7 @@ export class DgiiEcfService {
     const fileName = `${this.rnc_emisor}${normalizedEncf}.xml`;
     const [file] = await this.googleDrive.checkFileExistence(this.emitted_folder, fileName);
     if (!file?.id) return null;
+    await this.googleDrive.ensureLinkReader(file.id);
     const webViewLink = file.webViewLink || `https://drive.google.com/open?id=${encodeURIComponent(file.id)}`;
     return { fileName, webViewLink };
   }

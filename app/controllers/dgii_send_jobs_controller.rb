@@ -135,16 +135,16 @@ class DgiiSendJobsController < ApplicationController
     end
 
     encf = @job.encf.presence || @job.payload['numero_comprobante'] || @job.payload[:numero_comprobante]
-    response = BaseRequest::Client.new('novac-dgii', timeout: 75, open_timeout: 15, custom_headers: @job.fiscal_context_headers)
+    lookup_response = BaseRequest::Client.new('novac-dgii', timeout: 75, open_timeout: 15, custom_headers: @job.fiscal_context_headers)
       .get_all(after_path: 'xml', parameters: { encf: encf })
-    unless response[:status].to_i.between?(200, 299)
-      status = response[:status].to_i == 404 ? :not_found : :bad_gateway
-      message = response[:status].to_i == 404 ? 'No se encontró el XML en la carpeta configurada de Google Drive.' : 'No fue posible buscar el XML en Google Drive.'
+    unless lookup_response[:status].to_i.between?(200, 299)
+      status = lookup_response[:status].to_i == 404 ? :not_found : :bad_gateway
+      message = lookup_response[:status].to_i == 404 ? 'No se encontró el XML en la carpeta configurada de Google Drive.' : 'No fue posible buscar el XML en Google Drive.'
       render json: { msg: [message] }, status: status
       return
     end
 
-    file = response[:data] || {}
+    file = lookup_response[:data] || {}
     url = file['url'] || file[:url] || file['webViewLink'] || file[:webViewLink]
     file_name = file['fileName'] || file[:fileName]
     uri = URI.parse(url.to_s) rescue nil

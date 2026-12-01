@@ -433,3 +433,27 @@ autenticación, configuración, rechazo y «en proceso» no la habilitan.
 Esta política sustituye la espera de 90 segundos descrita anteriormente.
 Los tiempos reales dependen de DGII y de los trabajos pendientes; no se ha medido
 la latencia ni ejecutado pruebas de carga durante este cambio.
+
+
+### XML de Drive con acceso de lectura por enlace
+
+Por autorización expresa del usuario, la política común para todos los clientes
+es compartir los XML almacenados mediante permisos Drive type=anyone, role=reader,
+allowFileDiscovery=false. Cualquiera que obtenga el enlace puede leerlos, sin
+cuenta Google. No se comparte el token de la cuenta de servicio.
+
+uploadFile aplica el permiso después de crear o actualizar el archivo y no
+confirma la subida como exitosa si falla el permiso. La búsqueda de un XML
+existente también asegura ese permiso antes de devolver su webViewLink.
+El botón abre directamente Drive; se retiró el visor temporal Rails.
+
+Para aplicar a los XML existentes, ejecutar explícitamente en cada instalación:
+node -r ts-node/register/transpile-only -r tsconfig-paths/register
+src/scripts/publish-drive-xml.ts --confirm-anyone-reader
+
+El comando recorre únicamente las carpetas fiscales configuradas (DEV y PROD),
+pagina sus archivos y procesa los XML. No publica las carpetas ni otros tipos
+de archivo. Las políticas de Workspace pueden impedir permisos anyone; ese
+error se propaga y requiere intervención del propietario/administrador.
+Los clientes necesitan actualizar el microservicio y API para adoptar la
+política; no se ha desplegado automáticamente en servidores remotos.

@@ -72,6 +72,26 @@ class GoogleDriveUtils {
     return this.drive;
   }
 
+  async ensureLinkReader(fileId: string): Promise<void> {
+    const drive = this.getDriveInstance();
+    const permissions = await drive.permissions.list({
+      fileId, fields: 'permissions(id,type,role)', supportsAllDrives: true,
+    });
+    const existing = permissions.data.permissions?.find(permission => permission.type === 'anyone');
+    if (existing?.role === 'reader') return;
+    if (existing?.id) {
+      await drive.permissions.update({
+        fileId, permissionId: existing.id, supportsAllDrives: true,
+        requestBody: { role: 'reader', allowFileDiscovery: false },
+      });
+    } else {
+      await drive.permissions.create({
+        fileId, supportsAllDrives: true,
+        requestBody: { type: 'anyone', role: 'reader', allowFileDiscovery: false },
+      });
+    }
+  }
+
   private async performUpload(folderId: string, fileContent: string, fileName: string): Promise<DriveFile> {
     const drive = this.getDriveInstance();
     if (!folderId || folderId === '.') {
@@ -102,6 +122,9 @@ class GoogleDriveUtils {
       const { data } = existingFileId
         ? await drive.files.update({ fileId: existingFileId, requestBody: fileMetaData, media, fields: 'id', supportsAllDrives: true })
         : await drive.files.create({ requestBody: fileMetaData, media, fields: 'id', supportsAllDrives: true });
+
+      if (!data.id) throw new Error('Drive no devolvió el identificador del archivo.');
+      await this.ensureLinkReader(data.id);
 
       console.log(' ');
       console.log('*****************************');
@@ -148,6 +171,27 @@ class GoogleDriveUtils {
         }
       });
     });
+  }
+
+  async publishFolderXml(folderId: string): Promise<number> {
+    const drive = this.getDriveInstance();
+    let pageToken: string | undefined;
+    let count = 0;
+    do {
+      const result = await drive.files.list({
+        q: `'${folderId}' in parents and trashed = false`,
+        fields: 'nextPageToken,files(id,name)', pageSize: 100,
+        pageToken, supportsAllDrives: true, includeItemsFromAllDrives: true,
+      });
+      for (const file of result.data.files || []) {
+        if (file.id && /\.xml$/i.test(file.name || '')) {
+          await this.ensureLinkReader(file.id);
+          count++;
+        }
+      }
+      pageToken = result.data.nextPageToken || undefined;
+    } while (pageToken);
+    return count;
   }
 
   async checkFileExistence(folderId: string, fileName: string): Promise<any[]> {
