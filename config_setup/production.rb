@@ -33,6 +33,8 @@ Rails.application.configure do
   # Store uploaded files on the local file system (see config/storage.yml for options)
   config.active_storage.service = :local
   config.active_job.queue_adapter = :async
+  cable_origins = ENV.fetch("ACTION_CABLE_ALLOWED_REQUEST_ORIGINS", "").split(",").map(&:strip).reject(&:empty?)
+  config.action_cable.allowed_request_origins = cable_origins if cable_origins.any?
 
   # Mount Action Cable outside main process or domain
   # config.action_cable.mount_path = nil
