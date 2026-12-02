@@ -1624,9 +1624,18 @@ class CabeceraFactura < ApplicationRecord
         pending_job = documento.dgii_send_job
         fiscal_reference = action == 'delete' &&
           (documento.document_reference_as_origin.present? || documento.document_reference_as_referenced.present?)
+        # Sales invoices can only be closed by a full-value credit note.
+        action_allowed_for_type = case action
+        when 'anular'
+          documento.tipo == 'pre_venta'
+        when 'delete'
+          %w[compra cotizacion].include?(documento.tipo.to_s.downcase)
+        else
+          false
+        end
         pending_notes = documento.facturas_aplicadas.joins(:nota)
           .where(notas: { dgii_send_status: DgiiSendJob::BLOCKING_STATUSES }).exists?
-        if !documento.estado || fiscal_reference || pending_notes ||
+        if !documento.estado || !action_allowed_for_type || fiscal_reference || pending_notes ||
             (pending_job && (DgiiSendJob::BLOCKING_STATUSES.include?(pending_job.status) || action == 'delete'))
           raise ActiveRecord::Rollback
         end
@@ -1710,18 +1719,12 @@ class CabeceraFactura < ApplicationRecord
   def self.agregar_nota_a_cabecera_factura(factura_aplicada, nota)
     res                 = Response.new
     factura             = CabeceraFactura.find_by_id(factura_aplicada[:cabecera_factura_id])
-    dias_de_creada      = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
     operador            = nota.tipo_nota == TiposNotas.credito ? '-' : '+'
 
-
-    total_en_favor_factura     = factura.total_factura
-    total_en_favor_factura    += factura.get_total_modificado_por_notas(TiposNotas.debito)
-    total_en_favor_factura    -= factura.itbis if dias_de_creada >= 30
-
-    total_en_contra_factura    = factura.get_total_modificado_por_notas(TiposNotas.credito) + (factura_aplicada[:total].to_d).abs
-
     factura.balance      = eval "#{factura.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
-    factura.estado       = false if (total_en_favor_factura - total_en_contra_factura) < 1
+    monto_nota_credito = factura_aplicada[:total].to_d.abs.round(2)
+    monto_factura = factura.total_factura.to_d.abs.round(2)
+    factura.estado = false if nota.tipo_nota == TiposNotas.credito && monto_nota_credito == monto_factura
     factura.tiene_nota   = true
 
     unless factura.save!

@@ -3,6 +3,7 @@ require 'digest'
 
 class ImageUpload
   class Invalid < ArgumentError; end
+  DEFAULT_MAX_BYTES = 10.megabytes
 
   FORMATS = {
     "\x89PNG\r\n\x1a\n".b => ['image/png', 'png'],
@@ -13,7 +14,7 @@ class ImageUpload
 
   attr_reader :bytes, :content_type, :data_url, :extension, :file_name, :file_hash
 
-  def initialize(payload, max_bytes: nil)
+  def initialize(payload, max_bytes: DEFAULT_MAX_BYTES)
     unless payload.is_a?(Hash) || payload.is_a?(ActionController::Parameters)
       raise Invalid, 'La imagen debe incluir un nombre y su contenido.'
     end
