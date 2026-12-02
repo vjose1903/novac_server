@@ -1,10 +1,19 @@
 class DgiiSendJobsController < ApplicationController
-  before_action :authorize_read_access!, only: [:index, :show, :operations, :find_xml, :finish_initial_wait]
+  before_action :authorize_read_access!, only: [:index, :show, :operations, :find_xml, :finish_initial_wait, :socket_ticket]
   before_action :authorize_operations_access!, only: [:reconcile, :retry, :force_retry, :confirm_not_received, :bulk_retry, :pause, :resume, :resume_transmissions, :bulk_force_retry]
   before_action :set_job, only: [:show, :find_xml, :reconcile, :retry, :force_retry, :confirm_not_received, :finish_initial_wait]
 
   def operations
     render json: { data: DgiiWorkerControl.operations_snapshot }
+  end
+
+  def socket_ticket
+    ticket = Rails.application.message_verifier("dgii_send_jobs_socket").generate(
+      current_user.id.to_s,
+      expires_in: 1.minute,
+      purpose: "dgii_send_jobs_socket"
+    )
+    render json: { data: { ticket: ticket, expires_in: 60 } }, status: :ok
   end
 
   def pause

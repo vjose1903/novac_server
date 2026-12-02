@@ -1,7 +1,13 @@
 class DgiiServiceStatusChannel < ApplicationCable::Channel
   def subscribed
+    unless connection.socket_purpose == "dgii_service_status_socket"
+      reject
+      return
+    end
+
     stream_from DgiiServiceStatusPoller::STREAM
     DgiiServiceStatusPoller.add_subscriber
+    @monitor_subscribed = true
     transmit(DgiiServiceStatusPoller.last_snapshot || {
       status: "unknown",
       services: [],
@@ -11,6 +17,6 @@ class DgiiServiceStatusChannel < ApplicationCable::Channel
   end
 
   def unsubscribed
-    DgiiServiceStatusPoller.remove_subscriber
+    DgiiServiceStatusPoller.remove_subscriber if @monitor_subscribed
   end
 end

@@ -17,6 +17,7 @@ Rails.application.routes.draw do
       end
       collection do
         get :operations
+        post :socket_ticket
         post :pause
         post :resume
         post :resume_transmissions
