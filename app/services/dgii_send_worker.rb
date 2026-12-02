@@ -331,6 +331,10 @@ class DgiiSendWorker
         qr_url_dgii: qr_url
       }
       document_updates[:security_code] = security_code if security_code.present?
+      testecf_expiry = prepared['testEcfSequenceExpiry'] || prepared[:testEcfSequenceExpiry]
+      if document.is_a?(CabeceraFactura) && testecf_expiry.present?
+        document_updates[:fecha_valida] = Time.zone.strptime(testecf_expiry, '%d-%m-%Y')
+      end
       document.update_columns(document_updates)
     end
     @job.prepared_payload.merge('signedXml' => signed_xml,

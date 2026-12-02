@@ -19,7 +19,7 @@ services:
     environment:
       ALMACEN: "ADM"
       RAILS_ENV: "development"
-      RAILS_LOG_LEVEL: "warn"
+      RAILS_LOG_LEVEL: "info"
       TULU: "N0v@cgu@rd"
       FRAGA: "novacSystem"
       MONTU: "1RzMbNCVAhqkNzH0mTO8f27-kfq1oum6a"
@@ -56,6 +56,7 @@ services:
       ENV: "DEV"
       NODE_ENV: "development"
       NODE_OPTIONS: "--trace-deprecation"
+      fecha_validez_valor_fiscal_testecf: "12-31-2027"
     expose:
       - "9091"
     volumes:

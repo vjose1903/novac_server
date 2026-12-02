@@ -111,6 +111,7 @@ export class DgiiEcfService {
       qrData,
       qr_url_dgii: qrUrlDgii,
       fechaHoraFirma: factura.ECF.FechaHoraFirma,
+      testEcfSequenceExpiry: parser.testEcfSequenceExpiry,
       securityCode: qrData.codigoseguridad,
       razon: factura.ECF.InformacionReferencia?.CodigoModificacion
         ? codigo_modificacion_labelE[num_codigo_modificacion_to_label[`_${factura.ECF.InformacionReferencia.CodigoModificacion}`]]
