@@ -22,7 +22,29 @@ module DGII_MANAGER
     data_response = (response[:data] || {}).with_indifferent_access
     data_response[:secuenciaUtilizada] = secuencia_utilizada?(response, data_response)
 
-    if response[:status].to_i >= 500 || data_response[:sequenceStatus].to_s == 'unknown'
+    estado = data_response[:estado].to_s.strip.downcase
+    accepted_status = %w[aceptado accepted aceptado_condicional accepted_conditional].include?(estado) ||
+      estado == 'aceptado condicional'
+    rejected_status = %w[rechazado rejected].include?(estado)
+    transmission_not_started = data_response[:transmissionStatus].to_s == 'not_started'
+
+    if !accepted_status && !rejected_status && transmission_not_started
+      document.dgii_send_status = 'queued'
+      document.dgii_fiscal_status = nil
+      document.dgii_sequence_status = data_response[:sequenceStatus].to_s == 'unknown' ? 'unknown' : 'reserved'
+      document.is_aceptada = 'Pendiente'
+      document.dgii_message = response[:message]
+      assign_dgii_response_data(document, data_response)
+      document.save!
+
+      res = Response.new
+      res.set_data(data_response)
+      res.add_msg(response[:message].presence || 'DGII no inició la transmisión del e-CF.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    if !accepted_status && !rejected_status
       document.dgii_send_status = 'unknown'
       document.dgii_fiscal_status = nil
       document.dgii_sequence_status = 'unknown'
@@ -38,11 +60,15 @@ module DGII_MANAGER
       return res
     end
 
-    estado = data_response[:estado].present? ? data_response[:estado] : nil
-
-    document.is_aceptada          = estado.nil? ? response[:status] == 200 ? 'Aceptado' : 'Rechazado' : estado
+    estado = data_response[:estado].presence || (rejected_status ? 'Rechazado' : 'Aceptado')
+    fiscal_status = rejected_status ? 'rejected' : accepted_status && estado.to_s.downcase.include?('condicional') ? 'accepted_conditional' : 'accepted'
+    document.dgii_send_status = fiscal_status
+    document.dgii_fiscal_status = fiscal_status
+    document.dgii_sequence_status = 'used'
+    document.dgii_contingency = false
+    document.is_aceptada          = estado
     document.dgii_message         = response[:message]
-    not_valid                     = document.is_aceptada.downcase == 'rechazado' || document.is_aceptada.nil?
+    not_valid                     = rejected_status
 
     document.estado               = false if not_valid
 

@@ -116,11 +116,26 @@ export class DgiiController {
       const status = [401, 403, 504].includes(upstreamStatus) ? upstreamStatus : timeout ? 504 : 502;
       const diagnostics = getUpstreamDiagnostics(safeError);
       console.error('DGII transmit failed', { request_id: requestId, code: safeError?.code, status, diagnostics });
-      const errorData = safeError?.data || {};
-      const trackId = safeError?.trackId || errorData?.trackId || null;
-      const sequenceUsed = safeError?.secuenciaUtilizada === true || errorData?.secuenciaUtilizada === true;
+      // The SDK can throw the upstream response body directly.
+      const errorData = safeError?.response?.data || safeError?.data || safeError || {};
+      const trackId = safeError?.trackId || errorData.trackId || null;
+      const state = String(errorData.estado || '').trim().toLowerCase();
+      const rejected = state === 'rechazado' || state === 'rejected';
+      const mensajes = Array.isArray(errorData.mensajes) ? errorData.mensajes : [];
+      const sequenceUsed = safeError?.secuenciaUtilizada === true || errorData.secuenciaUtilizada === true ||
+        mensajes.some(item => String(item?.codigo) === '75');
       response.add_status(status).add_msg(safeError?.message || 'No fue posible transmitir el e-CF a DGII')
-        .add_data({ request_id: requestId, code: safeError?.code || errorData?.code || 'DGII_SEND_ERROR', trackId, transmissionStatus: safeError?.transmissionStatus || errorData?.transmissionStatus || 'unknown', sequenceStatus: safeError?.sequenceStatus || errorData?.sequenceStatus || (sequenceUsed ? 'used' : 'unknown'), secuenciaUtilizada: sequenceUsed, retryable: safeError?.retryable === true, diagnostics }).send();
+        .add_data({
+          request_id: requestId,
+          code: safeError?.code || errorData.code || 'DGII_SEND_ERROR',
+          trackId,
+          transmissionStatus: safeError?.transmissionStatus || errorData.transmissionStatus || 'unknown',
+          sequenceStatus: safeError?.sequenceStatus || errorData.sequenceStatus || (sequenceUsed ? 'used' : 'unknown'),
+          secuenciaUtilizada: sequenceUsed,
+          retryable: safeError?.retryable === true,
+          ...(rejected ? { estado: errorData.estado, mensajes } : {}),
+          diagnostics,
+        }).send();
     }
   };
 

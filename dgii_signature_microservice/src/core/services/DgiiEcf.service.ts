@@ -218,9 +218,12 @@ export class DgiiEcfService {
         return records;
       } catch (error: any) {
         const status = Number(error?.status || error?.response?.status);
-        const message = String(error?.message || error?.data?.estado || error?.data?.mensaje || '')
-          .trim().toLocaleLowerCase();
-        if (status === 400 && message.includes('trackid no encontrado')) return [];
+        const body = error?.response?.data || error?.data || error;
+        const state = String(body?.estado || '').trim().toLowerCase().replace(/[.]$/, '');
+        const message = String(body?.mensaje || error?.message || '').trim().toLowerCase();
+        // Some SDK versions throw only DGII's body and omit the HTTP status.
+        if (state === 'trackid no encontrado' ||
+            (status === 400 && /^trackid no encontrado[.]?$/.test(message))) return [];
         throw error;
       }
     }, 65000);
@@ -262,19 +265,21 @@ export class DgiiEcfService {
   }
 
   public async finalizeForRequest(jsonData: FacturaI | NotaI, prepared: any, result: any) {
-    const service = new DgiiEcfService(true);
-    await service.ready;
-    service.assertPreparedContext(prepared);
-    service.jsonData = jsonData;
-    const { parser } = service.convertToEcfXmlJson();
-    if (!parser.rnc_comprador || service.isFCLessThan250K || result?.estado === TrackStatusEnum.REJECTED) {
-      return { deliveryStatus: 'not_applicable' };
-    }
+    return withDgiiDeadline(async () => {
+      const service = new DgiiEcfService(true);
+      await service.ready;
+      service.assertPreparedContext(prepared);
+      service.jsonData = jsonData;
+      const { parser } = service.convertToEcfXmlJson();
+      if (!parser.rnc_comprador || service.isFCLessThan250K || result?.estado === TrackStatusEnum.REJECTED) {
+        return { deliveryStatus: 'not_applicable' };
+      }
 
-    await service.authService.validateToken();
-    service.googleDrive = await GoogleDriveUtils.getInstance();
-    const deliveryStatus = await service.sendToCustomer(parser, prepared.signedXml, prepared.fileName);
-    return { deliveryStatus };
+      await service.authService.validateToken();
+      service.googleDrive = await GoogleDriveUtils.getInstance();
+      const deliveryStatus = await service.sendToCustomer(parser, prepared.signedXml, prepared.fileName);
+      return { deliveryStatus };
+    }, 65_000);
   }
 
   private esRechazoPorSecuenciaUtilizada(error: any): boolean {
