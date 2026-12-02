@@ -61,7 +61,8 @@ class GoogleDriveUtils {
       });
 
       await this.authorizationClient.authorize();
-      this.drive = google.drive({ version: 'v3', auth: this.authorizationClient }, { timeout: 30000 });
+      google.options({ timeout: 30000 });
+      this.drive = google.drive({ version: 'v3', auth: this.authorizationClient });
     }
   }
 
