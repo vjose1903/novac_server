@@ -1,7 +1,6 @@
 class DgiiWorkerControl < ApplicationRecord
-  CIRCUIT_THRESHOLD = 5
-  CIRCUIT_WINDOW = 25.minutes
-  CIRCUIT_COOLDOWN = 10.minutes
+  CONTINGENCY_IDLE_WINDOW = 30.minutes
+  TERMINAL_SEND_STATUSES = %w[accepted accepted_conditional rejected].freeze
 
   def self.store_dgii_service_status_snapshot!(snapshot)
     return false unless column_names.include?('dgii_service_status_snapshot')
@@ -48,19 +47,6 @@ class DgiiWorkerControl < ApplicationRecord
     current.update!(paused: false, pause_reason: nil)
   end
 
-  def self.reactivate_transmissions!
-    control = current
-    control.with_lock do
-      now = Time.current
-      next nil unless control.circuit_open_until.present? && control.circuit_open_until > now
-
-      control.update!(circuit_failures: 0, circuit_failure_since: nil, circuit_open_until: nil)
-      DgiiSendJob.where(status: 'queued', last_error_code: 'DGII_CIRCUIT_OPEN')
-        .where('lease_token IS NULL OR lease_expires_at <= ?', now)
-        .update_all(next_attempt_at: now, last_error_code: nil, last_error_message: nil, updated_at: now)
-    end
-  end
-
   def self.heartbeat!
     control = current
     return if control.heartbeat_at && control.heartbeat_at > 30.seconds.ago
@@ -76,30 +62,64 @@ class DgiiWorkerControl < ApplicationRecord
     control.paused?
   end
 
-  def self.transmission_allowed?
-    control = current
-    control.circuit_open_until.blank? || control.circuit_open_until <= Time.current
-  end
-
-  def self.circuit_open_until
-    current.circuit_open_until
-  end
-
-  def self.record_transmission_success!
-    current.update!(circuit_failures: 0, circuit_failure_since: nil, circuit_open_until: nil)
-  end
-
-  def self.record_transmission_failure!
+  def self.reserve_creation_job!(document, payload)
     control = current
     control.with_lock do
-      if (control.circuit_open_until.present? && control.circuit_open_until <= Time.current) ||
-          control.circuit_failure_since.blank? || control.circuit_failure_since < CIRCUIT_WINDOW.ago
-        control.circuit_failures = 0
-        control.circuit_failure_since = Time.current
+      now = Time.current
+      snapshot = fresh_dgii_service_status_snapshot(now)
+      service_available = DgiiServiceStatus.environment_available?(snapshot, ENV['DGII_ENV'])
+      has_backlog = DgiiSendJob.where.not(status: TERMINAL_SEND_STATUSES).exists?
+      if has_backlog || control.paused?
+        control.update!(dgii_contingency_mode: true, dgii_queue_drained_at: nil)
+        has_backlog = true
+      elsif control.dgii_contingency_mode
+        control.update!(dgii_queue_drained_at: now) if control.dgii_queue_drained_at.nil?
+        contingency_window_active = control.dgii_queue_drained_at > CONTINGENCY_IDLE_WINDOW.ago
+        if contingency_window_active || !service_available
+          control.update!(dgii_contingency_mode: true)
+          has_backlog = true
+        else
+          control.update!(dgii_contingency_mode: false, dgii_queue_drained_at: nil)
+        end
+      elsif !service_available
+        control.update!(dgii_contingency_mode: true, dgii_queue_drained_at: nil)
+        has_backlog = true
       end
-      control.circuit_failures += 1
-      control.circuit_open_until = CIRCUIT_COOLDOWN.from_now if control.circuit_failures >= CIRCUIT_THRESHOLD
-      control.save!
+
+      job = DgiiSendJob.enqueue_for!(document, payload)
+      if has_backlog
+        job.update!(status: 'queued', stage: 'preparing', next_attempt_at: now,
+          sequence_status: 'reserved', lease_token: nil, lease_expires_at: nil)
+        document.update_columns(dgii_send_status: 'queued', dgii_fiscal_status: nil,
+          dgii_sequence_status: 'reserved', dgii_contingency: true,
+          is_aceptada: 'Pendiente', dgii_message: nil)
+        [:queued, job]
+      else
+        token = SecureRandom.uuid
+        job.update!(status: 'sending', stage: 'direct_preparing', attempts: 1,
+          last_attempt_at: now, lease_token: token, lease_expires_at: 5.minutes.from_now,
+          next_attempt_at: nil)
+        job.attempt_records.create!(attempt_number: 1, stage: 'direct_preparing',
+          status: 'in_progress', started_at: now)
+        document.update_columns(dgii_send_status: 'sending', dgii_fiscal_status: nil,
+          dgii_sequence_status: 'reserved', dgii_contingency: false,
+          is_aceptada: 'Pendiente', dgii_message: nil)
+        [:direct, job]
+      end
+    end
+  end
+
+  def self.sync_contingency_mode_with_queue!
+    control = current
+    control.with_lock do
+      pending = DgiiSendJob.where(status: DgiiSendJob::BLOCKING_STATUSES)
+      if pending.where.not(stage: %w[direct_preparing direct_transmitting]).exists?
+        if !control.dgii_contingency_mode || control.dgii_queue_drained_at.present?
+          control.update!(dgii_contingency_mode: true, dgii_queue_drained_at: nil)
+        end
+      elsif control.dgii_contingency_mode && control.dgii_queue_drained_at.nil? && !pending.exists?
+        control.update!(dgii_queue_drained_at: Time.current)
+      end
     end
   end
 
@@ -108,7 +128,7 @@ class DgiiWorkerControl < ApplicationRecord
     counts = DgiiSendJob.group(:status).count
     oldest = DgiiSendJob.where(status: %w[queued sending sent_pending_validation unknown needs_review]).minimum(:created_at)
     duration_sql = 'EXTRACT(EPOCH FROM (finished_at - transmission_started_at)) * 1000.0'
-    duration_scope = DgiiSendJobAttempt.where.not(transmission_started_at: nil, finished_at: nil)
+    duration_scope = DgiiSendJobAttempt.where.not(transmission_started_at: nil).where.not(finished_at: nil)
       .where('finished_at >= ?', 24.hours.ago)
     p95 = duration_scope.pick(Arel.sql("percentile_cont(0.95) WITHIN GROUP (ORDER BY #{duration_sql})"))
     p99 = duration_scope.pick(Arel.sql("percentile_cont(0.99) WITHIN GROUP (ORDER BY #{duration_sql})"))
@@ -116,18 +136,9 @@ class DgiiWorkerControl < ApplicationRecord
       paused: control.paused,
       pause_reason: control.pause_reason,
       heartbeat_at: control.heartbeat_at,
-      worker_alive: (control.heartbeat_at.present? && control.heartbeat_at > 2.minutes.ago) ||
-        DgiiSendJob.where(status: 'sending').where('lease_expires_at > ?', Time.current).exists?,
-      circuit_open: control.circuit_open_until.present? && control.circuit_open_until > Time.current,
-      circuit_open_until: control.circuit_open_until,
-      circuit_failures: control.circuit_failures,
-      force_retry_count: DgiiSendJob.where(status: 'queued', stage: 'ready_to_transmit',
-        fiscal_status: nil, sequence_status: 'reserved', last_error_code: %w[RFCE_NOT_FOUND TRACK_ID_NOT_FOUND])
-        .where.not(signed_xml_ciphertext: [nil, '']).where('next_attempt_at > ?', Time.current)
-        .where('lease_token IS NULL OR lease_expires_at <= ?', Time.current).count,
-      retryable_count: DgiiSendJob.where(status: 'needs_review', fiscal_status: nil, sequence_status: 'reserved')
-        .where(track_id: [nil, '']).where("signed_xml_ciphertext IS NULL OR signed_xml_ciphertext = '' OR last_error_code = ?", 'DGII_TRANSMISSION_NOT_STARTED').count,
-      review_count: counts['needs_review'].to_i,
+      worker_alive: (control.heartbeat_at.present? && control.heartbeat_at > 2.minutes.ago),
+      contingency_mode: control.dgii_contingency_mode,
+      queue_drained_at: control.dgii_queue_drained_at,
       backlog_count: counts.values_at('queued', 'sending', 'sent_pending_validation', 'unknown', 'needs_review').compact.sum,
       status_counts: counts,
       oldest_pending_at: oldest,

@@ -135,7 +135,7 @@ class CabeceraFacturasController < ApplicationController
 
     if dgii_cert_date.nil?
       msg_error = 'Variable de entorno DGII_CERTIFICATION_DATE no configurada.'
-      return Response.new(params, msg_error, nil, HTTP_STATUS_CODE[:internal_server_error]).send_response self
+      return Response.new(params, HTTP_STATUS_CODE[:internal_server_error], nil, [msg_error]).send_response self
     end
 
     begin
@@ -144,11 +144,11 @@ class CabeceraFacturasController < ApplicationController
 
       if fecha_factura < fecha_certificacion
         msg_error = 'Solo se pueden reemplazar facturas luego de la fecha de certificación con la dgii'
-        return Response.new(params, msg_error, nil, HTTP_STATUS_CODE[:bad_request]).send_response self
+        return Response.new(params, HTTP_STATUS_CODE[:bad_request], nil, [msg_error]).send_response self
       end
     rescue ArgumentError => e
       msg_error = 'Error al procesar las fechas: formato inválido'
-      return Response.new(params, msg_error, nil, HTTP_STATUS_CODE[:bad_request]).send_response self
+      return Response.new(params, HTTP_STATUS_CODE[:bad_request], nil, [msg_error]).send_response self
     end
   end
 

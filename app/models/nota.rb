@@ -42,6 +42,9 @@ class Nota < ApplicationRecord
     res                                    = Response.new
     dgii_result = nil
     dgii_job_id = nil
+    dgii_route = nil
+
+    DgiiServiceStatusPoller.refresh_snapshot if params[:serie] == SerieFactura.electronica && dgii_microservice_enabled?
 
     Nota.transaction do
       ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
@@ -49,6 +52,7 @@ class Nota < ApplicationRecord
       dgii_creation_context[:is_electronica]                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
       dgii_creation_context[:increment_secuencia_comprobante] = false
       dgii_creation_context[:res_valid_dgii]                  = nil
+      dgii_creation_context[:dgii_route]                       = nil
 
       res_check_facturas                    = Nota.check_facturas(params)
 
@@ -116,18 +120,12 @@ class Nota < ApplicationRecord
 
                 if nota.save!
                   if dgii_creation_context[:is_electronica] && dgii_microservice_enabled?
-                    job = DgiiSendJob.enqueue_for!(nota, DGII_MANAGER.snapshot(nota))
-                    nota.update_columns(
-                      dgii_send_status: 'queued',
-                      dgii_fiscal_status: nil,
-                      dgii_sequence_status: 'reserved',
-                      dgii_contingency: false,
-                      is_aceptada: 'Pendiente'
-                    )
+                    route, job = DgiiWorkerControl.reserve_creation_job!(nota, DGII_MANAGER.snapshot(nota))
                     dgii_job_id = job.id
+                    dgii_creation_context[:dgii_route] = route
                     dgii_creation_context[:increment_secuencia_comprobante] = true
                     res.set_data(nota, { all: true })
-                    res.add_msg("#{nota.tipo_factura.descripcion} creada y encolada para envío a DGII.")
+                    res.add_msg("#{nota.tipo_factura.descripcion} creada y encolada para envío a DGII.") if route == :queued
                   else
                     dgii_creation_context[:increment_secuencia_comprobante] = true
                   end
@@ -178,13 +176,18 @@ class Nota < ApplicationRecord
       dgii_result = dgii_creation_context[:res_valid_dgii]
       raise ActiveRecord::Rollback unless res.status_valid
     end
+    dgii_route = dgii_creation_context[:dgii_route]
 
     res = dgii_result if !dgii_result.nil? && !dgii_result.status_valid
 
-    if dgii_job_id
-      DgiiSendWorker.prepare_job_now(dgii_job_id)
-      res.set_data(DgiiSendJob.find(dgii_job_id).document,
+    if dgii_job_id && res.status_valid
+      DgiiSendWorker.process_direct_initial_job!(dgii_job_id) if dgii_route == :direct
+      job = DgiiSendJob.find(dgii_job_id)
+      res.set_data(job.document,
         { all: true, dgii_send_job_id: true, dgii_print_mode: true })
+      if job.document.dgii_print_mode == 'contingency'
+        res.add_msg('La nota quedó en cola y se imprimirá en contingencia.')
+      end
     end
 
     return res
@@ -211,10 +214,17 @@ class Nota < ApplicationRecord
   # ===================================================================================================================================================
 
   def revert_movimientos_facturas
-    self.facturas_aplicadas.each do | factura_aplicada |
-      factura_aplicada.cabecera_factura.reload
-      result_revert = factura_aplicada.cabecera_factura.retirar_nota_a_cabecera_factura(factura_aplicada)
-      return result_revert unless result_revert.status_valid
+    if cliente_id
+      operation = tipo_nota == TiposNotas.credito ? '+' : '-'
+      result = Cliente.calculate_balance_cliente(cliente_id, total.to_d.abs, operation, true)
+      return result unless result.status_valid
+    end
+
+    facturas_aplicadas.order(:cabecera_factura_id).each do |factura_aplicada|
+      result = factura_aplicada.cabecera_factura.with_lock do
+        factura_aplicada.cabecera_factura.retirar_nota_a_cabecera_factura(factura_aplicada)
+      end
+      return result unless result.status_valid
     end
 
     return Response.new
@@ -292,7 +302,11 @@ class Nota < ApplicationRecord
     return false unless factura.numero_comprobante.present? && factura.fecha_equivalente.present?
     return true unless factura.serie == SerieFactura.electronica
 
-    factura.is_aceptada.to_s.downcase == 'aceptado'
+    fiscal_status = factura.dgii_fiscal_status
+    return %w[accepted accepted_conditional].include?(fiscal_status) if fiscal_status.present?
+    return false if factura.dgii_send_status.present?
+
+    ['aceptado', 'aceptado condicional'].include?(factura.is_aceptada.to_s.strip.downcase)
   end
 
   def self.dgii_microservice_enabled?

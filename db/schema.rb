@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_01_030000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -823,6 +823,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_030000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.jsonb "dgii_service_status_snapshot"
+    t.boolean "dgii_contingency_mode", default: false, null: false
+    t.datetime "dgii_queue_drained_at"
   end
 
   create_table "divisas", force: :cascade do |t|

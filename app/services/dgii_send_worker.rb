@@ -5,9 +5,9 @@ class DgiiSendWorker
   LEASE_RECOVERY_INTERVAL = 30.seconds
   LEASE_SECONDS = 150
   RETRY_INTERVAL = 5.minutes
-  MAX_PREPARE_ATTEMPTS = 8
-  MAX_TRANSMIT_ATTEMPTS = 200
-  MAX_RFCE_RECONCILIATION_ATTEMPTS = 200
+  DIRECT_SEND_ATTEMPTS = 3
+  DIRECT_VALIDATION_ATTEMPTS = 15
+  DIRECT_VALIDATION_SECONDS = 25
 
   def self.run_forever
     @stopping = false
@@ -54,8 +54,25 @@ class DgiiSendWorker
 
     job, lease_token = claimed
     new(job, lease_token).process
+    sync_contingency_mode
     true
   end
+
+  def self.process_direct_initial_job!(job_id)
+    job = DgiiSendJob.find_by(id: job_id)
+    return { status: 'queued' } unless job&.status == 'sending' && job.stage == 'direct_preparing'
+
+    new(job, job.lease_token).send(:send_direct_initial).tap do
+      sync_contingency_mode
+    end
+  end
+
+  def self.sync_contingency_mode
+    DgiiWorkerControl.sync_contingency_mode_with_queue!
+  rescue StandardError => error
+    Rails.logger.error({ event: 'dgii_contingency_sync_failed', code: error.class.name }.to_json)
+  end
+  private_class_method :sync_contingency_mode
 
   def self.recover_expired_leases_if_due!
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -66,14 +83,6 @@ class DgiiSendWorker
       .where('customer_delivery_started_at <= ?', 3.minutes.ago)
       .update_all(customer_delivery_status: 'unknown', updated_at: Time.current)
     @last_lease_recovery_at = now
-  end
-
-  def self.prepare_job_now(job_id)
-    claimed = DgiiSendJob.claim_for_preparation!(job_id, lease_seconds: LEASE_SECONDS)
-    return false unless claimed
-
-    job, lease_token = claimed
-    new(job, lease_token).prepare_only
   end
 
   def self.process_customer_delivery_one
@@ -110,72 +119,65 @@ class DgiiSendWorker
     @transmission_started = false
     document = @job.document
     unless document
-      finish(status: 'needs_review', last_error_code: 'DOCUMENT_NOT_FOUND', last_error_message: 'No se encontró el documento asociado.')
+      finish(status: 'queued', stage: 'preparing', next_attempt_at: RETRY_INTERVAL.from_now,
+        last_error_code: 'DOCUMENT_NOT_FOUND', last_error_message: 'No se encontró el documento asociado; se reintentará en 5 minutos.')
       return
     end
 
-    prepared = prepared_payload
-    document.update_columns(dgii_send_status: 'sending')
+    @job.with_active_lease!(@lease_token) { document.update_columns(dgii_send_status: 'sending') }
     if @job.stage == 'reconcile'
       reconcile_track_id(document)
       return
     end
+    prepared = prepared_payload
     unless prepared
       prepared = prepare_payload(document)
       return unless prepared
     end
 
-    unless DgiiWorkerControl.transmission_allowed?
-      finish(status: 'queued', stage: 'ready_to_transmit', next_attempt_at: DgiiWorkerControl.circuit_open_until,
-        last_error_code: 'DGII_CIRCUIT_OPEN', last_error_message: 'La transmisión está pausada temporalmente por fallos de comunicación.')
+    status_snapshot = DgiiServiceStatusPoller.refresh_snapshot
+    if status_snapshot&.[](:status) == 'degraded' && known_dgii_incident_for_document_environment?(status_snapshot)
+      defer_for_known_dgii_incident(document)
       return
     end
 
     if %w[RFCE_NOT_FOUND TRACK_ID_NOT_FOUND MANUAL_RETRY_AFTER_DGII_NOT_FOUND MANUAL_RFCE_RETRY_AFTER_NOT_FOUND].include?(@job.last_error_code)
-      @job.update!(stage: 'reconcile', reconciliation_attempts: @job.reconciliation_attempts + 1)
+      @job.with_active_lease!(@lease_token) do
+        @job.update!(stage: 'reconcile', reconciliation_attempts: @job.reconciliation_attempts + 1)
+      end
       return unless confirm_absence_before_transmission(document)
     end
-    return finish(status: 'needs_review', stage: 'resolved', next_attempt_at: nil,
-      last_error_code: 'TRANSMIT_LIMIT', last_error_message: 'Se agotaron los 200 intentos de envío.') if send_attempt_count >= MAX_TRANSMIT_ATTEMPTS
-
-    renew_lease!
-    @job.update!(stage: 'transmitting')
-    @job.attempt_records.where(attempt_number: @job.attempts).update_all(
-      stage: 'transmitting', transmission_started_at: Time.current, updated_at: Time.current
-    )
-    @transmission_started = true
+    mark_transmission_started!
     response = client(100).create_one(
       { document: @job.payload, prepared: prepared },
       after_path: 'transmit'
     )
     record_request_id(response)
-    if successful?(response)
-      DgiiWorkerControl.record_transmission_success!
-    elsif response[:status].to_i >= 500
-      DgiiWorkerControl.record_transmission_failure!
-    end
     process_transmission_response(document, response)
   rescue Faraday::Error => error
-    if @job.stage == 'reconcile' && rfce_document?
+    if @job.stage == 'reconcile' && @job.rfce?
       retry_or_review_rfce(code: error.class.name)
     elsif @job.stage == 'reconcile'
       retry_or_review_reconciliation(data: { code: error.class.name })
     elsif @transmission_started
-      DgiiWorkerControl.record_transmission_failure!
       # If the transmit endpoint was invoked, DGII may have received the POST.
       # Keep the signed XML and never turn this into an automatic second POST.
       commit_result(document, {}, { status: 'unknown', sequence_status: 'unknown',
-        dgii_contingency: true, attempt_stage: 'transmitting', next_attempt_at: reconciliation_delay,
+        attempt_stage: 'transmitting', next_attempt_at: RETRY_INTERVAL.from_now,
         last_error_code: error.class.name, last_error_message: safe_error_message(error) })
     else
-      handle_prepare_failure(status: 502, data: { code: error.class.name })
+      defer_preparation_failure(error.class.name, safe_error_message(error))
     end
   rescue StandardError => error
     Rails.logger.error({ event: 'dgii_worker_error', job_id: @job.id, code: error.class.name }.to_json)
     return if @finished
 
-    finish(status: 'needs_review', sequence_status: @transmission_started ? 'unknown' : @job.sequence_status, last_error_code: error.class.name,
-      last_error_message: 'Error interno al procesar el envío DGII.')
+    uncertain = @transmission_started || @job.stage == 'reconcile'
+    finish(status: uncertain ? 'unknown' : 'queued',
+      stage: uncertain ? 'reconcile' : 'preparing',
+      sequence_status: @transmission_started ? 'unknown' : @job.sequence_status,
+      next_attempt_at: RETRY_INTERVAL.from_now,
+      last_error_code: error.class.name, last_error_message: 'Error interno al procesar el envío DGII; se reintentará en 5 minutos.')
   end
 
   def archive_signed_xml
@@ -197,36 +199,153 @@ class DgiiSendWorker
   end
 
   def schedule_drive_archive_retry(message)
-    delay_minutes = [2**[@job.drive_archive_attempts - 1, 0].max, 60].min
+    delay_minutes = [2**(@job.drive_archive_attempts - 1).clamp(0, 6), 60].min
     @job.update_columns(drive_archive_status: 'failed',
       drive_archive_next_attempt_at: delay_minutes.minutes.from_now,
       drive_archive_last_error: message.to_s.truncate(1000), updated_at: Time.current)
   end
 
-  def prepare_only
-    document = @job.document
-    prepared = prepare_payload(document)
-    return false unless prepared
+  private
 
-    finish(status: 'queued', stage: 'ready_to_transmit', next_attempt_at: Time.current,
-      last_error_code: nil, last_error_message: nil)
-    true
-  rescue Faraday::Error => error
-    handle_prepare_failure(status: 502, data: { code: error.class.name })
-    false
+  def send_direct_initial
+    @transmission_started = false
+    document = @job.document
+    unless document
+      finish(status: 'queued', stage: 'preparing', next_attempt_at: RETRY_INTERVAL.from_now,
+        last_error_code: 'DOCUMENT_NOT_FOUND', last_error_message: 'No se encontró el documento asociado.')
+      return { status: 'queued' }
+    end
+
+    prepared = nil
+    loop do
+      prepared ||= prepare_payload(document) do |code, message|
+        if @job.attempts < DIRECT_SEND_ATTEMPTS
+          start_next_direct_attempt!(code, message, stage: 'direct_preparing')
+        else
+          defer_preparation_failure(code, message, contingency: true)
+        end
+      end
+      break if @finished
+      next unless prepared
+
+      mark_transmission_started!(stage: 'direct_transmitting')
+      response = client(100).create_one({ document: @job.payload, prepared: prepared }, after_path: 'transmit')
+      record_request_id(response)
+      data = response[:data].is_a?(Hash) ? response[:data].with_indifferent_access : {}
+      fiscal_status = normalize_fiscal_status(data[:estado])
+
+      if !successful?(response) && data[:transmissionStatus] == 'not_started' &&
+          data[:trackId].blank? && !sequence_used?(data) && !fiscal_status && @job.attempts < DIRECT_SEND_ATTEMPTS
+        @transmission_started = false
+        start_next_direct_attempt!(data[:code], response[:message], stage: 'ready_to_transmit')
+        next
+      end
+
+      if !fiscal_status && (data[:trackId].present? || (@job.rfce? && successful?(response)))
+        response = wait_for_direct_validation(response, data)
+      end
+      process_transmission_response(document, response, direct: true)
+      break
+    end
+    { status: @job.status, message: @job.last_error_message }
   rescue StandardError => error
-    Rails.logger.error({ event: 'dgii_prepare_error', job_id: @job.id, code: error.class.name }.to_json)
-    finish(status: 'needs_review', stage: 'resolved', sequence_status: 'reserved',
-      last_error_code: error.class.name, last_error_message: 'No se pudo generar y firmar el e-CF.')
-    false
+    Rails.logger.error({ event: 'dgii_direct_submission_error', job_id: @job.id, code: error.class.name }.to_json)
+    unless @finished
+      finish(status: @job.track_id.present? ? 'sent_pending_validation' : (@transmission_started ? 'unknown' : 'queued'),
+        stage: @transmission_started ? 'reconcile' : 'preparing',
+        sequence_status: @job.track_id.present? ? 'used' : (@transmission_started ? 'unknown' : 'reserved'),
+        next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: error.class.name,
+        last_error_message: 'El envío directo continuará automáticamente en la cola.')
+    end
+    { status: @job.status, message: @job.last_error_message }
   end
 
-  private
+  def wait_for_direct_validation(response, data)
+    track_id = data[:trackId]
+    if track_id.present?
+      # Recovery must keep querying this receipt even if the request is interrupted.
+      @job.with_active_lease!(@lease_token) do
+        @job.update!(track_id: track_id, track_ids: [track_id], sequence_status: 'used')
+      end
+    end
+
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DIRECT_VALIDATION_SECONDS
+    delay = 0.2
+    DIRECT_VALIDATION_ATTEMPTS.times do |attempt|
+      remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      break if remaining <= 0
+
+      if attempt.positive?
+        break if delay >= remaining
+        sleep(delay)
+        delay = [delay * 2, 2].min
+      end
+      timeout = [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 5].min
+      break if timeout <= 0
+
+      begin
+        result = if track_id.present?
+          client(timeout).get_all(after_path: 'status', parameters: { trackId: track_id })
+        else
+          client(timeout).create_one(rfce_status_parameters, after_path: 'summary-status')
+        end
+      rescue Faraday::Error
+        next
+      end
+
+      status_data = result[:data].is_a?(Hash) ? result[:data].with_indifferent_access : {}
+      next unless successful?(result) && normalize_fiscal_status(status_data[:estado])
+
+      result_data = data.merge(status_data)
+      result_data[:trackId] = track_id if track_id.present?
+      return response.merge(status: result[:status], data: result_data, message: fiscal_message(status_data))
+    end
+    response
+  end
+
+  def mark_transmission_started!(stage: 'transmitting')
+    @job.with_active_lease!(@lease_token) do
+      now = Time.current
+      @job.update!(stage: stage, lease_expires_at: LEASE_SECONDS.seconds.from_now)
+      @job.attempt_records.where(attempt_number: @job.attempts).update_all(
+        stage: 'transmitting', transmission_started_at: now, updated_at: now
+      )
+    end
+    @transmission_started = true
+  end
+
+  def start_next_direct_attempt!(code, message, stage:)
+    @job.with_active_lease!(@lease_token) do
+      now = Time.current
+      @job.attempt_records.where(attempt_number: @job.attempts, status: 'in_progress').update_all(
+        status: 'retrying', error_code: code, error_message: message.to_s.truncate(1000),
+        finished_at: now, updated_at: now
+      )
+      @job.update!(attempts: @job.attempts + 1, last_attempt_at: now, stage: 'direct_preparing')
+      @job.attempt_records.create!(attempt_number: @job.attempts, stage: stage,
+        status: 'in_progress', started_at: now)
+    end
+  end
 
   def client(timeout)
     renew_lease! if @lease_token && !@finished
-    BaseRequest::Client.new('novac-dgii', timeout: timeout, open_timeout: 15,
+    BaseRequest::Client.new('novac-dgii', timeout: timeout, open_timeout: [timeout, 15].min,
       custom_headers: @job.fiscal_context_headers)
+  end
+
+  def defer_for_known_dgii_incident(document)
+    commit_result(document, {}, {
+      status: 'queued', stage: 'ready_to_transmit', sequence_status: 'reserved',
+      next_attempt_at: RETRY_INTERVAL.from_now,
+      last_error_code: 'DGII_STATUS_DEGRADED',
+      last_error_message: 'El monitor de DGII reporta incidencias. El envío se reintentará en 5 minutos.'
+    })
+  end
+
+  def known_dgii_incident_for_document_environment?(snapshot)
+    prepared = (@job.prepared_payload || {}).with_indifferent_access
+    context = (prepared[:fiscalContext] || {}).with_indifferent_access
+    DgiiServiceStatus.environment_degraded?(snapshot, context[:environment] || @job.payload['_dgii_environment'])
   end
 
   def renew_lease!
@@ -240,7 +359,7 @@ class DgiiSendWorker
   end
 
   def confirm_absence_before_transmission(document)
-    if rfce_document?
+    if @job.rfce?
       response = client(75).create_one(rfce_status_parameters, after_path: 'summary-status')
       data = response[:data].is_a?(Hash) ? response[:data].with_indifferent_access : {}
       return true if successful?(response) && rfce_status_not_found?(data[:estado])
@@ -249,10 +368,14 @@ class DgiiSendWorker
           message: 'No se confirmó la ausencia del resumen; el XML no se retransmitió.')
         return false
       end
-      attrs = { status: normalize_fiscal_status(data[:estado]), fiscal_status: normalize_fiscal_status(data[:estado]),
-        sequence_status: data[:secuenciaUtilizada] == false && normalize_fiscal_status(data[:estado]) == 'rejected' ? 'unused' : 'used',
-        stage: 'resolved', next_attempt_at: nil, resolved_at: Time.current }.merge(drive_archive_attributes(data))
-      commit_result(document, data, attrs)
+      fiscal_status = normalize_fiscal_status(data[:estado])
+      rejection_message = sanitize_dgii_message(fiscal_message(data) || 'DGII rechazó el comprobante.') if fiscal_status == 'rejected'
+      attrs = { status: fiscal_status, fiscal_status: fiscal_status,
+        sequence_status: data[:secuenciaUtilizada] == false && fiscal_status == 'rejected' ? 'unused' : 'used',
+        stage: 'resolved', next_attempt_at: nil, resolved_at: Time.current,
+        last_error_code: rejection_message ? 'DGII_REJECTED' : nil,
+        last_error_message: rejection_message }.merge(drive_archive_attributes(data))
+      commit_result(document, rejection_message ? data.merge(message: rejection_message) : data, attrs)
     else
       response = client(75).get_all(after_path: 'reconcile', parameters: { encf: @job.encf })
       records = response[:data]
@@ -262,9 +385,9 @@ class DgiiSendWorker
       end
       return true if records.empty?
       track_ids = records.map { |item| item['trackId'] || item[:trackId] }.uniq
-      finish(status: track_ids.one? ? 'sent_pending_validation' : 'needs_review', stage: 'reconcile',
+      finish(status: track_ids.one? ? 'sent_pending_validation' : 'unknown', stage: 'reconcile',
         sequence_status: 'used', track_id: track_ids.first, track_ids: track_ids,
-        next_attempt_at: track_ids.one? ? Time.current : nil,
+        next_attempt_at: RETRY_INTERVAL.from_now,
         last_error_code: track_ids.one? ? nil : 'DUPLICATE_TRACK_IDS',
         **drive_archive_attributes({}))
     end
@@ -292,18 +415,27 @@ class DgiiSendWorker
     @job.attempt_records.where(attempt_number: @job.attempts).update_all(request_id: request_id, updated_at: Time.current)
   end
 
-  def prepare_payload(document)
-    prepared_response = client(90).create_one({ document: @job.payload }, after_path: 'prepare')
-    unless successful?(prepared_response)
-      handle_prepare_failure(prepared_response)
+  def prepare_payload(document, &on_failure)
+    failure = on_failure || method(:defer_preparation_failure)
+    begin
+      prepared_response = client(90).create_one({ document: @job.payload }, after_path: 'prepare')
+    rescue Faraday::Error => error
+      failure.call(error.class.name, safe_error_message(error))
       return
     end
 
-    prepared = prepared_response[:data] || {}
+    unless successful?(prepared_response)
+      error_data = prepared_response[:data]
+      code = (error_data['code'] || error_data[:code]) if error_data.is_a?(Hash)
+      code ||= 'PREPARE_FAILED'
+      failure.call(code, prepared_response[:message])
+      return
+    end
+
+    prepared = prepared_response[:data].is_a?(Hash) ? prepared_response[:data] : {}
     signed_xml = prepared['signedXml'] || prepared[:signedXml]
     unless signed_xml.present?
-      finish(status: 'needs_review', stage: 'resolved', sequence_status: 'reserved', last_error_code: 'MISSING_SIGNED_XML',
-        last_error_message: 'El firmador no devolvió el e-CF firmado.')
+      failure.call('MISSING_SIGNED_XML', 'El firmador no devolvió el e-CF firmado.')
       return
     end
 
@@ -313,60 +445,57 @@ class DgiiSendWorker
       prepared.dig('qrData', 'codigoseguridad') || prepared.dig(:qrData, :codigoseguridad)
     qr_url = prepared['qr_url_dgii'] || prepared[:qr_url_dgii] || prepared['qrUrlDgii'] || prepared[:qrUrlDgii]
     unless qr_url.present? && security_code.present?
-      finish(status: 'needs_review', stage: 'resolved', sequence_status: 'reserved',
-        last_error_code: 'MISSING_QR_DATA',
-        last_error_message: 'El firmador no devolvió la URL del QR y el código de seguridad; el e-CF no se transmitió.')
+      failure.call('MISSING_QR_DATA', 'El firmador no devolvió la URL del QR y el código de seguridad.')
       return
     end
 
     @job.with_active_lease!(@lease_token) do
       @job.update!(prepared_payload: metadata, signed_xml: signed_xml,
         signed_extended_xml: prepared['signedExtendedXml'] || prepared[:signedExtendedXml],
-        signed_xml_sha256: Digest::SHA256.hexdigest(signed_xml), stage: 'ready_to_transmit')
+        signed_xml_sha256: Digest::SHA256.hexdigest(signed_xml),
+        stage: @job.stage == 'direct_preparing' ? 'direct_preparing' : 'ready_to_transmit')
       document_updates = {
-        dgii_send_status: 'queued', dgii_fiscal_status: nil,
+        dgii_send_status: 'sending', dgii_fiscal_status: nil,
         # Persist all signed representation data before the transmission starts.
-        dgii_sequence_status: 'reserved', dgii_contingency: false,
+        dgii_sequence_status: 'reserved',
         fecha_hora_firma: prepared['fechaHoraFirma'] || prepared[:fechaHoraFirma],
+        xml_file_name: prepared['fileName'] || prepared[:fileName],
         qr_url_dgii: qr_url
       }
-      document_updates[:security_code] = security_code if security_code.present?
+      document_updates[:security_code] = security_code
       testecf_expiry = prepared['testEcfSequenceExpiry'] || prepared[:testEcfSequenceExpiry]
       if document.is_a?(CabeceraFactura) && testecf_expiry.present?
         document_updates[:fecha_valida] = Time.zone.strptime(testecf_expiry, '%d-%m-%Y')
       end
+      reason = prepared['razon'] || prepared[:razon]
+      document_updates[:razon] = reason if document.is_a?(Nota) && reason.present?
       document.update_columns(document_updates)
     end
     @job.prepared_payload.merge('signedXml' => signed_xml,
       'signedExtendedXml' => prepared['signedExtendedXml'] || prepared[:signedExtendedXml])
   end
 
-  def handle_prepare_failure(response)
-    status = response[:status].to_i
-    code = response.dig(:data, 'code') || response.dig(:data, :code) || 'PREPARE_FAILED'
-    if status >= 500 && @job.attempt_records.where(stage: 'preparing').count < MAX_PREPARE_ATTEMPTS
-      finish(status: 'queued', stage: 'preparing', next_attempt_at: RETRY_INTERVAL.from_now,
-        last_error_code: code, last_error_message: 'No se pudo contactar el servicio de firma.')
-    else
-      finish(status: 'needs_review', stage: 'resolved', next_attempt_at: nil,
-        last_error_code: code, last_error_message: 'No se pudo generar y firmar el e-CF.')
-    end
+  def defer_preparation_failure(code, message, contingency: nil)
+    finish(status: 'queued', stage: 'preparing', next_attempt_at: RETRY_INTERVAL.from_now,
+      dgii_contingency: contingency, last_error_code: code,
+      last_error_message: message.presence || 'Falló la preparación del e-CF; se reintentará en 5 minutos.')
   end
 
-  def process_transmission_response(document, response)
+  def process_transmission_response(document, response, direct: false)
     data = response[:data].is_a?(Hash) ? response[:data].with_indifferent_access : {}
-    if successful?(response)
-      fiscal_status = normalize_fiscal_status(data[:estado])
-      sequence_status = if sequence_used?(data)
-        'used'
-      elsif data[:secuenciaUtilizada] == false && fiscal_status == 'rejected'
+    fiscal_status = normalize_fiscal_status(data[:estado])
+    if successful?(response) || fiscal_status == 'rejected'
+      sequence_status = if fiscal_status == 'rejected' && data[:secuenciaUtilizada] == false && !sequence_used?(data)
         'unused'
+      elsif fiscal_status.present? || data[:trackId].present? || sequence_used?(data)
+        'used'
       else
-        fiscal_status.present? ? 'used' : 'unknown'
+        'unknown'
       end
       status = fiscal_status || (data[:trackId].present? ? 'sent_pending_validation' : 'unknown')
 
-      return handle_rejected_note(document, data, sequence_status) if fiscal_status == 'rejected' && document.is_a?(Nota)
+      rejection_message = sanitize_dgii_message(fiscal_message(data, response[:message]) || 'DGII rechazó el comprobante.') if fiscal_status == 'rejected'
+      return handle_rejected_note(document, data.merge(message: rejection_message), sequence_status, rejection_message) if fiscal_status == 'rejected' && document.is_a?(Nota)
 
       attributes = {
         status: status,
@@ -375,35 +504,27 @@ class DgiiSendWorker
         sequence_status: sequence_status,
         track_id: data[:trackId],
         track_ids: data[:trackId].present? ? [data[:trackId]] : [],
-        next_attempt_at: status == 'sent_pending_validation' ? Time.current : nil,
+        next_attempt_at: %w[sent_pending_validation unknown].include?(status) ? RETRY_INTERVAL.from_now : nil,
         last_error_code: nil,
-        last_error_message: nil,
+        last_error_message: fiscal_status == 'rejected' ? rejection_message : nil,
         resolved_at: fiscal_status.present? ? Time.current : nil
       }.merge(drive_archive_attributes(data))
-      commit_result(document, data, attributes)
+      commit_result(document, fiscal_status == 'rejected' ? data.merge(message: rejection_message) : data, attributes)
     else
       error_data = data
-      if [401, 403, 409, 422].include?(response[:status].to_i) && error_data[:transmissionStatus] == 'not_started'
-        finish(status: 'needs_review', stage: 'resolved', sequence_status: 'reserved', next_attempt_at: nil,
-          last_error_code: error_data[:code].presence || 'DGII_AUTH_OR_VALIDATION_ERROR',
-          last_error_message: response[:message].presence || 'Revise el ambiente, las credenciales o la validación del servicio.')
-        return
-      end
-      if error_data[:transmissionStatus] == 'not_started'
-        retryable = send_attempt_count < MAX_TRANSMIT_ATTEMPTS &&
-          !%w[DGII_CONTEXT_MISMATCH DGII_AUTH_ERROR SIGNED_METADATA_INVALID].include?(error_data[:code].to_s)
-        attrs = { status: retryable ? 'queued' : 'needs_review', stage: retryable ? 'ready_to_transmit' : 'resolved',
-          sequence_status: 'reserved', next_attempt_at: retryable ? RETRY_INTERVAL.from_now : nil,
+      if error_data[:trackId].blank? && !sequence_used?(error_data) && error_data[:transmissionStatus] == 'not_started'
+        attrs = { status: 'queued', stage: 'ready_to_transmit',
+          sequence_status: 'reserved', next_attempt_at: RETRY_INTERVAL.from_now,
           last_error_code: error_data[:code] || 'DGII_TRANSMISSION_NOT_STARTED',
           last_error_message: transmission_failure_message(response, error_data, fallback: 'No se pudo iniciar la transmisión a DGII; el e-CF firmado queda en cola.') }
-        attrs[:dgii_contingency] = transport_failure?(response, error_data) if retryable
+        attrs[:dgii_contingency] = true if direct
         commit_result(document, error_data, attrs)
         return
       end
       if error_data[:trackId].present?
         attrs = { status: 'sent_pending_validation', stage: 'reconcile', sequence_status: 'used',
           track_id: error_data[:trackId], track_ids: [error_data[:trackId]],
-          attempt_stage: 'transmitting', next_attempt_at: Time.current,
+          attempt_stage: 'transmitting', next_attempt_at: RETRY_INTERVAL.from_now,
           **drive_archive_attributes(error_data),
           last_error_code: error_data[:code] || 'DGII_STATUS_PENDING',
           last_error_message: 'DGII recibió el e-CF; se consultará el resultado fiscal.' }
@@ -411,17 +532,16 @@ class DgiiSendWorker
         return
       end
       attrs = { status: 'unknown', sequence_status: 'unknown', track_id: nil,
-        attempt_stage: 'transmitting', next_attempt_at: reconciliation_delay,
+        attempt_stage: 'transmitting', next_attempt_at: RETRY_INTERVAL.from_now,
         last_error_code: error_data[:code] || 'DGII_TRANSMISSION_UNKNOWN',
         last_error_message: transmission_failure_message(response, error_data, fallback: 'El resultado del envío requiere reconciliación.') }
-      attrs[:dgii_contingency] = transport_failure?(response, error_data)
       commit_result(document, error_data, attrs)
     end
   end
 
   def reconcile_track_id(document)
-    if @job.track_id.blank?
-      if rfce_document?
+    if @job.track_id.blank? || Array(@job.track_ids).many?
+      if @job.rfce?
         reconcile_rfce_status(document)
         return
       end
@@ -439,6 +559,10 @@ class DgiiSendWorker
         return
       end
       track_ids = records.filter_map { |record| record['trackId'] || record[:trackId] }.uniq
+      if track_ids.empty? && @job.track_id.present?
+        retry_or_review_reconciliation(data: { 'code' => 'PREVIOUSLY_REPORTED_TRACK_ID_MISSING' })
+        return
+      end
       if track_ids.empty?
         queue_transmission_retry_after_not_found(
           code: 'TRACK_ID_NOT_FOUND',
@@ -447,15 +571,15 @@ class DgiiSendWorker
         return
       end
 
-      @job.with_active_lease!(@lease_token) { document.update_columns(trackId: track_ids.first, dgii_send_status: track_ids.one? ? 'sent_pending_validation' : 'needs_review', dgii_sequence_status: 'used') }
+      @job.with_active_lease!(@lease_token) { document.update_columns(trackId: track_ids.first, dgii_send_status: track_ids.one? ? 'sent_pending_validation' : 'unknown', dgii_sequence_status: 'used') }
       if track_ids.many?
-        @job.update!(track_id: track_ids.first, track_ids: track_ids)
-        finish(status: 'needs_review', stage: 'resolved', sequence_status: 'used',
-          track_id: track_ids.first, track_ids: track_ids, **drive_archive_attributes({}), last_error_code: 'DUPLICATE_TRACK_IDS',
-          last_error_message: 'DGII reportó más de un TrackId para el mismo e-NCF; requiere revisión.')
+        finish(status: 'unknown', stage: 'reconcile', sequence_status: 'used',
+          track_id: track_ids.first, track_ids: track_ids, next_attempt_at: RETRY_INTERVAL.from_now,
+          **drive_archive_attributes({}), last_error_code: 'DUPLICATE_TRACK_IDS',
+          last_error_message: 'DGII reportó más de un TrackId para el e-NCF; el worker volverá a conciliar en 5 minutos.')
       else
         finish(status: 'sent_pending_validation', stage: 'reconcile', sequence_status: 'used',
-          track_id: track_ids.first, track_ids: track_ids, **drive_archive_attributes({}), next_attempt_at: Time.current,
+          track_id: track_ids.first, track_ids: track_ids, **drive_archive_attributes({}), next_attempt_at: RETRY_INTERVAL.from_now,
           last_error_code: nil, last_error_message: nil)
       end
       return
@@ -471,18 +595,17 @@ class DgiiSendWorker
     fiscal_status = normalize_fiscal_status(data[:estado])
     if fiscal_status
       sequence_status = data[:secuenciaUtilizada] == false && fiscal_status == 'rejected' ? 'unused' : 'used'
-      return handle_rejected_note(document, data, sequence_status) if fiscal_status == 'rejected' && document.is_a?(Nota)
+      rejection_message = sanitize_dgii_message(fiscal_message(data) || 'DGII rechazó el comprobante.') if fiscal_status == 'rejected'
+      return handle_rejected_note(document, data.merge(message: rejection_message), sequence_status, rejection_message) if fiscal_status == 'rejected' && document.is_a?(Nota)
       attrs = { status: fiscal_status, stage: 'resolved', fiscal_status: fiscal_status,
         sequence_status: sequence_status, track_ids: [@job.track_id], resolved_at: Time.current, next_attempt_at: nil,
-        last_error_code: nil, last_error_message: nil }.merge(drive_archive_attributes(data))
-      commit_result(document, data.merge(trackId: @job.track_id), attrs)
-    elsif @job.reconciliation_attempts >= DgiiSendJob::MAX_RECONCILIATION_ATTEMPTS
-      finish(status: 'needs_review', stage: 'resolved', sequence_status: 'used',
-        next_attempt_at: nil, last_error_code: 'TRACK_STATUS_POLL_LIMIT',
-        last_error_message: 'Se agotó el límite de consultas del resultado DGII.')
+        last_error_code: nil, last_error_message: fiscal_status == 'rejected' ? rejection_message : nil }.merge(drive_archive_attributes(data))
+      result_data = data.merge(trackId: @job.track_id)
+      result_data[:message] = rejection_message if rejection_message
+      commit_result(document, result_data, attrs)
     else
       finish(status: 'sent_pending_validation', stage: 'reconcile', sequence_status: 'used',
-        next_attempt_at: initial_result_poll_at)
+        next_attempt_at: RETRY_INTERVAL.from_now)
     end
   end
 
@@ -499,13 +622,15 @@ class DgiiSendWorker
     data = (response[:data] || {}).with_indifferent_access
     fiscal_status = normalize_fiscal_status(data[:estado])
     if fiscal_status
+      rejection_message = sanitize_dgii_message(fiscal_message(data) || 'DGII rechazó el comprobante.') if fiscal_status == 'rejected'
       sequence_status = data[:secuenciaUtilizada] == false && fiscal_status == 'rejected' ? 'unused' : 'used'
       attributes = {
         status: fiscal_status, stage: 'resolved', fiscal_status: fiscal_status,
         sequence_status: sequence_status, next_attempt_at: nil,
-        resolved_at: Time.current, last_error_code: nil, last_error_message: nil
+        resolved_at: Time.current, last_error_code: fiscal_status == 'rejected' ? 'DGII_REJECTED' : nil,
+        last_error_message: rejection_message
       }.merge(drive_archive_attributes(data))
-      commit_result(document, data, attributes)
+      commit_result(document, rejection_message ? data.merge(message: rejection_message) : data, attributes)
     elsif rfce_status_in_process?(data[:estado])
       retry_or_review_rfce(code: 'RFCE_IN_PROCESS',
         message: 'DGII respondió que el resumen sigue en proceso; se consultará nuevamente antes de cualquier reenvío.')
@@ -521,39 +646,23 @@ class DgiiSendWorker
   end
 
   def retry_or_review_rfce(code:, message: nil)
-    if @job.reconciliation_attempts >= MAX_RFCE_RECONCILIATION_ATTEMPTS
-      finish(status: 'needs_review', stage: 'resolved', sequence_status: 'unknown',
-        next_attempt_at: nil, last_error_code: code,
-        last_error_message: message.presence || 'No se pudo confirmar el estado RFCE después de varias consultas; requiere revisión.')
-    else
-      finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
-        next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: code,
-        last_error_message: message.presence || 'Falló la consulta técnica del estado del resumen; se hará un reintento limitado.')
-    end
+    finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
+      next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: code,
+      last_error_message: message.presence || 'Falló la consulta técnica del estado del resumen; se reintentará en 5 minutos.')
   end
 
   def queue_transmission_retry_after_not_found(code:, message:)
-    if send_attempt_count >= MAX_TRANSMIT_ATTEMPTS
-      finish(status: 'needs_review', stage: 'resolved', sequence_status: 'reserved',
-        attempt_stage: 'reconcile', next_attempt_at: nil, last_error_code: code,
-        last_error_message: "Se agotaron los #{MAX_TRANSMIT_ATTEMPTS} envíos automáticos; DGII aún no encuentra el comprobante. #{message}")
+    if @job.signed_xml_ciphertext.blank?
+      finish(status: 'needs_review', stage: 'reconcile', sequence_status: 'unknown',
+        next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: 'ORIGINAL_SIGNED_XML_MISSING',
+        last_error_message: 'Falta el XML original de un envío incierto. Se continuará consultando a DGII sin retransmitir.')
       return
     end
 
     finish(status: 'queued', stage: 'ready_to_transmit', sequence_status: 'reserved',
       attempt_stage: 'reconcile', track_id: nil, track_ids: [], reconciliation_attempts: 0,
       next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: code,
-      last_error_message: "#{message} Próximo intento en 5 minutos (intento #{send_attempt_count}/#{MAX_TRANSMIT_ATTEMPTS}).")
-  end
-
-  def send_attempt_count
-    @job.attempt_records.where.not(transmission_started_at: nil).count
-  end
-
-  def rfce_document?
-    @job.document_type == 'CabeceraFactura' &&
-      (@job.payload['TipoeCF'] || @job.payload[:TipoeCF]).to_s == '32' &&
-      (@job.payload['total_factura'] || @job.payload[:total_factura]).to_d < 250_000
+      last_error_message: "#{message} Próximo intento en 5 minutos.")
   end
 
   def rfce_status_parameters
@@ -564,10 +673,17 @@ class DgiiSendWorker
     buyer = nil if buyer.to_s.strip.in?(%w[---------- N/A NULL])
     {
       encf: qr_data[:encf].presence || @job.encf,
-      rncemisor: qr_data[:rncemisor],
+      rncemisor: qr_data[:rncemisor].presence || original_qr_issuer,
       securityCode: qr_data[:codigoseguridad].presence || metadata[:securityCode] || @job.document&.security_code,
       rncComprador: buyer.presence
     }.compact_blank
+  end
+
+  def original_qr_issuer
+    query = URI.parse(@job.document&.qr_url_dgii.to_s).query.to_s
+    URI.decode_www_form(query).find { |key, _| key.casecmp?('rncemisor') }&.last
+  rescue URI::InvalidURIError, ArgumentError
+    nil
   end
 
   def rfce_status_not_found?(value)
@@ -577,54 +693,70 @@ class DgiiSendWorker
   end
 
   def rfce_status_in_process?(value)
-    %w[en proceso in process processing].include?(value.to_s.strip.downcase)
+    ['en proceso', 'in process', 'processing'].include?(value.to_s.strip.downcase)
   end
 
-  def handle_rejected_note(document, data, sequence_status)
+  def handle_rejected_note(document, data, sequence_status, rejection_message)
     @job.with_active_lease!(@lease_token) do
-      reversal = document.revert_movimientos_facturas
-      if reversal.status_valid
+      if reverse_rejected_note_balance(document)
         attrs = { status: 'rejected', stage: 'resolved', fiscal_status: 'rejected',
           sequence_status: sequence_status, track_id: data[:trackId] || @job.track_id,
-          resolved_at: Time.current, next_attempt_at: nil, last_error_code: nil, last_error_message: nil }
+          resolved_at: Time.current, next_attempt_at: nil, last_error_code: 'DGII_REJECTED', last_error_message: rejection_message }
         attrs.merge!(drive_archive_attributes(data))
         persist_document_result(document, data, attrs)
         finish(attrs)
       else
-        message = 'DGII rechazó la nota y no se pudo revertir el balance asociado.'
-        attrs = { status: 'needs_review', stage: 'resolved', fiscal_status: 'rejected',
+        message = sanitize_dgii_message([rejection_message, 'No se pudo revertir el balance asociado.'].join(' '))
+        attrs = { status: 'rejected', stage: 'resolved', fiscal_status: 'rejected',
           sequence_status: sequence_status, track_id: data[:trackId] || @job.track_id,
+          resolved_at: Time.current, next_attempt_at: nil,
           last_error_code: 'NOTE_BALANCE_REVERSAL_FAILED', last_error_message: message }
         attrs.merge!(drive_archive_attributes(data))
-        persist_document_result(document, data, attrs)
+        persist_document_result(document, data.merge(message: message), attrs)
         finish(attrs)
       end
     end
     true
   end
 
-  def retry_or_review_reconciliation(response)
-    if @job.reconciliation_attempts >= DgiiSendJob::MAX_RECONCILIATION_ATTEMPTS
-      sequence_status = @job.track_id.present? ? 'used' : 'unknown'
-      finish(status: 'needs_review', stage: 'resolved', sequence_status: sequence_status,
-        next_attempt_at: nil, last_error_code: 'TRACK_STATUS_POLL_LIMIT',
-        last_error_message: 'No se pudo consultar el estado final dentro del límite configurado.')
-    else
-      status = @job.track_id.present? ? 'sent_pending_validation' : 'unknown'
-      sequence_status = @job.track_id.present? ? 'used' : 'unknown'
-      finish(status: status, stage: 'reconcile', sequence_status: sequence_status,
-        next_attempt_at: RETRY_INTERVAL.from_now,
-        last_error_code: response.dig(:data, 'code') || 'TRACK_STATUS_QUERY_FAILED',
-        last_error_message: 'La consulta del resultado DGII se reintentará.')
+  def reverse_rejected_note_balance(document)
+    success = false
+    Nota.transaction(requires_new: true) do
+      success = document.revert_movimientos_facturas.status_valid
+      raise ActiveRecord::Rollback unless success
     end
+    success
+  rescue StandardError => error
+    Rails.logger.error({ event: 'dgii_note_balance_reversal_failed', job_id: @job.id, code: error.class.name }.to_json)
+    false
+  end
+
+  def retry_or_review_reconciliation(response)
+    status = @job.track_id.present? && !Array(@job.track_ids).many? ? 'sent_pending_validation' : 'unknown'
+    sequence_status = @job.track_id.present? ? 'used' : 'unknown'
+    finish(status: status, stage: 'reconcile', sequence_status: sequence_status,
+      next_attempt_at: RETRY_INTERVAL.from_now,
+      last_error_code: response.dig(:data, 'code') || 'TRACK_STATUS_QUERY_FAILED',
+      last_error_message: 'La conciliación automática se reintentará en 5 minutos.')
   end
 
   def normalize_fiscal_status(value)
-    case value.to_s.downcase
+    case value.to_s.strip.downcase
     when 'aceptado', 'accepted' then 'accepted'
-    when 'aceptado condicional', 'accepted conditional', 'accepted_conditional' then 'accepted_conditional'
+    when 'aceptado condicional', 'aceptado_condicional', 'accepted conditional', 'accepted_conditional' then 'accepted_conditional'
     when 'rechazado', 'rejected' then 'rejected'
     end
+  end
+
+  def fiscal_message(data, fallback = nil)
+    messages = Array(data[:mensajes]).filter_map do |item|
+      item.is_a?(Hash) ? item.with_indifferent_access[:valor].presence : item.to_s.presence
+    end
+    messages.join(' ').presence || data[:message].presence || fallback.presence
+  end
+
+  def sanitize_dgii_message(value)
+    value.to_s.gsub(/https?:\/\/\S+/, '[endpoint]').truncate(1000)
   end
 
   def drive_archive_attributes(data)
@@ -638,10 +770,10 @@ class DgiiSendWorker
   end
 
   def sequence_used?(data)
-    return true if data[:secuenciaUtilizada] == true
+    return true if data[:secuenciaUtilizada] == true || data[:sequenceStatus] == 'used'
 
     Array(data[:mensajes]).any? do |message|
-      (message['codigo'] || message[:codigo]).to_s == '75'
+      message.is_a?(Hash) && (message['codigo'] || message[:codigo]).to_s == '75'
     end
   end
 
@@ -663,7 +795,7 @@ class DgiiSendWorker
       dgii_contingency: if attributes.key?(:dgii_contingency)
         attributes[:dgii_contingency]
       else
-        fiscal_status.present? ? false : document.dgii_contingency
+        document.dgii_contingency
       end,
       trackId: data[:trackId].presence || @job.track_id,
       fecha_hora_firma: signed_metadata[:fechaHoraFirma].presence || document.fecha_hora_firma || data[:fecha_hora_firma],
@@ -674,10 +806,29 @@ class DgiiSendWorker
     }
     updates[:is_aceptada] = legacy_fiscal_label if legacy_fiscal_label
     updates[:estado] = false if fiscal_status == 'rejected'
-    @job.with_active_lease!(@lease_token) { document.update_columns(updates) }
+    @job.with_active_lease!(@lease_token) do
+      document.update_columns(updates)
+      finish_invoice_replacement(document, fiscal_status) if document.is_a?(CabeceraFactura) && fiscal_status.present?
+    end
     if fiscal_status == 'rejected'
       @job.update_columns(customer_delivery_status: 'not_applicable',
         customer_delivery_completed_at: Time.current, updated_at: Time.current)
+    end
+  end
+
+  def finish_invoice_replacement(document, fiscal_status)
+    reference = document.document_reference_as_referenced
+    origin = reference&.document_origin
+    return unless origin.is_a?(CabeceraFactura)
+
+    origin.with_lock do
+      next unless origin.document_reference_as_origin&.id == reference.id
+
+      if fiscal_status == 'rejected'
+        origin.update!(estado: true, is_ncf_modificado: false)
+      elsif !document.movimientos_viaje.exists?
+        origin.movimientos_viaje.find_each { |movimiento| movimiento.update!(cabecera_factura: document) }
+      end
     end
   end
 
@@ -714,14 +865,18 @@ class DgiiSendWorker
   def finish(attributes)
     attributes = attributes.symbolize_keys
     attributes.delete(:lease_token)
-    updated = @job.finish!(attributes.merge(lease_token: @lease_token))
-    @finished = true if updated
-    if updated && (document = @job.document)
-      updates = { dgii_send_status: attributes[:status] }
-      updates[:dgii_fiscal_status] = attributes[:fiscal_status] if attributes.key?(:fiscal_status)
-      updates[:dgii_sequence_status] = attributes[:sequence_status] if attributes.key?(:sequence_status)
-      document.update_columns(updates)
+    contingency = attributes.delete(:dgii_contingency)
+    contingency = false if attributes[:fiscal_status].present?
+    updated = @job.finish!(attributes.merge(lease_token: @lease_token)) do
+      if (document = @job.document)
+        updates = { dgii_send_status: attributes[:status] }
+        updates[:dgii_fiscal_status] = attributes[:fiscal_status] if attributes.key?(:fiscal_status)
+        updates[:dgii_sequence_status] = attributes[:sequence_status] if attributes.key?(:sequence_status)
+        updates[:dgii_contingency] = contingency unless contingency.nil?
+        document.update_columns(updates)
+      end
     end
+    @finished = true if updated
     updated
   end
 
@@ -754,19 +909,5 @@ class DgiiSendWorker
     details << "Content-Length enviado: #{diagnostics[:request_content_length]}" if diagnostics[:request_content_length].present?
 
     ([message] + details).compact.uniq.join(' | ').truncate(1500)
-  end
-
-  def transport_failure?(response, data)
-    code = data[:code].to_s
-    upstream = (data[:diagnostics] || {}).with_indifferent_access[:upstream_status].to_i
-    upstream >= 500 || %w[ECONNRESET ETIMEDOUT ECONNABORTED ENOTFOUND EAI_AGAIN ECONNREFUSED HPE_INVALID_CONSTANT].include?(code)
-  end
-
-  def initial_result_poll_at
-    @job.created_at > 15.seconds.ago ? 0.2.seconds.from_now : RETRY_INTERVAL.from_now
-  end
-
-  def reconciliation_delay
-    Time.current
   end
 end

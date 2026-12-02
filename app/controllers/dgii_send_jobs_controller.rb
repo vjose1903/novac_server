@@ -1,7 +1,7 @@
 class DgiiSendJobsController < ApplicationController
-  before_action :authorize_read_access!, only: [:index, :show, :operations, :find_xml, :finish_initial_wait, :socket_ticket]
-  before_action :authorize_operations_access!, only: [:reconcile, :retry, :force_retry, :confirm_not_received, :bulk_retry, :pause, :resume, :resume_transmissions, :bulk_force_retry]
-  before_action :set_job, only: [:show, :find_xml, :reconcile, :retry, :force_retry, :confirm_not_received, :finish_initial_wait]
+  before_action :authorize_read_access!, only: [:index, :show, :operations, :find_xml, :socket_ticket]
+  before_action :authorize_operations_access!, only: [:pause, :resume]
+  before_action :set_job, only: [:show, :find_xml]
 
   def operations
     render json: { data: DgiiWorkerControl.operations_snapshot }
@@ -24,18 +24,6 @@ class DgiiSendJobsController < ApplicationController
   def resume
     DgiiWorkerControl.resume!
     render json: { data: DgiiWorkerControl.operations_snapshot }
-  end
-
-  def resume_transmissions
-    released_jobs = DgiiWorkerControl.reactivate_transmissions!
-    unless released_jobs
-      render json: { msg: ['La pausa automática ya no está activa. Actualice el estado de la cola.'] }, status: :conflict
-      return
-    end
-
-    Rails.logger.warn({ event: 'dgii_circuit_manually_reactivated', user_id: current_user.id, released_jobs: released_jobs }.to_json)
-    render json: { data: DgiiWorkerControl.operations_snapshot,
-      msg: "Se reactivaron los envíos, se reinició el contador de fallos y se adelantaron #{released_jobs} trabajos pausados." }
   end
 
   def bulk_force_retry
@@ -129,7 +117,10 @@ class DgiiSendJobsController < ApplicationController
     page = [params[:page].to_i, 1].max
     per_page = [[params[:per_page].to_i, 50].min, 1].max
     total = jobs.count
-    data = jobs.offset((page - 1) * per_page).limit(per_page).map { |job| safe_job_data(job) }
+    page_jobs = jobs.order(id: :desc).offset((page - 1) * per_page).limit(per_page).includes(:document).to_a
+    transmission_counts = DgiiSendJobAttempt.where(dgii_send_job_id: page_jobs.map(&:id))
+      .where.not(transmission_started_at: nil).group(:dgii_send_job_id).count
+    data = page_jobs.map { |job| safe_job_data(job, transmission_count: transmission_counts.fetch(job.id, 0)) }
     render json: { data: data, total_registros: total, page: page, per_page: per_page }
   end
 
@@ -209,7 +200,7 @@ class DgiiSendJobsController < ApplicationController
       return
     end
 
-    return confirm_rfce_not_received if rfce_job?(@job)
+    return confirm_rfce_not_received if @job.rfce?
 
     encf = @job.encf.presence || @job.payload['numero_comprobante'] || @job.payload[:numero_comprobante]
     response = BaseRequest::Client.new('novac-dgii', timeout: 75, open_timeout: 15, custom_headers: @job.fiscal_context_headers)
@@ -363,7 +354,7 @@ class DgiiSendJobsController < ApplicationController
     render json: { msg: ['No se encontró el envío DGII.'] }, status: :not_found
   end
 
-  def safe_job_data(job)
+  def safe_job_data(job, transmission_count: nil)
     document = job.document
     {
       id: job.id,
@@ -372,6 +363,7 @@ class DgiiSendJobsController < ApplicationController
       numero_comprobante: job.encf || job.payload['numero_comprobante'] || job.payload[:numero_comprobante],
       status: job.status,
       stage: job.stage,
+      estado: document&.estado,
       fiscal_status: job.fiscal_status,
       dgii_contingency: document&.dgii_contingency,
       dgii_print_mode: document&.dgii_print_mode,
@@ -389,10 +381,11 @@ class DgiiSendJobsController < ApplicationController
       drive_archive_next_attempt_at: job.drive_archive_next_attempt_at,
       drive_archive_completed_at: job.drive_archive_completed_at,
       drive_archive_last_error: job.drive_archive_last_error,
+      track_id_expected: !job.rfce?,
       track_id: job.track_id,
       track_ids: job.track_ids,
       attempts: job.attempts,
-      transmission_attempts: job.attempt_records.where.not(transmission_started_at: nil).count,
+      transmission_attempts: transmission_count || job.attempt_records.where.not(transmission_started_at: nil).count,
       reconciliation_attempts: job.reconciliation_attempts,
       next_attempt_at: job.next_attempt_at,
       last_attempt_at: job.last_attempt_at,
@@ -402,9 +395,6 @@ class DgiiSendJobsController < ApplicationController
       created_at: job.created_at,
       updated_at: job.updated_at,
       resolved_at: job.resolved_at,
-      retryable_without_transmission: retryable_without_transmission?(job),
-      force_retry_available: force_retry_available?(job) && !(job.lease_token.present? && job.lease_expires_at&.future?),
-      confirm_not_received_available: manual_retry_confirmation_available?(job)
     }
   end
 
@@ -454,7 +444,7 @@ class DgiiSendJobsController < ApplicationController
   end
 
   def manual_rfce_lookup_available?(job)
-    rfce_job?(job) && job.status == 'needs_review' && job.track_id.blank? && job.fiscal_status.blank? &&
+    job.rfce? && job.status == 'needs_review' && job.track_id.blank? && job.fiscal_status.blank? &&
       %w[RFCE_NOT_FOUND RFCE_IN_PROCESS RFCE_STATUS_UNKNOWN RFCE_POLL_LIMIT].include?(job.last_error_code)
   end
 
@@ -462,7 +452,7 @@ class DgiiSendJobsController < ApplicationController
   # an empty result is never treated as proof until the explicit resend action
   # performs a second lookup immediately before requeueing.
   def buscar_track_ids_para_revision
-    return buscar_estado_rfce_para_revision if rfce_job?(@job)
+    return buscar_estado_rfce_para_revision if @job.rfce?
 
     encf = @job.encf.presence || @job.payload['numero_comprobante'] || @job.payload[:numero_comprobante]
     response = BaseRequest::Client.new('novac-dgii', timeout: 75, open_timeout: 15, custom_headers: @job.fiscal_context_headers)
@@ -542,14 +532,8 @@ class DgiiSendJobsController < ApplicationController
   end
 
   def manual_retry_confirmation_available?(job)
-    expected_code = rfce_job?(job) ? 'RFCE_NOT_FOUND' : 'TRACK_ID_NOT_FOUND'
+    expected_code = job.rfce? ? 'RFCE_NOT_FOUND' : 'TRACK_ID_NOT_FOUND'
     manual_track_lookup_available?(job) && job.last_error_code == expected_code && job.signed_xml_ciphertext.present?
-  end
-
-  def rfce_job?(job)
-    job.document_type == 'CabeceraFactura' &&
-      (job.payload['TipoeCF'] || job.payload[:TipoeCF]).to_s == '32' &&
-      (job.payload['total_factura'] || job.payload[:total_factura]).to_d < 250_000
   end
 
   def rfce_status_parameters(job)

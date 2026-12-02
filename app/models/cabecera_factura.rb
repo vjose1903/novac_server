@@ -30,7 +30,7 @@ class CabeceraFactura < ApplicationRecord
     dgii_send_job&.id
   end
 
-  has_one  :document_reference_as_origin,     :as => :document_origin,     dependent: :destroy, class_name: 'DocumentReference'
+  has_one  :document_reference_as_origin, -> { order(id: :desc) }, :as => :document_origin,     dependent: :destroy, class_name: 'DocumentReference'
   has_one  :document_reference_as_referenced, :as => :document_referenced, dependent: :destroy, class_name: 'DocumentReference'
 
   has_many :movimientos_viaje, dependent: :destroy
@@ -127,6 +127,9 @@ class CabeceraFactura < ApplicationRecord
     res = Response.new
     dgii_result = nil
     dgii_job_id = nil
+    dgii_route = nil
+
+    DgiiServiceStatusPoller.refresh_snapshot if params[:serie] == SerieFactura.electronica && dgii_microservice_enabled?
 
     CabeceraFactura.transaction do
       # Serialize local e-NCF reservation across app processes. The transaction
@@ -138,17 +141,23 @@ class CabeceraFactura < ApplicationRecord
       dgii_creation_context[:is_electronica]                  = params[:serie].present? && params[:serie] == SerieFactura.electronica
       dgii_creation_context[:res_valid_dgii]                  = nil
       dgii_creation_context[:dgii_send_job_id]                = nil
+      dgii_creation_context[:dgii_route]                      = nil
 
       res = validar_y_crear_factura(params, is_save)
       dgii_result = dgii_creation_context[:res_valid_dgii]
       dgii_job_id = dgii_creation_context[:dgii_send_job_id]
+      dgii_route = dgii_creation_context[:dgii_route]
       raise ActiveRecord::Rollback unless res.status_valid
     end
 
-    if dgii_job_id
-      DgiiSendWorker.prepare_job_now(dgii_job_id)
-      res.set_data(DgiiSendJob.find(dgii_job_id).document,
+    if dgii_job_id && res.status_valid
+      DgiiSendWorker.process_direct_initial_job!(dgii_job_id) if dgii_route == :direct
+      job = DgiiSendJob.find(dgii_job_id)
+      res.set_data(job.document,
         { all: true, movimientos_viaje: true, dgii_send_job_id: true, dgii_print_mode: true })
+      if job.document.dgii_print_mode == 'contingency'
+        res.add_msg('Factura creada y encolada para envío en contingencia.')
+      end
     end
 
     dgii_result&.status_valid == false ? dgii_result : res
@@ -319,36 +328,14 @@ class CabeceraFactura < ApplicationRecord
 
     if enviar_a_dgii?(cabecera_factura)
       payload = DGII_MANAGER.snapshot(cabecera_factura)
-      job = DgiiSendJob.enqueue_for!(cabecera_factura, payload)
-      cabecera_factura.update_columns(
-        dgii_send_status: 'queued',
-        dgii_fiscal_status: nil,
-        dgii_sequence_status: 'reserved',
-        is_aceptada: 'Pendiente'
-      )
+      route, job = DgiiWorkerControl.reserve_creation_job!(cabecera_factura, payload)
       dgii_creation_context[:increment_secuencia_comprobante] = true
       dgii_creation_context[:dgii_send_job_id] = job.id
-      return Response.new(nil, nil, { dgii_send_job_id: job.id, dgii_send_status: 'queued' })
+      dgii_creation_context[:dgii_route] = route
+      return Response.new(nil, nil, { dgii_send_job_id: job.id, dgii_send_status: route == :direct ? 'sending' : 'queued' })
     end
 
-    max_reintentos = 5
-    reintentos = 0
-
-    loop do
-      dgii_creation_context[:res_valid_dgii] = DGII_MANAGER.send(cabecera_factura)
-      data_response_dgii = (dgii_creation_context[:res_valid_dgii].get_data || {}).with_indifferent_access
-      break unless !dgii_creation_context[:res_valid_dgii].status_valid && data_response_dgii[:secuenciaUtilizada] == true && data_secuencias && reintentos < max_reintentos
-
-      reintentos += 1
-      unless reasignar_secuencia_dgii(cabecera_factura, data_secuencias)
-        dgii_creation_context[:res_valid_dgii] = Response.new(nil, HTTP_STATUS_CODE[:conflict], nil, ['No quedan paquetes de comprobantes disponibles para continuar con el envío.'])
-        break
-      end
-    end
-
-    data_response_dgii = (dgii_creation_context[:res_valid_dgii].get_data || {}).with_indifferent_access
-    dgii_creation_context[:increment_secuencia_comprobante] = data_response_dgii[:secuenciaUtilizada] == true
-    dgii_creation_context[:res_valid_dgii]
+    Response.new
   end
 
   private_class_method def self.reasignar_secuencia_dgii(cabecera_factura, data_secuencias)
@@ -833,12 +820,6 @@ class CabeceraFactura < ApplicationRecord
   def verificateCanUpdateViaje()
     res                = Response.new
     res_pagos          = self.verificateFacturaHasPagos
-      return set_error_response(res, 'La factura ya no está activa.') unless factura.estado
-
-      if factura.fiscal_document_locked?
-        return set_error_response(res, 'La factura tiene un envío fiscal registrado. Use una nota para corregirla.')
-      end
-
     ha_recibido_pagos  = res_pagos.get_data
 
     res.set_data({is_viaje: self.is_viaje, can_update: !ha_recibido_pagos})
@@ -852,6 +833,12 @@ class CabeceraFactura < ApplicationRecord
     last_cuadre    = CuadreCaja.all.last
 
     if factura
+      return set_error_response(res, 'La factura ya no está activa.') unless factura.estado
+
+      if factura.fiscal_document_locked?
+        return set_error_response(res, 'La factura tiene un envío fiscal registrado. Use una nota para corregirla.')
+      end
+
       msg_             = nil
 
       if last_cuadre.nil? || comparar_fecha(calculateDateUTC(factura[:fecha_equivalente]).to_s, calculateDateUTC(last_cuadre[:fecha_equivalente]).to_s, ">=")
@@ -1649,15 +1636,12 @@ class CabeceraFactura < ApplicationRecord
           balance = Cliente.calculate_balance_cliente(documento.cliente_id, documento.total_factura, '-')
           raise ActiveRecord::Rollback unless balance.status_valid
         end
-          documento.destroy!
 
         if documento.tipo != TiposFacturasDescripcion.cotizacion
           details = DetalleFactura.proceso_borrar_detalles(documento)
           raise ActiveRecord::Rollback unless details.status_valid
         end
-      result[applied ? :success : :error] << documento
-    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed
-      result[:error] << documento
+
         if action == 'anular'
           if documento.is_viaje
             documento.movimientos_viaje.to_a.each(&:destroy!)
@@ -1665,10 +1649,13 @@ class CabeceraFactura < ApplicationRecord
           end
           documento.update!(estado: false)
         else
+          documento.destroy!
         end
         applied = true
       end
-
+      result[applied ? :success : :error] << documento
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed
+      result[:error] << documento
     end
 
     res.set_data(result)
@@ -1792,19 +1779,37 @@ class CabeceraFactura < ApplicationRecord
     return Response.new(nil, HTTP_STATUS_CODE[:bad_request], nil, ['Solo se pueden reemplazar facturas de venta']) if current_factura.tipo != 'venta'
 
     res = Response.new
-    tipo_factura_descripcion_origin = current_factura.tipo_factura.descripcion
+    DgiiServiceStatusPoller.refresh_snapshot if dgii_microservice_enabled?
+    dgii_creation_context.clear
 
     CabeceraFactura.transaction do
       ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
-      setup_encf_remplace_vars(current_factura)
-      if dgii_creation_context[:tipo_de_documento].nil?
-        res = Response.new(nil, HTTP_STATUS_CODE[:bad_request], nil, ['Error buscando el tipo tipo_de_documento para reemplazar el comprobante.'])
+      current_factura.reload(lock: true)
+      unless current_factura.estado && current_factura.serie == SerieFactura.normal &&
+          !current_factura.is_external && !current_factura.is_ncf_modificado
+        res = set_error_response(res, 'Solo se pueden reemplazar facturas normales, activas y sin un reemplazo vigente.')
         raise ActiveRecord::Rollback
       end
-      res = ejecutar_encf_remplace(current_factura, tipo_factura_descripcion_origin)
+
+      if current_factura.detalle_recibos.exists? || current_factura.facturas_aplicadas.joins(:nota).where(notas: { estado: true }).exists?
+        res = set_error_response(res, 'La factura tiene recibos o notas aplicadas. No se puede reemplazar su comprobante desde esta opción.')
+        raise ActiveRecord::Rollback
+      end
+
+      setup_encf_remplace_vars(current_factura)
+      unless dgii_creation_context[:tipo_de_documento] && dgii_creation_context[:tipo_de_factura]
+        res = set_error_response(res, 'No se encontró un tipo de factura electrónica equivalente.')
+        raise ActiveRecord::Rollback
+      end
+      res = ejecutar_encf_remplace(current_factura, current_factura.tipo_factura.descripcion)
       raise ActiveRecord::Rollback unless res.status_valid
     end
 
+    if res.status_valid && (job_id = dgii_creation_context[:dgii_send_job_id])
+      DgiiSendWorker.process_direct_initial_job!(job_id) if dgii_creation_context[:dgii_route] == :direct
+      replacement = DgiiSendJob.find(job_id).document
+      res.set_data(replacement, { all: true, movimientos_viaje: true, dgii_send_job_id: true, dgii_print_mode: true })
+    end
     res
   ensure
     dgii_creation_context.clear
@@ -1848,13 +1853,20 @@ class CabeceraFactura < ApplicationRecord
     current_factura.is_ncf_modificado = true
     return set_error_response(res, current_factura.errors.to_a) unless current_factura.save!
 
-    # Procesar DGII
+    # The immutable payload must already include the original NCF reference.
+    res_reference = DocumentReference.create_reference(current_factura, nueva_factura)
+    return set_error_response(res, res_reference.get_msgs.to_a) unless res_reference.status_valid
+    nueva_factura.reload
+
+    pagos = current_factura.metodos_de_pago.map { |pago| { forma_pago: pago.forma_pago, monto: pago.monto } }
+    MetodoDePago.reemplazar!(nueva_factura, pagos) if pagos.any?
+
     res_dgii = procesar_dgii(nueva_factura, data_secuencias)
     return set_error_response(res, res_dgii.get_msgs.to_a) unless res_dgii.status_valid
 
-    # Crear referencia entre documentos
-    res_reference = DocumentReference.create_reference(current_factura, nueva_factura)
-    return set_error_response(res, res_reference.get_msgs.to_a) unless res_reference.status_valid
+    if !dgii_creation_context[:dgii_send_job_id]
+      current_factura.movimientos_viaje.find_each { |movimiento| movimiento.update!(cabecera_factura: nueva_factura) }
+    end
 
     # Actualizar secuencias
     res_update_secuencias = CabeceraFactura.update_secuencias(data_secuencias)
@@ -1862,7 +1874,11 @@ class CabeceraFactura < ApplicationRecord
 
     # Respuesta exitosa
     res.set_data(nueva_factura, { all: true, movimientos_viaje: true })
-    res.add_msg("#{tipo_factura_descripcion_origin} reemplazada correctamente.")
+    if dgii_creation_context[:dgii_send_job_id]
+      res.add_msg('El reemplazo quedó registrado para validación de DGII.')
+    else
+      res.add_msg("#{tipo_factura_descripcion_origin} reemplazada correctamente.")
+    end
     res
   end
 
@@ -1879,7 +1895,6 @@ class CabeceraFactura < ApplicationRecord
 
     # Duplicar dependencias
     nueva_factura.detalle_facturas  = duplicar_detalles(current_factura.detalle_facturas)
-    nueva_factura.movimientos_viaje = duplicar_movimientos(current_factura.movimientos_viaje)
 
     nueva_factura.otras_validaciones(params_for_secuencias, dgii_creation_context[:tipo_de_factura])
     nueva_factura
@@ -1889,14 +1904,6 @@ class CabeceraFactura < ApplicationRecord
     detalles.map do |detalle|
       nuevo = DetalleFactura.new
       nuevo.assign_attributes(detalle.attributes.except('id', 'cabecera_factura_id', 'created_at', 'updated_at'))
-      nuevo
-    end
-  end
-
-  private_class_method def self.duplicar_movimientos(movimientos)
-    movimientos.map do |movimiento|
-      nuevo = MovimientoViaje.new
-      nuevo.assign_attributes(movimiento.attributes.except('id', 'cabecera_factura_id', 'created_at', 'updated_at'))
       nuevo
     end
   end

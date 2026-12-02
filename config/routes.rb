@@ -9,20 +9,12 @@ Rails.application.routes.draw do
     resources :send_jobs, controller: 'dgii_send_jobs', only: [:index, :show] do
       member do
         get :find_xml
-        post :reconcile
-        post :retry
-        post :force_retry
-        post :finish_initial_wait
-        post :confirm_not_received
       end
       collection do
         get :operations
         post :socket_ticket
         post :pause
         post :resume
-        post :resume_transmissions
-        post :bulk_retry
-        post :bulk_force_retry
       end
     end
   end
