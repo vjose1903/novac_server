@@ -4,11 +4,11 @@ class MovimientosInventario < ApplicationRecord
 
   # --------------------------------------------------------------------------------------------------------------------------------
 
-  def self.movimientos_de_inventario(movimiento, operador, fecha_movimiento, accion, padre )
+  def self.movimientos_de_inventario(movimiento, operador, fecha_movimiento, accion, padre, user_id: nil)
     res = Response.new
 		MovimientosInventario.transaction do
 
-			articulo        = Articulo.find_by_id(movimiento["articulo_id"])
+			articulo        = Articulo.lock.find(movimiento["articulo_id"])
 			tipo_articulo   = articulo.tipo_articulo
       return res unless registra_movimiento_inventario?(articulo, tipo_articulo)
 
@@ -16,7 +16,7 @@ class MovimientosInventario < ApplicationRecord
       mov = 0 if vende_sin_inventario?(movimiento, mov)
       return inventario_insuficiente_response(res, articulo) if salida_sin_existencia?(operador, mov)
 
-      movimientos_inventario = build_movimiento_inventario(movimiento, operador, fecha_movimiento, accion, padre)
+      movimientos_inventario = build_movimiento_inventario(movimiento, operador, fecha_movimiento, accion, padre, user_id)
       unless movimientos_inventario.save!
         res.add_msgs(movimientos_inventario.errors.to_a)
         res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -59,9 +59,9 @@ class MovimientosInventario < ApplicationRecord
     res
   end
 
-  private_class_method def self.build_movimiento_inventario(movimiento, operador, fecha_movimiento, accion, padre)
+  private_class_method def self.build_movimiento_inventario(movimiento, operador, fecha_movimiento, accion, padre, user_id)
     movimientos_inventario                          = MovimientosInventario.new
-    movimientos_inventario.user_id                  = get_current_user["id"]
+    movimientos_inventario.user_id                  = user_id || get_current_user["id"]
     movimientos_inventario.articulo_id              = movimiento["articulo_id"]
     movimientos_inventario.cantidad                 = movimiento["cantidad"]
     movimientos_inventario.cantidad_en_unidades     = movimiento["cantidad_en_unidades"]

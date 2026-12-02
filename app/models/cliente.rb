@@ -205,22 +205,25 @@ class Cliente < ApplicationRecord
   def self.calculate_balance_cliente(id, totalFactura, operacion, ignoreMontoMayor=false)
     res = Response.new
 
-    cliente          = Cliente.find_by_id(id)
-    balance          = cliente.balance.nil? ? 0 : cliente.balance
-
-    if monto_mayor_al_balance?(operacion, totalFactura, balance, ignoreMontoMayor)
-      res.add_msg('El monto ingresado es mayor al balance del cliente')
+    cliente = Cliente.find_by(id: id)
+    unless cliente
+      res.add_msg('No se encontró el cliente para ajustar el balance.')
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
 
-    cliente.balance = nuevo_balance_cliente(balance, totalFactura, operacion)
-
-    cliente.valid?
-
-    if !cliente.errors.empty? || !cliente.save!
-      res.add_msgs(cliente.errors.to_a)
-      res.set_status(HTTP_STATUS_CODE[:conflict])
+    cliente.with_lock do
+      balance = cliente.balance || 0
+      if monto_mayor_al_balance?(operacion, totalFactura, balance, ignoreMontoMayor)
+        res.add_msg('El monto ingresado es mayor al balance del cliente')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      else
+        cliente.balance = nuevo_balance_cliente(balance, totalFactura, operacion)
+        unless cliente.save
+          res.add_msgs(cliente.errors.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+        end
+      end
     end
 
     return res

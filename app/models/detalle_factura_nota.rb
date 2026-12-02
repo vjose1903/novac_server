@@ -117,7 +117,8 @@ class DetalleFacturaNota < ApplicationRecord
       fecha            = self.factura_aplicada.nota.fecha_equivalente
       accion           = "devolución de #{TiposNotas.get_tipo(self.tipo_factura_id)}"
 
-      res_valid        = MovimientosInventario.movimientos_de_inventario(self, operador, fecha, accion, self.factura_aplicada.nota )
+      res_valid        = MovimientosInventario.movimientos_de_inventario(self, operador, fecha, accion, factura_aplicada.nota,
+        user_id: factura_aplicada.nota.user_id)
 
       unless res_valid.status_valid
         res.add_msgs(res_valid.get_msgs.to_a)

@@ -51,12 +51,18 @@ class CabeceraFactura < ApplicationRecord
 
   def fecha_equivalente_no_modificable_despues_dgii
     return unless fecha_equivalente_changed?
-    return unless serie == SerieFactura.electronica && is_aceptada.to_s.downcase == 'aceptado'
+    return unless fiscal_document_locked?
 
-    errors.add(:fecha_equivalente, 'no puede modificarse en una factura electrónica aceptada por DGII.')
+    errors.add(:fecha_equivalente, 'no puede modificarse después de reservar el envío a DGII.')
   end
 
   public
+
+  def fiscal_document_locked?
+    serie == SerieFactura.electronica &&
+      (dgii_send_job.present? || dgii_fiscal_status.present? ||
+        ['aceptado', 'aceptado condicional', 'rechazado'].include?(is_aceptada.to_s.strip.downcase))
+  end
 
   # ===================================================================================================================================================
 
@@ -827,6 +833,12 @@ class CabeceraFactura < ApplicationRecord
   def verificateCanUpdateViaje()
     res                = Response.new
     res_pagos          = self.verificateFacturaHasPagos
+      return set_error_response(res, 'La factura ya no está activa.') unless factura.estado
+
+      if factura.fiscal_document_locked?
+        return set_error_response(res, 'La factura tiene un envío fiscal registrado. Use una nota para corregirla.')
+      end
+
     ha_recibido_pagos  = res_pagos.get_data
 
     res.set_data({is_viaje: self.is_viaje, can_update: !ha_recibido_pagos})
@@ -886,13 +898,14 @@ class CabeceraFactura < ApplicationRecord
   def self.updateFactura(params)
     res                    = Response.new
     CabeceraFactura.transaction do
-      res_validado         = verificate_can_update_factura(params[:id])
+      factura_original = CabeceraFactura.find_by(id: params[:id])
+      Cliente.lock.find_by(id: factura_original.cliente_id) if factura_original&.cliente_id
+      factura_original&.reload(lock: true)
+      res_validado = verificate_can_update_factura(params[:id])
 
       if res_validado.status_valid
 
         factura_nueva      = params
-
-        factura_original   = CabeceraFactura.find_by_id(params[:id])
 
         if factura_original.condicion == 'Crédito'
           calculo_para_balancear_cliente  = factura_nueva['total_factura'] - factura_original.total_factura
@@ -950,7 +963,7 @@ class CabeceraFactura < ApplicationRecord
         res.set_status(HTTP_STATUS_CODE[:conflict])
       end
 
-      raise ActiveRecord::Rollback if !factura_original.errors.empty? || !res.status_valid
+      raise ActiveRecord::Rollback if !res.status_valid || factura_original&.errors&.any?
     end
 
     return res
@@ -1570,10 +1583,24 @@ class CabeceraFactura < ApplicationRecord
   end
 
   # ====================================================================================================
-  def self.payFactura(factura_id, recibo, is_pago_total = false)
+  def disponible_para_recibo?
+    return false unless estado
+    return false if dgii_fiscal_status == 'rejected'
+
+    # A replacement still depends on DGII and may restore its original invoice.
+    !document_reference_as_referenced || !dgii_send_job ||
+      %w[accepted accepted_conditional].include?(dgii_fiscal_status)
+  end
+
+  def self.payFactura(factura_id, recibo, is_pago_total = false, for_receipt: false)
     res               = Response.new
     CabeceraFactura.transaction do
-      factura_a_pagar   = CabeceraFactura.find_by_id(factura_id)
+      factura_a_pagar = CabeceraFactura.lock.find_by(id: factura_id)
+      if factura_a_pagar.nil? || (for_receipt && !factura_a_pagar.disponible_para_recibo?)
+        res.add_msg('La factura ya no está disponible para recibir pagos.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback
+      end
       newBalance                          = factura_a_pagar['balance'] - recibo['deposito']
       is_pago_total                       = is_pago_total ? is_pago_total : newBalance < 1 || recibo['deposito'] == factura_a_pagar['balance']
 
@@ -1595,56 +1622,57 @@ class CabeceraFactura < ApplicationRecord
 
   # =====================================================================================================================
   def self.delete_documentos(params)
-    res                 = Response.new
-    res_valid           = Response.new
+    res = Response.new
+    action = params[:tipo].to_s
+    return set_error_response(res, 'Tipo de anulación no válido.') unless %w[anular delete].include?(action)
 
-    ids                 = params[:ids].split(',').map(&:to_i)
-    documentos          = CabeceraFactura.where(id: ids).includes(CabeceraFactura.models_includes)
-    obj_deleted         = { success: [], error: [] }.with_indifferent_access
+    ids = params[:ids].to_s.split(',').map(&:to_i)
+    result = { success: [], error: [] }
+    CabeceraFactura.where(id: ids).find_each do |documento|
+      applied = false
+      CabeceraFactura.transaction do
+        # Balance adjustments in receipts and notes lock the client first.
+        Cliente.lock.find_by(id: documento.cliente_id) if documento.cliente_id
+        documento.reload(lock: true)
+        pending_job = documento.dgii_send_job
+        fiscal_reference = action == 'delete' &&
+          (documento.document_reference_as_origin.present? || documento.document_reference_as_referenced.present?)
+        pending_notes = documento.facturas_aplicadas.joins(:nota)
+          .where(notas: { dgii_send_status: DgiiSendJob::BLOCKING_STATUSES }).exists?
+        if !documento.estado || fiscal_reference || pending_notes ||
+            (pending_job && (DgiiSendJob::BLOCKING_STATUSES.include?(pending_job.status) || action == 'delete'))
+          raise ActiveRecord::Rollback
+        end
 
-    documentos.each do | documento |
-      success_deleted   = true
-
-      if documento.tipo != TiposFacturasDescripcion.cotizacion && documento.tipo != TiposFacturasDescripcion.compra.downcase && documento.condicion == "Crédito" || documento.is_viaje
-        res_valid       = Cliente.calculate_balance_cliente(documento.cliente_id, documento.total_factura, "-")
-      end
-
-      if res_valid.status_valid
+        if (documento.tipo != TiposFacturasDescripcion.cotizacion &&
+            documento.tipo != TiposFacturasDescripcion.compra.downcase && documento.condicion == 'Crédito') || documento.is_viaje
+          balance = Cliente.calculate_balance_cliente(documento.cliente_id, documento.total_factura, '-')
+          raise ActiveRecord::Rollback unless balance.status_valid
+        end
+          documento.destroy!
 
         if documento.tipo != TiposFacturasDescripcion.cotizacion
-          res_valid     = DetalleFactura.proceso_borrar_detalles(documento)
+          details = DetalleFactura.proceso_borrar_detalles(documento)
+          raise ActiveRecord::Rollback unless details.status_valid
         end
-
-        if params[:tipo] == 'anular'
-          CabeceraFactura.transaction do
-            if documento.is_viaje
-              documento.movimientos_viaje.to_a.each(&:destroy!)
-              documento.is_viaje = false
-              documento.fecha_viaje = nil
-            end
-            documento.estado = false
-            documento.save!
+      result[applied ? :success : :error] << documento
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed
+      result[:error] << documento
+        if action == 'anular'
+          if documento.is_viaje
+            documento.movimientos_viaje.to_a.each(&:destroy!)
+            documento.assign_attributes(is_viaje: false, fecha_viaje: nil)
           end
-          success_deleted = false unless documento.persisted? && !documento.estado
-
-        elsif params[:tipo] == 'delete'
-          success_deleted   = false unless documento.destroy
-        end
-
-        if success_deleted
+          documento.update!(estado: false)
         else
         end
-        type                = success_deleted ? 'success' : 'error'
-        obj_deleted[type].push(documento)
-
-      else
-        obj_deleted[:error].push(documento)
+        applied = true
       end
 
     end
 
-    res.set_data(obj_deleted)
-    return res
+    res.set_data(result)
+    res
   end
 
   # ---------------------------------------------------------------------------------------------------------------------
@@ -1674,7 +1702,11 @@ class CabeceraFactura < ApplicationRecord
   def self.calculateNextBalanceFactura(id, monto_recibido)
     res = Response.new
 
-      factura                     = CabeceraFactura.find_by_id(id)
+      factura = CabeceraFactura.find_by(id: id)
+      unless factura&.disponible_para_recibo?
+        return set_error_response(res, 'La factura ya no está disponible para recibir pagos.')
+      end
+
       balance                     = factura.balance
 
       if monto_recibido.to_f > balance
@@ -1719,7 +1751,7 @@ class CabeceraFactura < ApplicationRecord
     res               = Response.new
     operador          = factura_aplicada.tipo_nota == TiposNotas.credito ? '+' : '-'
 
-    self.balance      = eval "#{self.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !self.is_contado || self.is_viaje
+    self.balance      = eval "#{self.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !self.is_contado || (self.is_viaje && !self.pagada)
     self.estado       = true
     self.tiene_nota   = self.facturas_aplicadas.any? { |factura_ap| factura_ap.id != factura_aplicada.id && factura_ap.nota.estado }
 

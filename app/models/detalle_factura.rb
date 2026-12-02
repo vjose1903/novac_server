@@ -101,12 +101,12 @@ class DetalleFactura < ApplicationRecord
   # ===================================================================================================================================================
   def self.anular_detalles(detalle, documento)
     res              = Response.new
-    articulo         = detalle.articulo
+    articulo         = Articulo.lock.find(detalle.articulo_id)
     operacion        = documento.tipo == TiposFacturasDescripcion.compra.downcase ? '-' : '+'
 
     mov              = eval "#{articulo.existencia} #{operacion} #{detalle.cantidad_en_unidades.to_f}"
 
-    if articulo.update({ existencia: mov }) && !detalle.destroy
+    unless articulo.update(existencia: mov) && detalle.destroy
       res.add_msgs(articulo.errors.to_a)
       res.add_msgs(detalle.errors.to_a)
       res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -136,8 +136,9 @@ class DetalleFactura < ApplicationRecord
   def self.proceso_borrar_detalles(documento)
 
     documento.detalle_facturas.each do |detalle|
-      DetalleFactura.anular_detalles(detalle, documento)
+      result = anular_detalles(detalle, documento)
+      return result unless result.status_valid
     end
-
+    Response.new
   end
 end
