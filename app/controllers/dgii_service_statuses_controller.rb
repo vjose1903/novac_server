@@ -1,6 +1,12 @@
 class DgiiServiceStatusesController < ApplicationController
+  rescue_from DgiiServiceStatusService::UpstreamError do |error|
+    status = error.is_a?(DgiiServiceStatusService::MissingApiKey) ? :service_unavailable : :bad_gateway
+    Rails.logger.warn("DGII service status: #{error.message}")
+    render json: { msg: "No se pudo obtener el estatus de los servicios DGII." }, status: status
+  end
+
   def index
-    render_data(DgiiServiceStatusService.new.obtener_estatus)
+    render_data(DgiiServiceStatus.normalize_services(DgiiServiceStatusService.new.obtener_estatus))
   end
 
   def maintenance_windows
@@ -28,10 +34,5 @@ class DgiiServiceStatusesController < ApplicationController
 
   def render_data(data)
     render json: { data: data }, status: :ok
-  rescue DgiiServiceStatusService::MissingApiKey => error
-    render json: { msg: error.message }, status: :service_unavailable
-  rescue DgiiServiceStatusService::UpstreamError => error
-    Rails.logger.warn("DGII service status: #{error.message}")
-    render json: { msg: "No se pudo obtener el estatus de los servicios DGII." }, status: :bad_gateway
   end
 end

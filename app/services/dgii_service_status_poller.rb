@@ -4,6 +4,7 @@ class DgiiServiceStatusPoller
   INITIAL_POLL_DELAY_SECONDS = 1
 
   @mutex = Mutex.new
+  @refresh_mutex = Mutex.new
   @subscriber_count = 0
   @thread = nil
   @last_snapshot = nil
@@ -22,6 +23,24 @@ class DgiiServiceStatusPoller
 
     def last_snapshot
       @mutex.synchronize { @last_snapshot&.deep_dup }
+    end
+
+    # Invoice creation can refresh the persisted snapshot even without socket subscribers.
+    def refresh_snapshot
+      cached = DgiiWorkerControl.fresh_dgii_service_status_snapshot(max_age: POLL_INTERVAL_SECONDS.seconds)
+      return cached if cached
+      return DgiiWorkerControl.fresh_dgii_service_status_snapshot unless @refresh_mutex.try_lock
+
+      begin
+        payload = fetch_status
+        DgiiWorkerControl.store_dgii_service_status_snapshot!(payload)
+        payload
+      ensure
+        @refresh_mutex.unlock
+      end
+    rescue StandardError => error
+      Rails.logger.warn("DGII status snapshot cache failed: #{error.class}")
+      nil
     end
 
     private
@@ -55,7 +74,9 @@ class DgiiServiceStatusPoller
     end
 
     def broadcast_latest_status
-      payload = fetch_status
+      payload = refresh_snapshot
+      return unless payload
+
       @mutex.synchronize { @last_snapshot = payload }
       ActionCable.server.broadcast(STREAM, payload)
     rescue StandardError => error
@@ -64,17 +85,10 @@ class DgiiServiceStatusPoller
 
     def fetch_status
       response = DgiiServiceStatusService.new.obtener_estatus
-      services = if response.is_a?(Array)
-        response
-      elsif response.is_a?(Hash)
-        response["data"] || response["Data"] || []
-      else
-        []
-      end
-
+      services = DgiiServiceStatus.normalize_services(response)
       state = if services.empty?
         "unknown"
-      elsif services.all? { |service| service_status(service).to_s.casecmp?("disponible") }
+      elsif services.all? { |service| service[:estatus].casecmp?("disponible") }
         "available"
       else
         "degraded"
@@ -83,22 +97,16 @@ class DgiiServiceStatusPoller
       {
         status: state,
         services: services,
-        checked_at: Time.current.iso8601
+        checked_at: Time.current.utc.iso8601(3)
       }
     rescue StandardError => error
       Rails.logger.warn("DGII status poll failed: #{error.class}: #{error.message}")
       {
         status: "unknown",
         services: [],
-        checked_at: Time.current.iso8601,
+        checked_at: Time.current.utc.iso8601(3),
         error_message: "No fue posible consultar el estado de los servicios DGII."
       }
-    end
-
-    def service_status(service)
-      return "" unless service.is_a?(Hash)
-
-      service["estatus"] || service["status"] || service["Estatus"] || ""
     end
   end
 end

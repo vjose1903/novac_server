@@ -3,6 +3,35 @@ class DgiiWorkerControl < ApplicationRecord
   CIRCUIT_WINDOW = 25.minutes
   CIRCUIT_COOLDOWN = 10.minutes
 
+  def self.store_dgii_service_status_snapshot!(snapshot)
+    return false unless column_names.include?('dgii_service_status_snapshot')
+
+    control = current
+    control.with_lock do
+      previous = control.dgii_service_status_snapshot
+      previous_at = (Time.iso8601(previous['checked_at'].to_s) rescue nil) if previous.is_a?(Hash)
+      checked_at = Time.iso8601(snapshot[:checked_at].to_s)
+      next false if previous_at && previous_at > checked_at && previous_at <= Time.current + 30.seconds
+
+      control.update_column(:dgii_service_status_snapshot, snapshot)
+    end
+  end
+
+  def self.fresh_dgii_service_status_snapshot(now = Time.current, max_age: nil)
+    return unless column_names.include?('dgii_service_status_snapshot')
+
+    snapshot = where(id: 1).pick(:dgii_service_status_snapshot)
+    return unless snapshot.is_a?(Hash)
+
+    checked_at = Time.iso8601(snapshot['checked_at'].to_s)
+    max_age ||= [DgiiServiceStatusPoller::POLL_INTERVAL_SECONDS * 2, 120].max.seconds
+    return if checked_at < now - max_age || checked_at > now + 30.seconds
+
+    snapshot.with_indifferent_access
+  rescue ArgumentError, TypeError
+    nil
+  end
+
   def self.current
     find_or_create_by!(id: 1)
   end

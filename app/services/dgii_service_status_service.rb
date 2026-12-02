@@ -36,6 +36,7 @@ class DgiiServiceStatusService
     request["Authorization"] = "Apikey #{api_key}"
 
     response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT) do |http|
+      http.max_retries = 0
       http.request(request)
     end
     raise UpstreamError, "DGII respondió HTTP #{response.code}." unless response.is_a?(Net::HTTPSuccess)
