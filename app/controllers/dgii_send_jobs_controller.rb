@@ -361,6 +361,7 @@ class DgiiSendJobsController < ApplicationController
       document_type: job.document_type,
       document_id: job.document_id,
       numero_comprobante: job.encf || job.payload['numero_comprobante'] || job.payload[:numero_comprobante],
+      fecha_equivalente: document&.fecha_equivalente,
       status: job.status,
       stage: job.stage,
       estado: document&.estado,
