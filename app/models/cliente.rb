@@ -88,6 +88,11 @@ class Cliente < ApplicationRecord
         }
 
         if res.status_valid && cliente.save!
+          if params.key?(:imagen)
+            image = params[:imagen]
+            cliente.update!(imagen: image.nil? ? nil : Imagen.create!(ImageUpload.new(image).record_attributes(cliente)))
+          end
+
           res.set_data(cliente, {all: true})
 
           action = params[:id] ? 'actualizado' : 'creado'
@@ -105,6 +110,10 @@ class Cliente < ApplicationRecord
     end
 
     return res
+  rescue ImageUpload::Invalid => error
+    res.add_msg(error.message)
+    res.set_status(:unprocessable_entity)
+    res
   end
 
 

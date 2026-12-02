@@ -22,16 +22,17 @@ class ImagenesController < ApplicationController
     imagen = @file_image
     return head :not_found unless imagen
 
+    public_cache = imagen.origen_img_type != 'Cliente'
     file_path = File.join(IMAGES_PATH, imagen.file_name)
-    return send_file file_path, type: image_content_type(imagen.file_name), disposition: 'inline' if File.file?(file_path)
+    return send_file file_path, type: image_content_type(imagen.file_name), disposition: 'inline' if public_cache && File.file?(file_path)
 
     if imagen.base_64.present?
       content_type, encoded_data = imagen.base_64.split(',', 2)
       return head :unprocessable_entity unless encoded_data.present?
 
       mime_type = content_type.to_s.delete_prefix('data:').split(';').first
-      enqueue_file_restore(imagen)
-      return send_data Base64.decode64(encoded_data), type: mime_type.presence || image_content_type(imagen.file_name)
+      enqueue_file_restore(imagen) if public_cache
+      return send_data Base64.decode64(encoded_data), type: mime_type.presence || image_content_type(imagen.file_name), disposition: 'inline'
     end
 
     head :not_found
