@@ -1,6 +1,7 @@
 class DgiiSendJobsController < ApplicationController
-  before_action :authorize_read_access!, only: [:index, :show, :operations, :find_xml, :socket_ticket]
-  before_action :authorize_operations_access!, only: [:pause, :resume]
+  before_action :authorize_read_all_access!, only: [:index, :operations, :socket_ticket]
+  before_action :authorize_read_one_access!, only: [:show, :find_xml]
+  before_action :authorize_worker_access!, only: [:pause, :resume]
   before_action :set_job, only: [:show, :find_xml]
 
   def operations
@@ -330,22 +331,30 @@ class DgiiSendJobsController < ApplicationController
 
   private
 
-  def authorize_read_access!
-    return if has_any_dgii_permission?(%w[factura_venta nota_credito nota_debito secuencia_comprobante])
+  def authorize_read_all_access!
+    return if has_dgii_action_permission?('read_all')
 
     render json: { msg: ['No tienes permiso para consultar los envíos de facturación electrónica.'] }, status: :forbidden
   end
 
-  def authorize_operations_access!
-    return if has_any_dgii_permission?(%w[secuencia_comprobante])
+  def authorize_read_one_access!
+    return if has_dgii_action_permission?('read_one')
 
-    render json: { msg: ['No tienes permiso para operar la cola de envíos DGII.'] }, status: :forbidden
+    render json: { msg: ['No tienes permiso para consultar este envío de facturación electrónica.'] }, status: :forbidden
   end
 
-  def has_any_dgii_permission?(permissions)
+  def authorize_worker_access!
+    return if has_dgii_action_permission?('manage_worker')
+
+    render json: { msg: ['No tienes permiso para administrar la cola de envíos DGII.'] }, status: :forbidden
+  end
+
+  def has_dgii_action_permission?(action)
     return false unless current_user
 
-    permissions.any? { |permission| current_user.verificateHasPermiso(permission).status_valid }
+    current_user.roles_permisos_acciones
+      .joins(permiso_accion: [:permiso, :accion])
+      .exists?(permisos: { descripcion: 'dgii_send_jobs' }, acciones: { descripcion: action })
   end
 
   def set_job

@@ -14,8 +14,11 @@ class DgiiSendJobsChannel < ApplicationCable::Channel
   private
 
   def authorized_to_read?
-    %w[factura_venta nota_credito nota_debito secuencia_comprobante].any? do |permission|
-      connection.current_user.verificateHasPermiso(permission).status_valid
-    end
+    user = connection.current_user
+    return false unless user
+
+    user.roles_permisos_acciones
+      .joins(permiso_accion: [:permiso, :accion])
+      .exists?(permisos: { descripcion: 'dgii_send_jobs' }, acciones: { descripcion: 'read_all' })
   end
 end
