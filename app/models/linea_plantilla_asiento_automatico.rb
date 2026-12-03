@@ -90,6 +90,12 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       return 'cuenta_por_cobrar'
     end
 
+    if %w[factura_compra factura_compra_credito_extranjera].include?(evento) && ambito == 'documento' &&
+       lado == 'credito' && importe_key == 'total' && selector_tipo == 'entidad_configurada' &&
+       selector_entidad == 'suplidor' && selector_key == 'pagar'
+      return 'cuenta_por_pagar'
+    end
+
     if evento == 'recibo_ingreso' && ambito == 'aplicacion' &&
        selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_cobrar'
       return 'cuenta_por_cobrar'
@@ -137,6 +143,8 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       { 'banco_deposito' => 'debito', 'cuenta_contrapartida_deposito' => 'credito' }.fetch(rol)
     elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) && rol == 'inventario'
       'debito'
+    elsif rol == 'cuenta_por_pagar' && %w[factura_compra factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key)
+      'credito'
     elsif rol == 'cuenta_por_cobrar' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
       'credito'
     elsif plantilla_asiento_automatico&.key == 'conduce_independiente_costo_diferido'
@@ -177,6 +185,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:lado, 'debe ser débito para evidenciar el inventario adquirido.') unless lado == 'debito'
       errors.add(:importe_key, 'debe ser valor_funcional del movimiento WAC de compra.') unless importe_key == 'valor_funcional'
       errors.add(:omitir_si_cero, 'debe estar activo para omitir servicios y líneas sin entrada WAC.') unless omitir_si_cero == true
+    end
+    if %w[factura_compra factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) &&
+       selector_tipo == 'entidad_configurada' && selector_entidad == 'suplidor' && selector_key == 'pagar'
+      errors.add(:ambito, 'debe ser documento para conservar la cuenta por pagar de la factura.') unless ambito == 'documento'
+      errors.add(:lado, 'debe ser crédito para reconocer la obligación con el suplidor.') unless lado == 'credito'
+      errors.add(:importe_key, 'debe ser total para conservar el saldo histórico de la obligación.') unless importe_key == 'total'
+      errors.add(:omitir_si_cero, 'debe permanecer desactivado para conservar la obligación completa.') unless omitir_si_cero == false
     end
     if ambito == 'detalle' && selector_tipo == 'entidad_configurada' && selector_entidad != 'articulo'
       errors.add(:selector_entidad, 'debe ser artículo para líneas por detalle.')

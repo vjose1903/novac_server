@@ -269,6 +269,16 @@ class PlantillaAsientoAutomatico < ApplicationRecord
           linea.selector_tipo == 'entidad_configurada' && linea.selector_entidad == 'articulo' &&
           linea.selector_key == 'inventario'
       end
+      if %w[factura_compra factura_compra_credito_extranjera].include?(key)
+        cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar' }
+        errores << 'La plantilla de compra a crédito debe conservar exactamente una línea de crédito total a la cuenta configurada del suplidor.' unless
+          cxp.one? && cxp.first.ambito == 'documento' && cxp.first.lado == 'credito' &&
+          cxp.first.importe_key == 'total' && cxp.first.omitir_si_cero == false &&
+          cxp.first.selector_tipo == 'entidad_configurada' && cxp.first.selector_entidad == 'suplidor' &&
+          cxp.first.selector_key == 'pagar' && cxp.first.cuenta_contable_id.nil? &&
+          cxp.first.configuracion_entidad_cuenta&.entidad == 'suplidor' &&
+          cxp.first.configuracion_entidad_cuenta&.key == 'pagar'
+      end
     end
 
     errores.uniq

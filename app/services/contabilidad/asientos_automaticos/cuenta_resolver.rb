@@ -26,6 +26,13 @@ module Contabilidad
         unless cuenta&.estado && !cuenta.is_control && cuenta.cuenta_control_id.present?
           raise CuentaNoResueltaError, "No se resolvió una cuenta auxiliar activa para la línea #{linea.orden}."
         end
+        if linea.rol_contable_semantico == 'cuenta_por_pagar'
+          control = cuenta.cuenta_control
+          unless cuenta.tipo == 'R' && cuenta.origen == 'C' && cuenta.grupo_cuenta&.grupo.to_i == 2 &&
+              control&.estado? && control.is_control == true && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La cuenta por pagar del suplidor debe ser una auxiliar real de crédito del grupo 2 con cuenta control activa.'
+          end
+        end
 
         { cuenta: cuenta, entidad_cuenta: entidad_cuenta, cuenta_comun: cuenta_comun == true || entidad_cuenta&.is_comun == true }
       end
