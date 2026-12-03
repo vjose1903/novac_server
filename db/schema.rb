@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_27_170000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -141,6 +141,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_170000) do
     t.index ["suplidor_id"], name: "index_cabecera_facturas_on_suplidor_id"
     t.index ["tipo_factura_id"], name: "index_cabecera_facturas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_cabecera_facturas_on_user_id"
+    t.string "dgii_send_status"
+    t.string "dgii_fiscal_status"
+    t.string "dgii_sequence_status"
+    t.boolean "dgii_contingency", default: false, null: false
   end
 
   create_table "cabezas_asientos_contables", force: :cascade do |t|
@@ -1248,6 +1252,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_170000) do
     t.index ["anulada_por_id"], name: "index_notas_on_anulada_por_id"
     t.index ["tipo_factura_id"], name: "index_notas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_notas_on_user_id"
+    t.string "dgii_send_status"
+    t.string "dgii_fiscal_status"
+    t.string "dgii_sequence_status"
+    t.boolean "dgii_contingency", default: false, null: false
   end
 
   create_table "pago_factura_detalles", force: :cascade do |t|
@@ -1683,6 +1691,85 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_170000) do
     t.index ["user_id"], name: "index_movimientos_inventario_valorizados_on_user_id"
   end
 
+  create_table "dgii_send_job_attempts", force: :cascade do |t|
+    t.bigint "dgii_send_job_id", null: false
+    t.integer "attempt_number", null: false
+    t.string "stage", null: false
+    t.string "status", default: "in_progress", null: false
+    t.string "fiscal_status"
+    t.string "track_id"
+    t.string "request_id"
+    t.string "error_code"
+    t.text "error_message"
+    t.datetime "started_at", null: false
+    t.datetime "finished_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "transmission_started_at"
+    t.index ["dgii_send_job_id", "attempt_number"], name: "index_dgii_send_job_attempts_unique_number", unique: true
+    t.index ["dgii_send_job_id"], name: "index_dgii_send_job_attempts_on_dgii_send_job_id"
+    t.index ["track_id"], name: "index_dgii_send_job_attempts_on_track_id"
+  end
+
+  create_table "dgii_send_jobs", force: :cascade do |t|
+    t.string "document_type", null: false
+    t.bigint "document_id", null: false
+    t.jsonb "payload", default: {}, null: false
+    t.jsonb "prepared_payload", default: {}, null: false
+    t.string "status", default: "queued", null: false
+    t.string "stage", default: "preparing", null: false
+    t.string "fiscal_status"
+    t.string "sequence_status", default: "reserved", null: false
+    t.string "customer_delivery_status", default: "pending", null: false
+    t.datetime "customer_delivery_started_at"
+    t.datetime "customer_delivery_completed_at"
+    t.text "signed_xml_ciphertext"
+    t.text "signed_extended_xml_ciphertext"
+    t.string "signed_xml_sha256"
+    t.string "track_id"
+    t.jsonb "track_ids", default: [], null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "next_attempt_at"
+    t.datetime "lease_expires_at"
+    t.string "lease_token"
+    t.string "last_error_code"
+    t.text "last_error_message"
+    t.datetime "last_attempt_at"
+    t.datetime "resolved_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.string "encf"
+    t.integer "reconciliation_attempts", default: 0, null: false
+    t.string "drive_archive_status", default: "not_required", null: false
+    t.integer "drive_archive_attempts", default: 0, null: false
+    t.datetime "drive_archive_next_attempt_at"
+    t.datetime "drive_archive_started_at"
+    t.datetime "drive_archive_completed_at"
+    t.text "drive_archive_last_error"
+    t.index ["document_type", "document_id"], name: "index_dgii_send_jobs_on_document_type_and_document_id", unique: true
+    t.index ["drive_archive_status", "drive_archive_next_attempt_at", "id"], name: "index_dgii_send_jobs_for_drive_archive"
+    t.index ["encf"], name: "index_dgii_send_jobs_unique_encf", unique: true, where: "(encf IS NOT NULL)"
+    t.index ["lease_expires_at"], name: "index_dgii_send_jobs_on_lease_expires_at"
+    t.index ["status", "next_attempt_at", "created_at"], name: "index_dgii_send_jobs_for_worker"
+    t.index ["track_id"], name: "index_dgii_send_jobs_on_track_id"
+    t.check_constraint "sequence_status::text = ANY (ARRAY['reserved'::character varying, 'unused'::character varying, 'used'::character varying, 'unknown'::character varying]::text[])", name: "dgii_send_jobs_sequence_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sending'::character varying, 'sent_pending_validation'::character varying, 'accepted'::character varying, 'accepted_conditional'::character varying, 'rejected'::character varying, 'unknown'::character varying, 'needs_review'::character varying]::text[])", name: "dgii_send_jobs_status_check"
+  end
+
+  create_table "dgii_worker_controls", force: :cascade do |t|
+    t.boolean "paused", default: false, null: false
+    t.string "pause_reason"
+    t.datetime "heartbeat_at"
+    t.integer "circuit_failures", default: 0, null: false
+    t.datetime "circuit_failure_since"
+    t.datetime "circuit_open_until"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.jsonb "dgii_service_status_snapshot"
+    t.boolean "dgii_contingency_mode", default: false, null: false
+    t.datetime "dgii_queue_drained_at"
+  end
+
   add_foreign_key "articulos", "imagenes"
   add_foreign_key "articulos", "tipo_articulos"
   add_foreign_key "apertura_inventarios", "users", column: "user_aprobador_id"
@@ -1854,6 +1941,23 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_27_170000) do
   add_foreign_key "users", "imagenes"
   add_foreign_key "vehiculos", "users"
   add_foreign_key "notas", "users", column: "anulada_por_id"
+  add_foreign_key "cabezas_asientos_contables", "periodos_fiscales", column: "periodo_fiscal_id"
+  add_foreign_key "categorias_entidades_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "cheques", "cuentas_bancarias", column: "cuenta_bancaria_id"
+  add_foreign_key "cierre_cuentas", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "cierre_cuentas", "periodos_fiscales", column: "periodo_fiscal_id"
+  add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "cuentas_bancarias", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "cuentas_bancarias", "tipo_cuentas_bancarias", column: "tipo_cuenta_bancaria_id"
+  add_foreign_key "cuentas_contables", "grupos_de_cuentas", column: "grupo_cuenta_id"
+  add_foreign_key "depositos", "cuentas_bancarias", column: "cuenta_bancaria_id"
+  add_foreign_key "detalles_asientos_contables", "cabezas_asientos_contables", column: "cabeza_asiento_contable_id"
+  add_foreign_key "detalles_periodos_fiscales", "periodos_fiscales", column: "periodo_fiscal_id"
+  add_foreign_key "dgii_send_job_attempts", "dgii_send_jobs"
+  add_foreign_key "entidad_cuentas_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "entidad_cuentas_contables", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "tipo_articulo_cuentas_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
 
-  add_check_constraint "movimientos_inventario_valorizados", "direccion IN ('entrada', 'salida')", name: "chk_mov_inv_valorizados_direccion"
 end

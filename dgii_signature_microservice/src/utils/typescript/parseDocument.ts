@@ -29,6 +29,11 @@ export class ParseDocument {
   private detallesClass: Detalles;
 
   private document: FacturaI | NotaI;
+  private appliedTestEcfExpiry?: string;
+
+  get testEcfSequenceExpiry(): string | undefined {
+    return this.appliedTestEcfExpiry;
+  }
 
   constructor(document: FacturaI | NotaI) {
     this.document = document;
@@ -81,6 +86,27 @@ export class ParseDocument {
 
   get isProd() {
     return this.env == ENVIRONMENT.PROD;
+  }
+
+  private readTestEcfSequenceExpiry(): string | undefined {
+    if (this.env !== ENVIRONMENT.DEV || this.environment.NODE_ENV !== 'development') return;
+
+    const configured = this.environment.fecha_validez_valor_fiscal_testecf?.trim();
+    if (!configured) return;
+
+    const parts = /^(\d{2})-(\d{2})-(\d{4})$/.exec(configured);
+    if (parts) {
+      const [, month, day, year] = parts;
+      const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+      if (date.getUTCFullYear() === Number(year) && date.getUTCMonth() + 1 === Number(month) &&
+          date.getUTCDate() === Number(day)) {
+        return `${day}-${month}-${year}`;
+      }
+    }
+
+    throw Object.assign(new Error('fecha_validez_valor_fiscal_testecf requiere una fecha válida en formato MM-DD-YYYY.'), {
+      code: 'DGII_TESTECF_EXPIRY_INVALID',
+    });
   }
 
   get fecha_emision() {
@@ -303,9 +329,10 @@ export class ParseDocument {
 
     if (!no_fecha_vencimiento.map(tipo => tipo.toString()).includes(this.document.TipoeCF.toString())) {
       if (this.isFactura) {
-        const fecha_vencimiento_secuencia = hasValue(this.document.fecha_valida)
+        this.appliedTestEcfExpiry = this.readTestEcfSequenceExpiry();
+        const fecha_vencimiento_secuencia = this.appliedTestEcfExpiry ?? (hasValue(this.document.fecha_valida)
           ? DateUtils.format({ date: this.document.fecha_valida, dateFormat: 'DD-MM-YYYY' })
-          : DateUtils.getLastDayOfYear({ format: 'DD-MM-YYYY' });
+          : DateUtils.getLastDayOfYear({ format: 'DD-MM-YYYY' }));
 
         document_parsed.ECF.Encabezado.IdDoc.FechaVencimientoSecuencia = fecha_vencimiento_secuencia;
         document_parsed.ECF.Encabezado.IdDoc.TerminoPago = `${this.document.cliente?.limite_credito} días`;

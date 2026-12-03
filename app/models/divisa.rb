@@ -30,11 +30,22 @@ class Divisa < ApplicationRecord
       divisa.valid?
 
       if divisa.errors.empty?
-        dependencias              = [{ modelo: Imagen, key_object: 'imagenes', padre: divisa }]
-
-        res = crear_actualizar_dependencias(dependencias, params, false) { | key_object, dependencia_data |
-          divisa.imagenes         = dependencia_data if key_object == 'imagenes'
-        }
+        if params.key?(:imagen)
+          image = params[:imagen]
+          if image.nil?
+            divisa.imagenes = []
+          else
+            record = divisa.imagenes.first || divisa.imagenes.build
+            record.assign_attributes(ImageUpload.new(image).record_attributes(divisa))
+            record.save! if record.persisted?
+            divisa.imagenes = [record]
+          end
+        else
+          dependencias = [{ modelo: Imagen, key_object: 'imagenes', padre: divisa }]
+          res = crear_actualizar_dependencias(dependencias, params, false) { |key_object, dependencia_data |
+            divisa.imagenes = dependencia_data if key_object == 'imagenes'
+          }
+        end
 
         if res.status_valid && divisa.errors.empty? && (!is_save || (is_save && divisa.save!))
           result_tasa             = TasaCambio.create_year_tasa_cambio(divisa, params[:current_tasa]) if params[:id].nil?
@@ -57,6 +68,10 @@ class Divisa < ApplicationRecord
     end
 
     return res
+  rescue ImageUpload::Invalid => error
+    res.add_msg(error.message)
+    res.set_status(:unprocessable_entity)
+    res
   end
 
   # =========================================================================================================================================================

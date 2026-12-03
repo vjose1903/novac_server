@@ -19,12 +19,10 @@ class DocumentReference < ApplicationRecord
     if document_reference.errors.empty? &&  document_reference.save!
       res.set_data(document_reference)
     else
-      res.add_msgs(res_valid.get_msgs.to_a)
       res.add_msgs(document_reference.errors.to_a)
       res.set_status(HTTP_STATUS_CODE[:conflict])
     end
 
     return res
-    raise ActiveRecord::Rollback if !document_reference.errors.empty? || !res.status_valid
   end
 end

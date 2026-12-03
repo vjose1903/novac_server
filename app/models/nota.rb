@@ -3,6 +3,11 @@ require 'bigdecimal'
 class Nota < ApplicationRecord
   class CreationError < StandardError; end
 
+  def self.dgii_creation_context
+    Thread.current[:novac_dgii_creation_context] ||= {}
+    Thread.current[:novac_dgii_creation_context][name] ||= {}
+  end
+
   belongs_to :cliente, optional: true
   belongs_to :user
   belongs_to :usuario_anulador, class_name: 'User', foreign_key: :anulada_por_id, optional: true
@@ -11,6 +16,18 @@ class Nota < ApplicationRecord
   has_many :facturas_aplicadas,      dependent: :destroy
   has_many :detalles_facturas_notas, through: :facturas_aplicadas, dependent: :destroy
   has_many :asignaciones_faltantes_nota_credito, class_name: 'AsignacionFaltanteNotaCredito', dependent: :restrict_with_error
+  has_one :dgii_send_job, as: :document, dependent: :restrict_with_error
+
+  def dgii_print_mode
+    return 'normal' if %w[accepted accepted_conditional].include?(dgii_fiscal_status)
+    return 'blocked' if dgii_fiscal_status == 'rejected' || dgii_send_status == 'needs_review'
+    return 'contingency' if dgii_contingency
+    'wait'
+  end
+
+  def dgii_send_job_id
+    dgii_send_job&.id
+  end
 
   has_one  :document_reference_as_origin,     :as => :document_origin,     dependent: :destroy, class_name: 'DocumentReference'
   has_one  :document_reference_as_referenced, :as => :document_referenced, dependent: :destroy, class_name: 'DocumentReference'
@@ -41,7 +58,6 @@ class Nota < ApplicationRecord
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
-
     request = nil
     reservation_created = false
     begin
@@ -144,6 +160,29 @@ class Nota < ApplicationRecord
       return response
     end
 
+    if (job = nota.dgii_send_job)
+      if job.status == 'sending' && job.stage == 'direct_preparing'
+        DgiiSendWorker.process_direct_initial_job!(job.id)
+      end
+      nota.reload
+      job.reload
+      response = Response.new
+      response.set_data(nota, { all: true, dgii_send_job_id: true, dgii_print_mode: true })
+      response.add_msg(
+        if nota.dgii_print_mode == 'contingency'
+          'La nota quedó en cola y se imprimirá en contingencia.'
+        elsif nota.dgii_send_status == 'accepted' || nota.dgii_send_status == 'accepted_conditional'
+          'Nota aceptada por DGII.'
+        elsif nota.dgii_send_status == 'rejected'
+          'La nota fue rechazada por DGII.'
+        else
+          'Nota creada y encolada para envío a DGII.'
+        end
+      )
+      persist_nota_request_result!(request: request, state: 'succeeded', response: response, record_id: nota.id)
+      return response
+    end
+
     enviar_nota_electronica_durable!(nota, request: request, idempotency_key: idempotency_key)
   end
 
@@ -222,6 +261,7 @@ class Nota < ApplicationRecord
       allocation_response = persistir_asignaciones_despachos!(nota, params)
       raise CreationError, allocation_response.get_msgs.to_a.join(' ') unless allocation_response.status_valid
       Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.validar!(nota: nota, preflight: true)
+      DgiiWorkerControl.reserve_creation_job!(nota, DGII_MANAGER.snapshot(nota))
     end
     nota
   end
@@ -920,7 +960,10 @@ class Nota < ApplicationRecord
     end
 
     if state == 'prepared' && request.record_id.present? && request.record_id.to_i.positive?
-      return enviar_nota_electronica_durable!(Nota.find(request.record_id), request: request, idempotency_key: idempotency_key)
+      nota = Nota.find(request.record_id)
+      return create_nota_electronica_durable(params, request: request, idempotency_key: idempotency_key) if nota.dgii_send_job
+
+      return enviar_nota_electronica_durable!(nota, request: request, idempotency_key: idempotency_key)
     end
 
     if state == 'retrying' && request.record_id.present? && request.record_id.to_i.positive?
@@ -1159,10 +1202,17 @@ class Nota < ApplicationRecord
   # ===================================================================================================================================================
 
   def revert_movimientos_facturas
-    self.facturas_aplicadas.each do | factura_aplicada |
-      factura_aplicada.cabecera_factura.reload
-      result_revert = factura_aplicada.cabecera_factura.retirar_nota_a_cabecera_factura(factura_aplicada)
-      return result_revert unless result_revert.status_valid
+    if cliente_id
+      operation = tipo_nota == TiposNotas.credito ? '+' : '-'
+      result = Cliente.calculate_balance_cliente(cliente_id, total.to_d.abs, operation, true)
+      return result unless result.status_valid
+    end
+
+    facturas_aplicadas.order(:cabecera_factura_id).each do |factura_aplicada|
+      result = factura_aplicada.cabecera_factura.with_lock do
+        factura_aplicada.cabecera_factura.retirar_nota_a_cabecera_factura(factura_aplicada)
+      end
+      return result unless result.status_valid
     end
 
     return Response.new
@@ -1240,7 +1290,11 @@ class Nota < ApplicationRecord
     return false unless factura.numero_comprobante.present? && factura.fecha_equivalente.present?
     return true unless factura.serie == SerieFactura.electronica
 
-    factura.is_aceptada.to_s.downcase == 'aceptado'
+    fiscal_status = factura.dgii_fiscal_status
+    return %w[accepted accepted_conditional].include?(fiscal_status) if fiscal_status.present?
+    return false if factura.dgii_send_status.present?
+
+    ['aceptado', 'aceptado condicional'].include?(factura.is_aceptada.to_s.strip.downcase)
   end
 
   def self.dgii_microservice_enabled?

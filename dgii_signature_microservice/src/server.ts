@@ -34,13 +34,35 @@ DgiiReceptionService.getInstance();
 DgiiCommercialApprovalService.getInstance();
 GoogleDriveUtils.getInstance();
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 // Crear un router para manejar todas las rutas bajo /api/v1
 const apiV1Router = express.Router();
 
+// Refuse to process a durable document with a different fiscal identity.
+apiV1Router.use('/novac-dgii', (req, res, next) => {
+  const environment = req.header('X-DGII-Environment');
+  const issuer = req.header('X-DGII-Issuer');
+  const expectedEnvironment = ENVIRONMENT[process.env.ENV as keyof typeof ENVIRONMENT];
+  if ((environment && environment !== process.env.ENV && environment !== expectedEnvironment) ||
+      (issuer && issuer !== process.env.RNC_EMISOR)) {
+    res.status(409).json({ message: 'El ambiente o emisor del trabajo no corresponde al servicio.',
+      data: { code: 'DGII_CONTEXT_MISMATCH', transmissionStatus: 'not_started' } });
+    return;
+  }
+  next();
+});
+
 // Definir la ruta novac-dgii dentro del router /api/v1
 apiV1Router.post('/novac-dgii', DgiiController.handleNovacDgiiRequest);
+apiV1Router.post('/novac-dgii/prepare', DgiiController.handleNovacDgiiPrepare);
+apiV1Router.post('/novac-dgii/transmit', DgiiController.handleNovacDgiiTransmit);
+apiV1Router.get('/novac-dgii/status', DgiiController.handleNovacDgiiTrackStatus);
+apiV1Router.get('/novac-dgii/reconcile', DgiiController.handleNovacDgiiReconcile);
+apiV1Router.post('/novac-dgii/summary-status', DgiiController.handleNovacDgiiSummaryStatus);
+apiV1Router.post('/novac-dgii/finalize', DgiiController.handleNovacDgiiFinalize);
+apiV1Router.post('/novac-dgii/archive', DgiiController.handleNovacDgiiArchive);
+apiV1Router.get('/novac-dgii/xml', DgiiController.handleNovacDgiiFindXml);
 apiV1Router.post('/novac-dgii-reception', DgiiController.handleNovacDgiiReception);
 apiV1Router.post('/novac-dgii-validate-commercial-approval', DgiiController.handleNovacDgiiValidateCommercialApproval);
 apiV1Router.get('/novac-dgii-test-authentication', DgiiController.handleNovacDgiiTestAuthentication);

@@ -1,30 +1,79 @@
 module DGII_MANAGER
+  def self.context
+    Thread.current[:dgii_manager_context] ||= {}
+  end
+
+
   # ========================================================================================================
   # ENVIAR FACTURAS Y NOTAS A DGII
   # ========================================================================================================
 
   def self.send(document, certification_params = nil)
-    document_context = determinate_document(document)
-    document_parsed = parse(
+    context.clear
+    DGII_MANAGER.determinate_document(document)
+    context[:certification_params] = certification_params
+
+    document_parsed = DGII_MANAGER.parse(
       document,
       certification_params: certification_params,
-      is_nota: document_context[:is_nota],
-      is_factura: document_context[:is_factura]
+      is_nota: context[:is_nota],
+      is_factura: context[:is_factura]
     )
 
     puts "DGII numero_comprobante enviado >>> ".yellow + "#{document_parsed[:numero_comprobante]}"
 
     response = send_document_to_dgii(document_parsed)
-
     response = response.with_indifferent_access
     data_response = (response[:data] || {}).with_indifferent_access
     data_response[:secuenciaUtilizada] = secuencia_utilizada?(response, data_response)
 
-    estado = data_response[:estado].present? ? data_response[:estado] : nil
+    estado = data_response[:estado].to_s.strip.downcase
+    accepted_status = %w[aceptado accepted aceptado_condicional accepted_conditional].include?(estado) ||
+      estado == 'aceptado condicional'
+    rejected_status = %w[rechazado rejected].include?(estado)
+    transmission_not_started = data_response[:transmissionStatus].to_s == 'not_started'
 
-    document.is_aceptada          = estado.nil? ? response[:status] == 200 ? 'Aceptado' : 'Rechazado' : estado
+    if !accepted_status && !rejected_status && transmission_not_started
+      document.dgii_send_status = 'queued'
+      document.dgii_fiscal_status = nil
+      document.dgii_sequence_status = data_response[:sequenceStatus].to_s == 'unknown' ? 'unknown' : 'reserved'
+      document.is_aceptada = 'Pendiente'
+      document.dgii_message = response[:message]
+      assign_dgii_response_data(document, data_response)
+      document.save!
+
+      res = Response.new
+      res.set_data(data_response)
+      res.add_msg(response[:message].presence || 'DGII no inició la transmisión del e-CF.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    if !accepted_status && !rejected_status
+      document.dgii_send_status = 'unknown'
+      document.dgii_fiscal_status = nil
+      document.dgii_sequence_status = 'unknown'
+      document.is_aceptada = 'Pendiente'
+      document.dgii_message = response[:message]
+      assign_dgii_response_data(document, data_response)
+      document.save!
+
+      res = Response.new
+      res.set_data(data_response)
+      res.add_msg(response[:message].presence || 'El resultado DGII es desconocido y requiere reconciliación.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    estado = data_response[:estado].presence || (rejected_status ? 'Rechazado' : 'Aceptado')
+    fiscal_status = rejected_status ? 'rejected' : accepted_status && estado.to_s.downcase.include?('condicional') ? 'accepted_conditional' : 'accepted'
+    document.dgii_send_status = fiscal_status
+    document.dgii_fiscal_status = fiscal_status
+    document.dgii_sequence_status = 'used'
+    document.dgii_contingency = false
+    document.is_aceptada          = estado
     document.dgii_message         = response[:message]
-    not_valid                     = document.is_aceptada.downcase == 'rechazado' || document.is_aceptada.nil?
+    not_valid                     = rejected_status
 
     document.estado               = false if not_valid
 
@@ -41,6 +90,16 @@ module DGII_MANAGER
     end
 
     return res
+  ensure
+    context.clear
+  end
+
+  def self.snapshot(document)
+    context.clear
+    determinate_document(document)
+    parse(document, is_nota: context[:is_nota], is_factura: context[:is_factura])
+  ensure
+    context.clear
   end
 
   def self.secuencia_utilizada?(response, data_response)
@@ -51,8 +110,14 @@ module DGII_MANAGER
     client = BaseRequest::Client.new('novac-dgii')
     client.create_one(document_parsed)
   rescue StandardError => e
-    puts "ERROR EN EL MICROSERVICIO DE DGII".red  + " #{e.to_json}"
-    e.with_indifferent_access
+    status = e.is_a?(Faraday::TimeoutError) ? 504 : 502
+    code = e.respond_to?(:response) && e.response.is_a?(Hash) ? e.response.dig(:body, :code) : nil
+    {
+      status: status,
+      message: status == 504 ? 'Tiempo de espera agotado al comunicarse con DGII.' : 'No fue posible comunicarse con el servicio DGII.',
+      data: { code: code || e.class.name, sequenceStatus: 'unknown', secuenciaUtilizada: false },
+      error: true
+    }.with_indifferent_access
   end
 
   def self.assign_dgii_response_data(document, data_response, is_nota:)
@@ -61,7 +126,7 @@ module DGII_MANAGER
     document.security_code      = data_response[:security_code]    if data_response[:security_code].present?
     document.xml_file_name      = data_response[:xml_file_name]    if data_response[:xml_file_name].present?
     document.qr_url_dgii        = data_response[:qr_url_dgii]      if data_response[:qr_url_dgii].present?
-    document.razon              = data_response[:razon]            if is_nota && data_response[:razon].present?
+    document.razon              = data_response[:razon]            if context[:is_nota] && data_response[:razon].present?
   end
 
   def self.build_dgii_response(data_response, message, not_valid)
@@ -74,7 +139,9 @@ module DGII_MANAGER
 
   def self.determinate_document(document)
     model_name  = document.model_name.element
-    { is_nota: model_name == 'nota', is_factura: model_name == 'cabecera_factura' }
+
+    context[:is_nota]    = model_name == 'nota'
+    context[:is_factura] = model_name == 'cabecera_factura'
   end
 
   def self.parse(document, certification_params: nil, is_nota:, is_factura:)
@@ -84,8 +151,8 @@ module DGII_MANAGER
     process[:fecha_vencimiento] = validate_fecha_vencimiento(document, certification_params: certification_params)
     process[:ncf_modificado]    = document.ncf_modificado
 
-    return parse_factura(process, document, certification_params: certification_params) if is_factura
-    return parse_nota(process, document, certification_params: certification_params) if is_nota
+    return parse_factura(process, document) if context[:is_factura]
+    return parse_nota(process, document)    if context[:is_nota]
   end
 
   # ========================================================================================================
@@ -98,9 +165,9 @@ module DGII_MANAGER
 
     process[:detalle_facturas]       = parse_detalles(document)
 
-    unless certification_params.nil?
-      process[:TipoeCF]              = certification_params[:TipoeCF]
-      process[:numero_comprobante]   = certification_params[:numero_comprobante]
+    unless context[:certification_params] == nil
+      process[:TipoeCF]              = context[:certification_params][:TipoeCF]
+      process[:numero_comprobante]   = context[:certification_params][:numero_comprobante]
     end
 
     process.with_indifferent_access
@@ -134,9 +201,9 @@ module DGII_MANAGER
     process[:facturas_aplicadas]       = parse_detalles_notas(document, certification_params: certification_params)
 
 
-    unless certification_params.nil?
-      process[:TipoeCF]                = certification_params[:TipoeCF]
-      process[:numero_comprobante]     = certification_params[:numero_comprobante]
+    unless context[:certification_params] == nil
+      process[:TipoeCF]                = context[:certification_params][:TipoeCF]
+      process[:numero_comprobante]     = context[:certification_params][:numero_comprobante]
     end
 
     process.with_indifferent_access
@@ -150,10 +217,8 @@ module DGII_MANAGER
       factura                       = detalle.cabecera_factura
       detalle_nota_parsed[:factura] = factura.attributes
 
-      unless certification_params.nil?
-      detalle_nota_parsed[:factura][:fecha_vencimiento] = validate_fecha_vencimiento(
-        factura.attributes.with_indifferent_access, certification_params: certification_params
-      )
+      unless context[:certification_params] == nil
+      detalle_nota_parsed[:factura][:fecha_vencimiento] = validate_fecha_vencimiento(factura.attributes.with_indifferent_access)
 
       end
 
@@ -220,20 +285,20 @@ module DGII_MANAGER
     cliente_attributes
   end
 
-  def self.cliente_casual_nombre(document, is_factura:)
-    return document.NoCliente_nombre if is_factura
+  def self.cliente_casual_nombre(document)
+    return document.NoCliente_nombre if context[:is_factura]
 
     document.no_cliente_nombre
   end
 
-  def self.cliente_casual_direccion(document, is_factura:)
-    return document.NoCliente_direccion if is_factura
+  def self.cliente_casual_direccion(document)
+    return document.NoCliente_direccion if context[:is_factura]
 
     document.no_cliente_direccion
   end
 
-  def self.cliente_casual_documento(document, is_factura:)
-    if is_factura
+  def self.cliente_casual_documento(document)
+    if context[:is_factura]
       return document.NoCliente_rnc.presence if document.respond_to?(:NoCliente_rnc)
       return nil
     end
@@ -281,7 +346,7 @@ module DGII_MANAGER
       return nil
     end
 
-    unless certification_params.nil?
+    unless context[:certification_params] == nil
       cliente = document[:cliente]
       dias_credito = 30 # valor por defecto
 

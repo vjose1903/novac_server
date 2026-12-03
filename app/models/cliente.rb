@@ -124,8 +124,12 @@ class Cliente < ApplicationRecord
         }
 
         if res.status_valid && cliente.save!
-          res.set_data(serialize_parser(cliente, {all: true}))
+          if params.key?(:imagen)
+            image = params[:imagen]
+            cliente.update!(imagen: image.nil? ? nil : Imagen.create!(ImageUpload.new(image).record_attributes(cliente)))
+          end
 
+          res.set_data(serialize_parser(cliente, {all: true}))
           action = params[:id] ? 'actualizado' : 'creado'
           res.add_msg("Cliente #{action} correctamente.")
         end
@@ -175,6 +179,10 @@ class Cliente < ApplicationRecord
     end
 
     return res
+  rescue ImageUpload::Invalid => error
+    res.add_msg(error.message)
+    res.set_status(:unprocessable_entity)
+    res
   end
 
 
@@ -245,30 +253,37 @@ class Cliente < ApplicationRecord
 
     res = Response.new
 
-    cliente          = Cliente.find_by_id(id)
-    balance          = cliente.balance.nil? ? 0 : cliente.balance
-
-
-    if operacion == '-' && totalFactura.to_f > balance
-      unless ignoreMontoMayor
-        res.add_msg('El monto ingresado es mayor al balance del cliente.')
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-        return res
-      end
+    cliente = Cliente.find_by(id: id)
+    unless cliente
+      res.add_msg('No se encontró el cliente para ajustar el balance.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
     end
 
-    new_balance                  = eval "#{balance} #{operacion} #{totalFactura.to_f}"
-    new_balance                  = new_balance.to_d.truncate(2).to_f
-    cliente.balance              = new_balance
-
-    cliente.valid?
-
-    if !cliente.errors.empty? || !cliente.save!
-      res.add_msgs(cliente.errors.to_a)
-      res.set_status(HTTP_STATUS_CODE[:conflict])
+    cliente.with_lock do
+      balance = cliente.balance || 0
+      if monto_mayor_al_balance?(operacion, totalFactura, balance, ignoreMontoMayor)
+        res.add_msg('El monto ingresado es mayor al balance del cliente')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      else
+        cliente.balance = nuevo_balance_cliente(balance, totalFactura, operacion)
+        unless cliente.save
+          res.add_msgs(cliente.errors.to_a)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+        end
+    end
     end
 
     return res
+  end
+
+  def self.monto_mayor_al_balance?(operacion, totalFactura, balance, ignoreMontoMayor)
+    operacion == '-' && totalFactura.to_f > balance && !ignoreMontoMayor
+  end
+
+  def self.nuevo_balance_cliente(balance, totalFactura, operacion)
+    new_balance = operacion == '-' ? balance - totalFactura.to_f : balance + totalFactura.to_f
+    new_balance.to_d.truncate(2).to_f
   end
 
   private

@@ -18,18 +18,28 @@ class FirebaseStorageLogoService
     )
   end
 
-  def upload(empresa_id:, key:, data_url:)
+  def prepare(value)
+    if value.is_a?(String)
+      # Las versiones anteriores enviaban una URL de datos directamente.
+      header, encoded_data = value.split(',', 2)
+      raise ArgumentError, 'El logo debe ser una imagen Base64' if encoded_data.blank? || !header.to_s.start_with?('data:image/')
+
+      bytes = Base64.strict_decode64(encoded_data)
+      raise ArgumentError, 'El logo supera el tamaño máximo permitido' if bytes.bytesize > MAX_BYTES
+
+      [bytes, header.delete_prefix('data:').split(';').first]
+    else
+      image = ImageUpload.new(value, max_bytes: MAX_BYTES)
+      [image.bytes, image.content_type]
+    end
+  end
+
+  def upload(empresa_id:, key:, upload:)
     raise ArgumentError, 'Empresa inválida' if empresa_id.blank?
     raise ArgumentError, 'Logo inválido' unless ALLOWED_KEYS.include?(key.to_s)
 
-    content_type, encoded_data = data_url.to_s.split(',', 2)
-    raise ArgumentError, 'El logo debe ser una imagen Base64' if encoded_data.blank? || !content_type.to_s.start_with?('data:image/')
-
-    image_data = Base64.strict_decode64(encoded_data)
-    raise ArgumentError, 'El logo supera el tamaño máximo permitido' if image_data.bytesize > MAX_BYTES
-
     object_name = "Empresas/#{empresa_id}/logos/#{key}"
-    upload_object(object_name, image_data, content_type.delete_prefix('data:').split(';').first)
+    upload_object(object_name, *upload)
     object_name
   rescue ArgumentError, Google::Auth::AuthorizationError
     raise

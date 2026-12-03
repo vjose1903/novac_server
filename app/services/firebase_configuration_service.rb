@@ -71,6 +71,10 @@ class FirebaseConfigurationService
         raise Conflict, 'La configuración cambió en otro equipo. Recargue antes de guardar.'
       end
     end
+
+    # Los documentos antiguos pueden tener espacios alrededor de la serie.
+    stored_serie = existing_general['serie_default']
+    existing_general['serie_default'] = stored_serie.strip if stored_serie.is_a?(String)
     general = merge_configuration(ConfigurationContract.values(existing_general, scope: 'general'), ConfigurationContract.values(incoming, scope: 'general'), only_missing: only_missing)
     machine = merge_configuration(ConfigurationContract.values(existing_machine, scope: 'machine'), ConfigurationContract.values(incoming, scope: 'machine'), only_missing: only_missing).merge('machineId' => machine_id)
     general['serie_default'] = 'normal' unless general['usa_facturacion_electronica'] == true

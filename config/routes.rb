@@ -4,8 +4,24 @@ Rails.application.routes.draw do
   resources :sub_tipo_articulos, only: [:index, :show, :create, :update]
   resources :cuentas_bancarias, only: [:index, :show, :create, :update, :destroy]
 
+  mount ActionCable.server => "/cable"
+
   get "up" => "health#show"
   get "up/dgii" => "health#dgii"
+
+  scope :dgii do
+    resources :send_jobs, controller: 'dgii_send_jobs', only: [:index, :show] do
+      member do
+        get :find_xml
+      end
+      collection do
+        get :operations
+        post :socket_ticket
+        post :pause
+        post :resume
+      end
+    end
+  end
 
   scope :api do
     get "dashboard" => "dashboard#index", as: :api_dashboard
@@ -277,6 +293,10 @@ Rails.application.routes.draw do
 
   scope :dgii do
     get 'login/prueba',                   to: 'facturacion_electronica#login_prueba'
+    get 'service_status',                 to: 'dgii_service_statuses#index'
+    get 'service_status/maintenance_windows', to: 'dgii_service_statuses#maintenance_windows'
+    get 'service_status/environment',      to: 'dgii_service_statuses#environment'
+    post 'service_status/socket_ticket',   to: 'dgii_service_statuses#socket_ticket'
   end
 
   resources :ecf_receptions, only: [:index, :show] do

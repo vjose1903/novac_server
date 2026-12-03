@@ -220,12 +220,10 @@ class SecuenciaComprobante < ApplicationRecord
   def validar_rango(tipo)
     res              = Response.new
 
-    tipo_factura_id  = self.tipo_factura_id
-
-    query = "hasta between #{self.desde} AND #{self.hasta}"
-    query += self.id.nil? ? '' : "AND id != #{self.id}"
-
-    anothers_comprobantes = SecuenciaComprobante.where({tipo_factura_id: tipo_factura_id}).where(query).order('id ASC')
+    anothers_comprobantes = SecuenciaComprobante.where(tipo_factura_id: tipo_factura_id)
+      .where("hasta BETWEEN ? AND ?", desde, hasta)
+      .order(id: :asc)
+    anothers_comprobantes = anothers_comprobantes.where.not(id: id) unless id.nil?
 
     anothers_comprobantes.each do | paquete |
 

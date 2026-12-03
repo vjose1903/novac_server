@@ -10,6 +10,7 @@ module BaseRequest
 
     def initialize(path='', options = {})
       @path = path
+      @custom_headers = options[:custom_headers] || {}
       timeout      = options[:timeout] || 60       # tiempo total máximo en segundos
       open_timeout = options[:open_timeout] || 15  # tiempo para establecer conexión
 
@@ -85,7 +86,7 @@ module BaseRequest
       headers = {
         'Content-Type' => 'application/json; charset=UTF-8',
         'Accept' => 'application/json'
-      }.merge(options[:custom_headers] || {})
+      }.merge(@custom_headers).merge(options[:custom_headers] || {})
 
       response = if [:get, :delete].include?(method)
                    @conn.public_send(method, url, nil, headers)

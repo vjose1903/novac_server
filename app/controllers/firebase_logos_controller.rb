@@ -35,16 +35,20 @@ class FirebaseLogosController < ApplicationController
 
   def upload_logos
     empresa_id = params.require(:empresa_id).to_s
-    logos = params.require(:logos).permit(:logo_empresa, :logo_impresion)
-    service = FirebaseStorageLogoService.new
-    paths = {}
+    logos = params.require(:logos)
+    raise ArgumentError, 'Los logos deben enviarse como un objeto.' unless logos.is_a?(ActionController::Parameters)
 
-    %w[logo_empresa logo_impresion].each do |key|
+    service = FirebaseStorageLogoService.new
+    uploads = FirebaseStorageLogoService::ALLOWED_KEYS.filter_map do |key|
       value = logos[key]
-      paths["#{key}_path"] = service.upload(empresa_id: empresa_id, key: key, data_url: value) if value.present?
+      next if value.nil? || value == ''
+
+      [key, service.prepare(value)]
     end
 
-    paths
+    uploads.to_h do |key, upload|
+      ["#{key}_path", service.upload(empresa_id: empresa_id, key: key, upload: upload)]
+    end
   end
 
   def require_authenticated_user

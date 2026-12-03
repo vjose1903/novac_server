@@ -29,7 +29,7 @@ class DetalleRecibo < ApplicationRecord
 
       res_valid                                 = detalle_recibo.ajustarBalanceCliente(params)
       res_valid                                 = detalle_recibo.set_last_recibo_no_ultimo                         if res_valid.status_valid
-      res_valid                                 = CabeceraFactura.payFactura(params[:cabecera_factura_id], params) if res_valid.status_valid
+      res_valid                                 = CabeceraFactura.payFactura(params[:cabecera_factura_id], params, for_receipt: true) if res_valid.status_valid
 
       if res_valid.status_valid && detalle_recibo.errors.empty? && (!is_save || (is_save && detalle_recibo.save!))
         res.set_data({:devolucion => {:monto => calculo_cabecera[:devolucion], :numero_comprobante => calculo_cabecera[:factura]['numero_comprobante'], :factura_id => calculo_cabecera[:factura]['id'] }, :detalle => detalle_recibo})
