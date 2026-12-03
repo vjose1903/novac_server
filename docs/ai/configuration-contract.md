@@ -56,6 +56,8 @@ Cambiar el tipo, retirar un campo o moverlo de empresa a equipo requiere planear
 
 `POST /firebase/configuration` requiere sesión válida y contraseña de configuración. `POST /firebase/configuration/prelogin` usa la contraseña sin sesión. No existe bypass de contraseña en development.
 
+`POST /firebase/configuration/accounting_state` requiere sesión y sincroniza desde Firestore el booleano `has_contabilidad` y su revisión a la fila singleton `configuraciones_sistema` de la base local. El endpoint valida la contraseña de configuración antes de leer el documento general; ante una caída remota puede devolver la última copia verificada. Si todavía no hay copia, Rails bloquea las demás rutas hasta completar una sincronización.
+
 El cuerpo debe contener:
 
 | Campo | Origen/uso |
@@ -80,6 +82,9 @@ Errores actuales: 401 si falta sesión en el endpoint autenticado; 422 por pará
 - `_config_schema_version` identifica el contrato. `_config_revision` se genera en el servidor en cada commit. No aceptar revisiones generadas por el formulario como nuevas revisiones del documento.
 - Documentos antiguos sin versión/revisión son compatibles. No bajar versiones remotas ni eliminar revisiones para eludir una incompatibilidad.
 - El caché local se actualiza en Electron después de una lectura válida o guardado confirmado. Firebase sigue siendo la fuente remota; no resolver inconsistencias guardando defaults sobre datos remotos existentes.
+- `configuraciones_sistema` es una copia de ejecución por instalación para `has_contabilidad`, no una segunda interfaz de edición. Rails usa esa fila para decidir si activa el flujo contable; no acepta el flag desde headers del cliente. La copia se actualiza tras el commit de Firestore y al sincronizar en login. Una fila ausente o un valor no booleano no se interpreta como `true` ni `false`.
+- La lectura de Firebase al sincronizar el login y el commit Firebase seguido del upsert local en un guardado toman el mismo advisory transaction lock de PostgreSQL. El lock es estable por base y funciona antes de crear la fila singleton; así la sincronización más reciente no puede ser pisada por una lectura anterior que terminó tarde. No se usa el UUID de revisión para ordenar revisiones.
+- Firestore y PostgreSQL no comparten transacción. Si Firestore confirma un cambio y falla el guardado local, el endpoint informa error; el siguiente login vuelve a sincronizar la revisión remota. No afirmar que el cambio quedó aplicado en Rails hasta que la actualización local haya confirmado.
 
 ## Alta inicial y límites
 
