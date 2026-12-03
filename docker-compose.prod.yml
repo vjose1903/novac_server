@@ -20,7 +20,7 @@ services:
     environment:
       VIRTUAL_HOST: "agrodemi.inspot-technology.com,admservidor.ddns.net,10.0.0.9"
       LETSENCRYPT_HOST: "agrodemi.inspot-technology.com,admservidor.ddns.net"
-      ACTION_CABLE_ALLOWED_REQUEST_ORIGINS: "http://localhost:5220"
+      ACTION_CABLE_ALLOWED_REQUEST_ORIGINS: "http://localhost:5220,file://"
       LETSENCRYPT_EMAIL: "novacagrodemi@gmail.com"
       ALMACEN: "ADM"
       RAILS_ENV: "production"

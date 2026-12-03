@@ -20,7 +20,7 @@ services:
     environment:
       VIRTUAL_HOST: "$$FRONTEND_HOST$$,$$FRONTEND_HOST_SECONDARY$$,$$HOST_ID$$"
       LETSENCRYPT_HOST: "$$FRONTEND_HOST$$,$$FRONTEND_HOST_SECONDARY$$"
-      ACTION_CABLE_ALLOWED_REQUEST_ORIGINS: "http://localhost:$$CORS_PORT$$"
+      ACTION_CABLE_ALLOWED_REQUEST_ORIGINS: "http://localhost:$$CORS_PORT$$,file://"
       LETSENCRYPT_EMAIL: "$$EMAIL$$"
       ALMACEN: "$$ALMACEN$$"
       RAILS_ENV: "production"
