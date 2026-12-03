@@ -2611,6 +2611,7 @@ class CabeceraFactura < ApplicationRecord
   def self.agregar_nota_a_cabecera_factura(factura_aplicada, nota)
     res                 = Response.new
     factura             = CabeceraFactura.find_by_id(factura_aplicada[:cabecera_factura_id])
+    dias_de_creada      = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
     operador            = nota.tipo_nota == TiposNotas.credito ? '-' : '+'
 
     factura.balance      = eval "#{factura.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
