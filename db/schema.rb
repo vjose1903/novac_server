@@ -1687,6 +1687,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_03_150000) do
     t.string "request_key", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.check_constraint "direccion IN ('entrada', 'salida')", name: "chk_mov_inv_valorizados_direccion"
     t.index ["apertura_inventario_detalle_id"], name: "idx_movimientos_inventario_valorizados_detalle", unique: true, where: "(apertura_inventario_detalle_id IS NOT NULL)"
     t.index ["origen_type", "origen_id"], name: "idx_mov_inv_valorizados_origen"
     t.index ["origen_detalle_type", "origen_detalle_id"], name: "idx_mov_inv_valorizados_origen_detalle"
