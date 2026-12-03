@@ -707,12 +707,12 @@ class DgiiSendWorker
         finish(attrs)
       else
         message = sanitize_dgii_message([rejection_message, 'No se pudo revertir el balance asociado.'].join(' '))
-        attrs = { status: 'rejected', stage: 'resolved', fiscal_status: 'rejected',
+        attrs = { status: 'needs_review', stage: 'resolved', fiscal_status: 'rejected',
           sequence_status: sequence_status, track_id: data[:trackId] || @job.track_id,
-          resolved_at: Time.current, next_attempt_at: nil,
+          resolved_at: nil, next_attempt_at: nil,
           last_error_code: 'NOTE_BALANCE_REVERSAL_FAILED', last_error_message: message }
         attrs.merge!(drive_archive_attributes(data))
-        persist_document_result(document, data.merge(message: message), attrs)
+        persist_document_result(document, data.merge(message: message), attrs, preserve_economic_state: true)
         finish(attrs)
       end
     end
@@ -722,7 +722,8 @@ class DgiiSendWorker
   def reverse_rejected_note_balance(document)
     success = false
     Nota.transaction(requires_new: true) do
-      success = document.revert_movimientos_facturas.status_valid
+      document.lock!
+      success = !document.estado? || document.revert_movimientos_facturas.status_valid
       raise ActiveRecord::Rollback unless success
     end
     success
@@ -784,7 +785,7 @@ class DgiiSendWorker
     end
   end
 
-  def persist_document_result(document, data, attributes)
+  def persist_document_result(document, data, attributes, preserve_economic_state: false)
     fiscal_status = attributes[:fiscal_status]
     signed_metadata = (@job.prepared_payload || {}).with_indifferent_access
     legacy_fiscal_label = { 'accepted' => 'Aceptado', 'accepted_conditional' => 'Aceptado Condicional', 'rejected' => 'Rechazado' }[fiscal_status]
@@ -805,7 +806,12 @@ class DgiiSendWorker
       dgii_message: data[:message].presence || document.dgii_message
     }
     updates[:is_aceptada] = legacy_fiscal_label if legacy_fiscal_label
-    updates[:estado] = false if fiscal_status == 'rejected'
+    if fiscal_status == 'rejected' && !preserve_economic_state && (
+      document.is_a?(Nota) ||
+      replacement_invoice?(document)
+    )
+      updates[:estado] = false
+    end
     @job.with_active_lease!(@lease_token) do
       document.update_columns(updates)
       finish_invoice_replacement(document, fiscal_status) if document.is_a?(CabeceraFactura) && fiscal_status.present?
@@ -817,19 +823,26 @@ class DgiiSendWorker
   end
 
   def finish_invoice_replacement(document, fiscal_status)
+    return unless replacement_invoice?(document)
+
     reference = document.document_reference_as_referenced
-    origin = reference&.document_origin
-    return unless origin.is_a?(CabeceraFactura)
+    origin = reference.document_origin
 
     origin.with_lock do
-      next unless origin.document_reference_as_origin&.id == reference.id
-
       if fiscal_status == 'rejected'
         origin.update!(estado: true, is_ncf_modificado: false)
       elsif !document.movimientos_viaje.exists?
         origin.movimientos_viaje.find_each { |movimiento| movimiento.update!(cabecera_factura: document) }
       end
     end
+  end
+
+  def replacement_invoice?(document)
+    return false unless document.is_a?(CabeceraFactura)
+
+    reference = document.document_reference_as_referenced
+    origin = reference&.document_origin
+    origin.is_a?(CabeceraFactura) && origin.document_reference_as_origin&.id == reference.id
   end
 
   def dispatch_customer_delivery(document, result, fiscal_status)

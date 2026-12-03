@@ -5,6 +5,7 @@ class DgiiSendJob < ApplicationRecord
   CUSTOMER_DELIVERY_STATUSES = %w[pending started completed not_applicable unknown].freeze
   DRIVE_ARCHIVE_STATUSES = %w[not_required pending processing uploaded failed].freeze
   BLOCKING_STATUSES = %w[queued sending sent_pending_validation unknown needs_review].freeze
+  MANUAL_REVIEW_ERROR_CODES = %w[NOTE_BALANCE_REVERSAL_FAILED].freeze
 
   belongs_to :document, polymorphic: true
   has_many :attempt_records, class_name: 'DgiiSendJobAttempt', dependent: :delete_all
@@ -38,8 +39,13 @@ class DgiiSendJob < ApplicationRecord
   validates :fiscal_status, inclusion: { in: FISCAL_STATUSES }, allow_nil: true
 
   scope :ready_for_processing, ->(now = Time.current) {
-    oldest_blocking = DgiiSendJob.unscoped.where(status: BLOCKING_STATUSES).order(:id).limit(1).select(:id)
+    retryable = ->(relation) {
+      relation.where('last_error_code IS NULL OR last_error_code NOT IN (?)', MANUAL_REVIEW_ERROR_CODES)
+    }
+    oldest_blocking = retryable.call(DgiiSendJob.unscoped.where(status: BLOCKING_STATUSES))
+      .order(:id).limit(1).select(:id)
     where(status: %w[queued sent_pending_validation unknown needs_review])
+      .where('last_error_code IS NULL OR last_error_code NOT IN (?)', MANUAL_REVIEW_ERROR_CODES)
       .where(id: oldest_blocking)
       .where('next_attempt_at IS NULL OR next_attempt_at <= ?', now).order(:created_at)
   }
