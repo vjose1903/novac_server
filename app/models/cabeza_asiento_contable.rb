@@ -10,6 +10,11 @@ class CabezaAsientoContable < ApplicationRecord
 
   before_update :proteger_asiento_cierre_anual
   before_destroy :proteger_asiento_cierre_anual
+  before_validation :bloquear_cambio_en_conciliacion_cerrada, if: :afecta_movimientos_gl?
+  before_save :asegurar_lock_conciliacion_gl, if: :afecta_movimientos_gl?
+  before_destroy :bloquear_borrado_en_conciliacion_cerrada, prepend: true
+  before_update :proteger_asiento_conciliado
+  before_destroy :proteger_asiento_conciliado
 
   # ============================================================================================================================================
   def self.models_includes
@@ -167,6 +172,59 @@ class CabezaAsientoContable < ApplicationRecord
 
     errors.add(:base, 'Los asientos de cierre anual no se pueden editar ni eliminar.')
     throw(:abort)
+  end
+
+  def proteger_asiento_conciliado
+    return unless ConciliacionBancariaMatch.activos
+      .joins(:detalle_asiento_contable, partida_extracto_bancario: :conciliacion_bancaria)
+      .where(detalles_asientos_contables: { cabeza_asiento_contable_id: id }, conciliaciones_bancarias: { estado: 'cerrada' }).exists?
+
+    errors.add(:base, 'El asiento contiene líneas GL conciliadas en una conciliación cerrada y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
+
+  def bloquear_cambio_en_conciliacion_cerrada
+    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+      cuenta_ids: cuentas_gl_asiento,
+      fechas: [fecha_equivalente_in_database, fecha_equivalente]
+    )
+    errors.add(:base, mensaje) if mensaje
+  end
+
+  def asegurar_lock_conciliacion_gl
+    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+      cuenta_ids: cuentas_gl_asiento,
+      fechas: [fecha_equivalente_in_database, fecha_equivalente]
+    )
+    return unless mensaje
+
+    errors.add(:base, mensaje)
+    throw(:abort)
+  end
+
+  def bloquear_borrado_en_conciliacion_cerrada
+    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+      cuenta_ids: cuentas_gl_asiento,
+      fechas: [fecha_equivalente]
+    )
+    return unless mensaje
+
+    errors.add(:base, mensaje)
+    throw(:abort)
+  end
+
+  def cuentas_gl_asiento
+    ids = if persisted?
+      DetalleAsientoContable.where(cabeza_asiento_contable_id: id).pluck(:cuenta_contable_auxiliar_id)
+    else
+      []
+    end
+    ids.concat(detalles_asientos_contables.to_a.map(&:cuenta_contable_auxiliar_id)) if association(:detalles_asientos_contables).loaded?
+    ids.uniq
+  end
+
+  def afecta_movimientos_gl?
+    new_record? || will_save_change_to_fecha_equivalente? || will_save_change_to_estado? || will_save_change_to_is_validated?
   end
 
   # ============================================================================================================================================

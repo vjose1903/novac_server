@@ -13,8 +13,13 @@ class DetalleAsientoContable < ApplicationRecord
   validates :valor_debito,  numericality: true, allow_nil: true, allow_blank: true
   validates :valor_credito, numericality: true, allow_nil: true, allow_blank: true
   before_validation :normalizar_importes
+  before_validation :bloquear_cambio_en_conciliacion_cerrada, if: :afecta_movimiento_gl?
+  before_save :asegurar_lock_conciliacion_gl, if: :afecta_movimiento_gl?
   before_update :proteger_detalle_cierre_anual
   before_destroy :proteger_detalle_cierre_anual
+  before_destroy :bloquear_borrado_en_conciliacion_cerrada
+  before_update :proteger_detalle_conciliacion_cerrada
+  before_destroy :proteger_detalle_conciliacion_cerrada
 
   # Decimales autoritativos; floats se mantienen sincronizados para los lectores antiguos.
   def valor_debito
@@ -76,6 +81,58 @@ class DetalleAsientoContable < ApplicationRecord
 
     errors.add(:base, 'Los detalles de asientos de cierre anual no se pueden editar ni eliminar.')
     throw(:abort)
+  end
+
+  def proteger_detalle_conciliacion_cerrada
+    return unless ConciliacionBancariaMatch.activos
+      .joins(partida_extracto_bancario: :conciliacion_bancaria)
+      .where(detalle_asiento_contable_id: id, conciliaciones_bancarias: { estado: 'cerrada' }).exists?
+
+    errors.add(:base, 'La línea GL está conciliada en una conciliación cerrada y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
+
+  def bloquear_cambio_en_conciliacion_cerrada
+    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+      cuenta_ids: [cuenta_contable_auxiliar_id, cuenta_contable_auxiliar_id_in_database],
+      fechas: fechas_asiento_para_lock
+    )
+    errors.add(:base, mensaje) if mensaje
+  end
+
+  def asegurar_lock_conciliacion_gl
+    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+      cuenta_ids: [cuenta_contable_auxiliar_id, cuenta_contable_auxiliar_id_in_database],
+      fechas: fechas_asiento_para_lock
+    )
+    return unless mensaje
+
+    errors.add(:base, mensaje)
+    throw(:abort)
+  end
+
+  def bloquear_borrado_en_conciliacion_cerrada
+    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+      cuenta_ids: [cuenta_contable_auxiliar_id, cuenta_contable_auxiliar_id_in_database],
+      fechas: fechas_asiento_para_lock
+    )
+    return unless mensaje
+
+    errors.add(:base, mensaje)
+    throw(:abort)
+  end
+
+  def fechas_asiento_para_lock
+    header_ids = [cabeza_asiento_contable_id, cabeza_asiento_contable_id_in_database].compact.uniq
+    fechas = CabezaAsientoContable.where(id: header_ids).pluck(:fecha_equivalente)
+    fechas << cabeza_asiento_contable&.fecha_equivalente
+    fechas
+  end
+
+  def afecta_movimiento_gl?
+    new_record? || will_save_change_to_cabeza_asiento_contable_id? ||
+      will_save_change_to_cuenta_contable_auxiliar_id? || will_save_change_to_valor_debito? ||
+      will_save_change_to_valor_credito?
   end
   # ===================================================================================================================================================
 

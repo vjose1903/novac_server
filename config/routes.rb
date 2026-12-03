@@ -3,6 +3,16 @@ Rails.application.routes.draw do
   resources :categorias_entidades_contables, only: [:index, :show, :create, :update]
   resources :sub_tipo_articulos, only: [:index, :show, :create, :update]
   resources :cuentas_bancarias, only: [:index, :show, :create, :update, :destroy]
+  resources :conciliaciones_bancarias, only: [:index, :show, :create] do
+    member do
+      get 'candidatos' => 'conciliaciones_bancarias#candidatos'
+      post 'partidas' => 'conciliaciones_bancarias#partidas'
+      post 'partidas/:partida_id/match' => 'conciliaciones_bancarias#match', as: :match_partida
+      post 'partidas/:partida_id/unmatch' => 'conciliaciones_bancarias#unmatch', as: :unmatch_partida
+      post 'close' => 'conciliaciones_bancarias#close'
+      post 'cancel' => 'conciliaciones_bancarias#cancel'
+    end
+  end
 
   mount ActionCable.server => "/cable"
 

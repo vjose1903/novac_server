@@ -2,7 +2,7 @@ class CuentaBancariaSerializer < ActiveModel::Serializer
 
 
   def cuenta_contable
-    fast_serialize_parser(object.cuenta_contable, {id: true, descripcion: true, codigo: true})
+    fast_serialize_parser(object.cuenta_contable, {id: true, descripcion: true, codigo: true, estado: true, is_control: true})
   end
 
   def cuenta_contable_prima
@@ -10,7 +10,7 @@ class CuentaBancariaSerializer < ActiveModel::Serializer
   end
 
   def divisa
-    fast_serialize_parser(object.divisa, { id: true, nombre: true, imagen: true })
+    fast_serialize_parser(object.divisa, { id: true, nombre: true, imagen: true, is_principal: true, estado: true })
 
   end
   def banco

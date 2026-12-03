@@ -1,0 +1,108 @@
+class ConciliacionesBancariasController < ApplicationController
+  before_action :authorize_action!
+
+  def index
+    render json: { data: servicio.listar(cuenta_bancaria_id: params[:cuenta_bancaria_id], estado: params[:estado]), msg: [] }, status: :ok
+  end
+
+  def show
+    render json: { data: servicio.consultar(params[:id]), msg: [] }, status: :ok
+  rescue ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
+  def candidatos
+    render json: { data: servicio.candidatos(params[:id]), msg: [] }, status: :ok
+  rescue ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
+  def create
+    data = servicio.crear!(atributos: parametros_conciliacion, actor: current_user)
+    render json: { data: data, msg: ['Conciliación bancaria abierta correctamente.'] }, status: :created
+  rescue ActionController::ParameterMissing, Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    render_error(error)
+  end
+
+  def partidas
+    data = servicio.agregar_partida!(conciliacion_id: params[:id], atributos: parametros_partida, actor: current_user)
+    render json: { data: data, msg: ['Partida del extracto registrada.'] }, status: :created
+  rescue ActionController::ParameterMissing, Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    render_error(error)
+  end
+
+  def match
+    detalle_id = params.require(:detalle_asiento_contable_id)
+    data = servicio.emparejar!(conciliacion_id: params[:id], partida_id: params[:partida_id], detalle_id: detalle_id, actor: current_user)
+    render json: { data: data, msg: ['Match bancario registrado.'] }, status: :created
+  rescue ActionController::ParameterMissing, Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    render_error(error)
+  end
+
+  def unmatch
+    data = servicio.desvincular!(conciliacion_id: params[:id], partida_id: params[:partida_id], actor: current_user)
+    render json: { data: data, msg: ['Match desvinculado; el historial se conserva.'] }, status: :ok
+  rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    render_error(error)
+  end
+
+  def close
+    data = servicio.cerrar!(id: params[:id], actor: current_user)
+    render json: { data: data, msg: ['Conciliación bancaria cerrada y balanceada.'] }, status: :ok
+  rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, PeriodoFiscal::PeriodoCerradoError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    render_error(error)
+  end
+
+  def cancel
+    motivo = params.require(:motivo)
+    data = servicio.cancelar!(id: params[:id], actor: current_user, motivo: motivo)
+    render json: { data: data, msg: ['Conciliación bancaria cancelada; su historial se conserva.'] }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
+  private
+
+  def authorize_action!
+    accion = {
+      'index' => 'read_all', 'show' => 'read_one', 'candidatos' => 'read_candidates', 'create' => 'create',
+      'partidas' => 'add_line', 'match' => 'match', 'unmatch' => 'unmatch', 'close' => 'close', 'cancel' => 'cancel'
+    }.fetch(action_name)
+
+    unless current_user
+      render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
+      return
+    end
+
+    autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'conciliacion_bancaria' }, acciones: { descripcion: accion }).exists?
+    return if autorizado
+
+    render json: { data: nil, msg: ['No tiene permiso para administrar conciliaciones bancarias.'] }, status: :forbidden
+  end
+
+  def parametros_conciliacion
+    params.require(:conciliacion_bancaria).permit(:cuenta_bancaria_id, :fecha_desde, :fecha_hasta,
+      :saldo_inicial_extracto, :saldo_final_extracto).to_h.symbolize_keys
+  end
+
+  def parametros_partida
+    params.require(:partida_extracto_bancario).permit(:fecha, :referencia, :descripcion, :monto).to_h.symbolize_keys
+  end
+
+  def servicio
+    @servicio ||= Contabilidad::ConciliacionBancaria.new
+  end
+
+  def render_error(error)
+    status = error.is_a?(ActiveRecord::RecordNotFound) ? :not_found : :unprocessable_entity
+    mensajes = if error.is_a?(ActiveRecord::RecordInvalid)
+      error.record.errors.full_messages
+    elsif error.is_a?(ActiveRecord::RecordNotUnique)
+      ['El recurso ya fue conciliado por otra operación. Actualice la vista e inténtelo de nuevo.']
+    else
+      [error.message]
+    end
+    render json: { data: nil, msg: mensajes }, status: status
+  end
+end

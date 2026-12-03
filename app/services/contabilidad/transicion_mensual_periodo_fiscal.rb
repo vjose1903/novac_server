@@ -130,6 +130,12 @@ module Contabilidad
       raise ErrorTransicion, 'Solo puede existir un mes abierto para cerrar.' unless abiertos == [mes_label]
 
       desde, hasta = rango_mes(periodo)
+      conciliacion_abierta = ::ConciliacionBancaria.where(estado: 'abierta')
+        .where('fecha_desde <= ? AND fecha_hasta >= ?', hasta, desde).exists?
+      if conciliacion_abierta
+        raise ErrorTransicion, 'No se puede cerrar el mes: existe una conciliación bancaria abierta que intersecta este período.'
+      end
+
       no_validados = CabezaAsientoContable.where(
         periodo_fiscal_id: periodo.id,
         estado: true,

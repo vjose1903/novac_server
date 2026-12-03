@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_03_180000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_03_190000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -655,6 +655,88 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_03_180000) do
     t.index ["cuenta_contable_prima_id"], name: "index_cuentas_bancarias_on_cuenta_contable_prima_id"
     t.index ["divisa_id"], name: "index_cuentas_bancarias_on_divisa_id"
     t.index ["tipo_cuenta_bancaria_id"], name: "index_cuentas_bancarias_on_tipo_cuenta_bancaria_id"
+  end
+
+  create_table "conciliaciones_bancarias", force: :cascade do |t|
+    t.bigint "cuenta_bancaria_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "cuenta_contable_id", null: false
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "usuario_creador_id", null: false
+    t.bigint "usuario_cerrador_id"
+    t.bigint "usuario_cancelador_id"
+    t.date "fecha_desde", null: false
+    t.date "fecha_hasta", null: false
+    t.decimal "saldo_inicial_extracto", precision: 20, scale: 6, null: false
+    t.decimal "saldo_final_extracto", precision: 20, scale: 6, null: false
+    t.decimal "saldo_libro_apertura_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "saldo_libro_inicial", precision: 20, scale: 6
+    t.decimal "saldo_libro_final", precision: 20, scale: 6
+    t.decimal "movimientos_gl_transito", precision: 20, scale: 6
+    t.decimal "saldo_banco_ajustado", precision: 20, scale: 6
+    t.decimal "diferencia_cierre", precision: 20, scale: 6
+    t.string "estado", default: "abierta", null: false
+    t.string "cuenta_bancaria_descripcion_snapshot", null: false
+    t.string "numero_cuenta_snapshot", null: false
+    t.string "divisa_codigo_snapshot", null: false
+    t.string "cuenta_contable_codigo_snapshot", null: false
+    t.string "cuenta_contable_descripcion_snapshot", null: false
+    t.date "periodo_fecha_inicio_snapshot", null: false
+    t.date "periodo_fecha_cierre_snapshot", null: false
+    t.datetime "cerrada_at"
+    t.datetime "cancelada_at"
+    t.string "motivo_cancelacion", limit: 500
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_bancaria_id"], name: "idx_conciliaciones_bancarias_una_abierta", unique: true, where: "((estado)::text = 'abierta'::text)"
+    t.index ["cuenta_bancaria_id", "fecha_desde", "fecha_hasta"], name: "idx_conciliaciones_bancarias_rango"
+    t.index ["cuenta_contable_id"], name: "index_conciliaciones_bancarias_on_cuenta_contable_id"
+    t.index ["divisa_id"], name: "index_conciliaciones_bancarias_on_divisa_id"
+    t.index ["periodo_fiscal_id"], name: "index_conciliaciones_bancarias_on_periodo_fiscal_id"
+    t.index ["usuario_creador_id"], name: "index_conciliaciones_bancarias_on_usuario_creador_id"
+    t.index ["usuario_cerrador_id"], name: "index_conciliaciones_bancarias_on_usuario_cerrador_id"
+    t.index ["usuario_cancelador_id"], name: "index_conciliaciones_bancarias_on_usuario_cancelador_id"
+    t.check_constraint "fecha_desde <= fecha_hasta", name: "chk_conciliaciones_bancarias_fechas"
+    t.check_constraint "estado::text = ANY (ARRAY['abierta'::character varying, 'cerrada'::character varying, 'cancelada'::character varying]::text[])", name: "chk_conciliaciones_bancarias_estado"
+    t.check_constraint "(estado::text = 'abierta'::text AND usuario_cerrador_id IS NULL AND cerrada_at IS NULL AND usuario_cancelador_id IS NULL AND cancelada_at IS NULL AND motivo_cancelacion IS NULL) OR (estado::text = 'cerrada'::text AND usuario_cerrador_id IS NOT NULL AND cerrada_at IS NOT NULL AND usuario_cancelador_id IS NULL AND cancelada_at IS NULL AND motivo_cancelacion IS NULL) OR (estado::text = 'cancelada'::text AND usuario_cerrador_id IS NULL AND cerrada_at IS NULL AND usuario_cancelador_id IS NOT NULL AND cancelada_at IS NOT NULL AND motivo_cancelacion IS NOT NULL AND length(btrim((motivo_cancelacion)::text)) > 0)", name: "chk_conciliaciones_bancarias_cierre"
+    t.check_constraint "(estado::text = 'abierta'::text AND saldo_libro_inicial IS NULL AND saldo_libro_final IS NULL AND movimientos_gl_transito IS NULL AND saldo_banco_ajustado IS NULL AND diferencia_cierre IS NULL) OR (estado::text = 'cerrada'::text AND saldo_libro_inicial IS NOT NULL AND saldo_libro_final IS NOT NULL AND movimientos_gl_transito IS NOT NULL AND saldo_banco_ajustado IS NOT NULL AND diferencia_cierre IS NOT NULL) OR (estado::text = 'cancelada'::text AND saldo_libro_inicial IS NULL AND saldo_libro_final IS NULL AND movimientos_gl_transito IS NULL AND saldo_banco_ajustado IS NULL AND diferencia_cierre IS NULL)", name: "chk_conciliaciones_bancarias_snapshots_cierre"
+  end
+
+  create_table "partidas_extractos_bancarios", force: :cascade do |t|
+    t.bigint "conciliacion_bancaria_id", null: false
+    t.bigint "usuario_creador_id", null: false
+    t.date "fecha", null: false
+    t.string "referencia", limit: 120, null: false
+    t.string "descripcion", limit: 500, null: false
+    t.decimal "monto", precision: 20, scale: 6, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["conciliacion_bancaria_id"], name: "index_partidas_extractos_bancarios_on_conciliacion_bancaria_id"
+    t.index ["conciliacion_bancaria_id", "fecha"], name: "idx_partidas_extracto_fecha"
+    t.index ["conciliacion_bancaria_id", "referencia"], name: "idx_partidas_extracto_referencia", unique: true
+    t.index ["usuario_creador_id"], name: "index_partidas_extractos_bancarios_on_usuario_creador_id"
+    t.check_constraint "monto <> 0::numeric", name: "chk_partida_extracto_monto"
+  end
+
+  create_table "conciliaciones_bancarias_matches", force: :cascade do |t|
+    t.bigint "partida_extracto_bancario_id", null: false
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.bigint "usuario_id", null: false
+    t.bigint "usuario_desvinculador_id"
+    t.decimal "monto_snapshot", precision: 20, scale: 6, null: false
+    t.date "fecha_extracto_snapshot", null: false
+    t.date "fecha_libro_snapshot", null: false
+    t.string "referencia_snapshot", limit: 120, null: false
+    t.string "codigo_asiento_snapshot", limit: 120, null: false
+    t.datetime "desvinculado_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["detalle_asiento_contable_id"], name: "idx_conciliacion_match_detalle_activo", unique: true, where: "(desvinculado_at IS NULL)"
+    t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_historial_partida"
+    t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_partida_activa", unique: true, where: "(desvinculado_at IS NULL)"
+    t.index ["usuario_desvinculador_id"], name: "index_conciliaciones_bancarias_matches_on_usuario_desvinculador_id"
+    t.index ["usuario_id"], name: "index_conciliaciones_bancarias_matches_on_usuario_id"
+    t.check_constraint "(desvinculado_at IS NULL AND usuario_desvinculador_id IS NULL) OR (desvinculado_at IS NOT NULL AND usuario_desvinculador_id IS NOT NULL)", name: "chk_conciliacion_match_desvinculacion"
   end
 
   create_table "cuentas_contables", force: :cascade do |t|
@@ -1978,5 +2060,18 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_03_180000) do
   add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables", column: "cuenta_contable_id"
   add_foreign_key "tipo_articulo_cuentas_contables", "configuraciones_entidades_cuentas", column: "configuracion_entidad_cuenta_id"
+  add_foreign_key "conciliaciones_bancarias", "cuentas_bancarias", column: "cuenta_bancaria_id"
+  add_foreign_key "conciliaciones_bancarias", "cuentas_contables", column: "cuenta_contable_id"
+  add_foreign_key "conciliaciones_bancarias", "divisas", column: "divisa_id"
+  add_foreign_key "conciliaciones_bancarias", "periodos_fiscales", column: "periodo_fiscal_id"
+  add_foreign_key "conciliaciones_bancarias", "users", column: "usuario_creador_id"
+  add_foreign_key "conciliaciones_bancarias", "users", column: "usuario_cerrador_id"
+  add_foreign_key "conciliaciones_bancarias", "users", column: "usuario_cancelador_id"
+  add_foreign_key "partidas_extractos_bancarios", "conciliaciones_bancarias", column: "conciliacion_bancaria_id"
+  add_foreign_key "partidas_extractos_bancarios", "users", column: "usuario_creador_id"
+  add_foreign_key "conciliaciones_bancarias_matches", "partidas_extractos_bancarios", column: "partida_extracto_bancario_id"
+  add_foreign_key "conciliaciones_bancarias_matches", "detalles_asientos_contables", column: "detalle_asiento_contable_id"
+  add_foreign_key "conciliaciones_bancarias_matches", "users", column: "usuario_id"
+  add_foreign_key "conciliaciones_bancarias_matches", "users", column: "usuario_desvinculador_id"
 
 end
