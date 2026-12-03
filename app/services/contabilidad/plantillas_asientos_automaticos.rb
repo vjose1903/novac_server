@@ -28,6 +28,12 @@ module Contabilidad
         descripcion: 'Borrador sin cuentas predeterminadas. Configure débito a la CxP histórica por factura y el crédito explícito al banco al emitir o a una cuenta auxiliar de cheques pendientes.'
       },
       {
+        key: 'liquidacion_suplidor_cheque',
+        version: 1,
+        nombre: 'Liquidación de cheque pendiente a suplidor',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito a la cuenta histórica de cheques pendientes y crédito al banco del cheque.'
+      },
+      {
         key: 'factura_venta_costo_ventas',
         version: 1,
         nombre: 'Costo de ventas por salida de venta',

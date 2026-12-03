@@ -550,9 +550,15 @@ module Contabilidad
       def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
         resultado = @cuenta_resolver.resolver(linea, contexto_linea)
         cuenta = resultado.fetch(:cuenta)
-        tercero = value(contexto_linea, :tercero) || {}
+        es_banco_liquidacion_cheque = evento_key.to_s == 'liquidacion_suplidor_cheque' &&
+          linea.rol_contable_semantico(evento_key) == 'banco_cheque_liquidacion'
+        tercero = es_banco_liquidacion_cheque ? {} : (value(contexto_linea, :tercero) || {})
         origen_detalle = value(contexto_linea, :origen_detalle) || {}
-        entidad = value(contexto_linea, :entidad)
+        entidad = if es_banco_liquidacion_cheque
+          value(contexto_linea, :cuenta_bancaria)
+        else
+          value(contexto_linea, :entidad)
+        end
         tercero_type, tercero_id = identity(tercero)
         origen_detalle_type, origen_detalle_id = identity(origen_detalle)
         entidad_type, entidad_id = identity(entidad)

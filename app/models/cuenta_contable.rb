@@ -323,8 +323,40 @@ class CuentaContable < ApplicationRecord
         'liquidaciones_depositos.cuenta_control_contrapartida_id IN (:ids)',
         ids: ids_subarbol
       ).exists?
-    return unless liquidacion_pendiente
+    if liquidacion_pendiente
+      errors.add(:estado, 'No se puede desactivar esta cuenta o su subárbol porque participa en una liquidación de depósito pendiente de reversa.')
+    end
 
-    errors.add(:estado, 'No se puede desactivar esta cuenta o su subárbol porque participa en una liquidación de depósito pendiente de reversa.')
+    return unless self.class.connection.data_source_exists?('liquidaciones_contables_cheques')
+    liquidacion_cheque_pendiente = LiquidacionContableCheque.left_joins(:reversion)
+      .where(reversiones_liquidaciones_contables_cheques: { id: nil })
+      .where(
+        'liquidaciones_contables_cheques.cuenta_contable_banco_id IN (:ids) OR ' \
+        'liquidaciones_contables_cheques.cuenta_control_banco_id IN (:ids) OR ' \
+        'liquidaciones_contables_cheques.cuenta_contable_transito_id IN (:ids) OR ' \
+        'liquidaciones_contables_cheques.cuenta_control_transito_id IN (:ids)',
+        ids: ids_subarbol
+      ).exists?
+    if liquidacion_cheque_pendiente
+      errors.add(:estado, 'No se puede desactivar esta cuenta o su subárbol porque participa en una liquidación de cheque pendiente de reversa.')
+    end
+
+    cheques_sin_liquidar = Cheque.where(estado: true, estado_liquidacion: 'pendiente_liquidacion')
+      .where.not(pago_factura_id: nil)
+    if self.class.connection.data_source_exists?('liquidaciones_contables_cheques')
+      cheques_sin_liquidar = cheques_sin_liquidar.where.not(id: LiquidacionContableCheque.select(:cheque_id))
+    end
+    pagos_cheque_pendientes = cheques_sin_liquidar.select(:pago_factura_id)
+    cuenta_bancaria_cheque_pendiente = CuentaBancaria.where(
+      id: cheques_sin_liquidar.select(:cuenta_bancaria_id),
+      cuenta_contable_id: ids_subarbol
+    ).exists?
+    cuenta_transitoria_cheque_pendiente = DetalleAsientoContable.where(
+      origen_type: 'PagoFactura', origen_id: pagos_cheque_pendientes,
+      rol_contable: 'pago_suplidor_cheque', cuenta_contable_auxiliar_id: ids_subarbol
+    ).exists?
+    if cuenta_bancaria_cheque_pendiente || cuenta_transitoria_cheque_pendiente
+      errors.add(:estado, 'No se puede desactivar esta cuenta o su subárbol porque pertenece a un pago con cheque pendiente de liquidación o reversa.')
+    end
   end
 end

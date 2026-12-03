@@ -2,6 +2,7 @@ class Cheque < ApplicationRecord
   belongs_to :cuenta_bancaria
   belongs_to :divisa
   belongs_to :pago_factura, optional: true
+  has_one :liquidacion_contable_cheque, dependent: :restrict_with_error
 
   has_many   :detalle_cheques
 

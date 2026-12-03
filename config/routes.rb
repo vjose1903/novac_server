@@ -402,6 +402,11 @@ Rails.application.routes.draw do
       get "filtro/:arg" => "cheques#getChequesFiltrados"
       delete "anular/:id" => "cheques#anularCheque"
     end
+    member do
+      get :liquidacion
+      post :liquidar
+      post 'liquidaciones/:liquidacion_id/revertir' => 'cheques#revertir_liquidacion', as: :revertir_liquidacion
+    end
   end
 
   resources :cuentas_contables, only: [:index, :show, :create, :update] do

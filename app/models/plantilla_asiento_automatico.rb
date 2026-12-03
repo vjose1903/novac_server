@@ -91,6 +91,18 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         errores << 'La contrapartida fija debe ser un auxiliar de pasivo activo del grupo 2, no vinculado a banco.' unless elegible
       end
     end
+    if key == 'liquidacion_suplidor_cheque'
+      transito = lineas.select { |linea| linea.rol_contable_semantico == 'cheque_pendiente_liquidacion' }
+      banco = lineas.select { |linea| linea.rol_contable_semantico == 'banco_cheque_liquidacion' }
+      estructura_valida = lineas.length == 2 && transito.one? && banco.one? &&
+        transito.first.ambito == 'documento' && transito.first.lado == 'debito' &&
+        transito.first.importe_key == 'total' && transito.first.selector_tipo == 'cuenta_origen' &&
+        transito.first.selector_key == 'cheque_pendiente_liquidacion' && transito.first.omitir_si_cero == false &&
+        banco.first.ambito == 'documento' && banco.first.lado == 'credito' && banco.first.importe_key == 'total' &&
+        banco.first.selector_tipo == 'cuenta_bancaria' && banco.first.selector_key == 'banco_cheque_liquidacion' &&
+        banco.first.omitir_si_cero == false
+      errores << 'La liquidación de cheque debe contener exactamente un débito a la cuenta transitoria histórica y un crédito al banco del cheque, ambos obligatorios por el total.' unless estructura_valida
+    end
     if key == 'nota_credito_venta'
       roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar]
       roles_configurados = lineas.map(&:selector_key)

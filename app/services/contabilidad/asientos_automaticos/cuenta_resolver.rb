@@ -70,6 +70,7 @@ module Contabilidad
 
       def resolver_cuenta_bancaria(linea, contexto)
         return resolver_cuenta_bancaria_pago_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
+        return resolver_cuenta_bancaria_liquidacion_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_bancaria_deposito(linea, contexto)
         end
@@ -117,6 +118,9 @@ module Contabilidad
       end
 
       def resolver_cuenta_origen(linea, contexto)
+        if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
+          return resolver_cuenta_transitoria_cheque(linea, contexto)
+        end
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_origen_deposito(linea, contexto)
         end
@@ -172,6 +176,47 @@ module Contabilidad
         end
 
         [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_transitoria_cheque(linea, contexto)
+        cheque = contexto[:cheque] || contexto['cheque']
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        detalle = contexto[:detalle_transito_historico] || contexto['detalle_transito_historico']
+        unless linea.selector_key == 'cheque_pendiente_liquidacion' && cheque.is_a?(Cheque) && cheque.persisted? &&
+            cheque.estado? && cheque.estado_liquidacion == 'pendiente_liquidacion' && pago.is_a?(PagoFactura) &&
+            pago.persisted? && cheque.pago_factura_id == pago.id && detalle.is_a?(DetalleAsientoContable) && detalle.persisted? &&
+            detalle.rol_contable == 'pago_suplidor_cheque' && detalle.valor_credito.present? && detalle.valor_debito.nil?
+          raise CuentaNoResueltaError, 'La plantilla requiere la cuenta auxiliar acreedora del cheque pendiente registrada en el asiento original del pago.'
+        end
+        cuenta = CuentaContable.find_by(id: detalle.cuenta_contable_auxiliar_id)
+        control = cuenta&.cuenta_control
+        unless cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+            cuenta.grupo_cuenta&.grupo.to_i == 2 && control&.estado? && control.is_control &&
+            control.id == detalle.cuenta_contable_control_id && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+          raise CuentaNoResueltaError, 'La cuenta transitoria histórica debe ser un pasivo auxiliar real activo del grupo 2.'
+        end
+        [cuenta, nil, detalle.cuenta_comun == true]
+      end
+
+      def resolver_cuenta_bancaria_liquidacion_cheque(linea, contexto)
+        cheque = contexto[:cheque] || contexto['cheque']
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        unless linea.selector_key == 'banco_cheque_liquidacion' && cheque.is_a?(Cheque) && cheque.persisted? &&
+            cheque.estado? && cheque.estado_liquidacion == 'pendiente_liquidacion' && pago.is_a?(PagoFactura) &&
+            pago.persisted? && cheque.pago_factura_id == pago.id && banco.is_a?(CuentaBancaria) &&
+            banco.persisted? && banco.id == cheque.cuenta_bancaria_id
+          raise CuentaNoResueltaError, 'La plantilla requiere el banco persistido del cheque pendiente del suplidor.'
+        end
+        unless banco.estado? && banco.divisa&.estado? && banco.divisa.is_principal && banco.divisa_id == cheque.divisa_id
+          raise CuentaNoResueltaError, 'El banco del cheque debe estar activo y usar la moneda funcional.'
+        end
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, "La cuenta contable del cheque #{cheque.id}")
+        unless cuenta.grupo_cuenta&.grupo.to_i == 1
+          raise CuentaNoResueltaError, 'La cuenta contable del banco debe pertenecer al grupo 1 de activos.'
+        end
+        [cuenta, nil, false]
       end
 
       def resolver_cuenta_por_pagar_historica(linea, contexto, factura)

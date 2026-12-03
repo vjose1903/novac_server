@@ -20,6 +20,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     'nota_credito_reversion_regularizacion_faltante' => { 'inventario' => 'inventario', 'costo_ventas' => 'costo_ventas' },
     'transferencia_salida' => { 'cuenta_transito' => 'cuenta_transito', 'banco_origen' => 'banco_origen' },
     'transferencia_entrada' => { 'banco_destino' => 'banco_destino', 'cuenta_transito' => 'cuenta_transito' },
+    'liquidacion_suplidor_cheque' => { 'cheque_pendiente_liquidacion' => 'cheque_pendiente_liquidacion', 'banco_cheque_liquidacion' => 'banco_cheque_liquidacion' },
     'deposito_traslado_caja' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
     'deposito_cobro_vinculado' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
     'deposito_otro' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' }
@@ -107,6 +108,9 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     if evento == 'pago_suplidor_cheque' && ambito == 'pago' && importe_key == 'monto_pago'
       return 'pago_suplidor_cheque'
     end
+    if evento == 'liquidacion_suplidor_cheque' && ambito == 'documento' && importe_key == 'total'
+      return selector_key.to_s if %w[cheque_pendiente_liquidacion banco_cheque_liquidacion].include?(selector_key.to_s)
+    end
 
     if evento == 'nota_credito_venta' && ambito == 'detalle' && selector_tipo == 'cuenta_origen'
       return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
@@ -146,6 +150,8 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       { 'cuenta_transito' => 'debito', 'banco_origen' => 'credito' }.fetch(rol)
     elsif plantilla_asiento_automatico&.key == 'transferencia_entrada'
       { 'banco_destino' => 'debito', 'cuenta_transito' => 'credito' }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
+      { 'cheque_pendiente_liquidacion' => 'debito', 'banco_cheque_liquidacion' => 'credito' }.fetch(rol)
     elsif %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(plantilla_asiento_automatico&.key)
       { 'banco_deposito' => 'debito', 'cuenta_contrapartida_deposito' => 'credito' }.fetch(rol)
     elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) && rol == 'inventario'
@@ -212,6 +218,18 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     end
     if ambito == 'pago' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque' && !%w[cuenta_bancaria cuenta_fija].include?(selector_tipo)
       errors.add(:selector_tipo, 'debe elegir explícitamente el banco del cheque o una cuenta fija de cheques pendientes.')
+    end
+    if plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
+      unless ambito == 'documento' && importe_key == 'total' && omitir_si_cero == false
+        errors.add(:base, 'La liquidación de cheque requiere líneas documento por total, obligatorias.')
+      end
+      if selector_key == 'cheque_pendiente_liquidacion'
+        errors.add(:selector_tipo, 'debe resolver la cuenta transitoria histórica del pago.') unless selector_tipo == 'cuenta_origen'
+      elsif selector_key == 'banco_cheque_liquidacion'
+        errors.add(:selector_tipo, 'debe resolver la cuenta bancaria del cheque.') unless selector_tipo == 'cuenta_bancaria'
+      else
+        errors.add(:selector_key, 'debe ser cheque_pendiente_liquidacion o banco_cheque_liquidacion.')
+      end
     end
     if ambito != 'pago' && selector_tipo == 'cuenta_forma_pago'
       errors.add(:selector_tipo, 'solo se puede usar con el ámbito pago.')
@@ -311,6 +329,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       clave_permitida = (evento == 'transferencia_salida' && selector_key == 'banco_origen') ||
         (evento == 'transferencia_entrada' && selector_key == 'banco_destino') ||
         (%w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(evento) && selector_key == 'banco_deposito') ||
+        (evento == 'liquidacion_suplidor_cheque' && selector_key == 'banco_cheque_liquidacion') ||
         (evento == 'pago_suplidor_cheque' && selector_key == 'banco_cheque')
       errors.add(:selector_key, 'debe corresponder al banco del documento origen.') unless clave_permitida
       ambitos_validos_banco = evento == 'pago_suplidor_cheque' ? %w[pago] : %w[documento]
