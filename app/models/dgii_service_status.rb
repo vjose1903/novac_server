@@ -14,11 +14,42 @@ class DgiiServiceStatus
       []
     end
 
-    Array(services).filter_map do |service|
+    normalized_services = Array(services).filter_map do |service|
       next unless service.is_a?(Hash)
       row = service.transform_keys { |key| key.to_s.downcase }
       { servicio: row['servicio'].to_s, ambiente: row['ambiente'].to_s, estatus: (row['estatus'] || row['status']).to_s.strip }
     end
+
+    services_for_runtime(normalized_services)
+  end
+
+  def self.services_for_runtime(services)
+    rows = Array(services)
+    return rows unless Rails.env.production?
+
+    rows.select do |service|
+      next false unless service.is_a?(Hash)
+
+      fields = service.transform_keys { |key| key.to_s.downcase }
+      normalized_environment(fields['ambiente']) == 2
+    end
+  end
+
+  def self.status_for_services(services)
+    rows = Array(services)
+    return 'unknown' if rows.empty?
+
+    rows.all? { |service| service[:estatus].to_s.strip.casecmp?('disponible') } ? 'available' : 'degraded'
+  end
+
+  def self.snapshot_for_runtime(snapshot)
+    return snapshot unless Rails.env.production? && snapshot.is_a?(Hash)
+
+    normalized_snapshot = snapshot.with_indifferent_access.deep_dup
+    services = services_for_runtime(normalized_snapshot[:services])
+    normalized_snapshot[:services] = services
+    normalized_snapshot[:status] = status_for_services(services)
+    normalized_snapshot
   end
 
   def self.environment_available?(snapshot, environment)

@@ -28,11 +28,11 @@ class DgiiServiceStatusPoller
     # Invoice creation can refresh the persisted snapshot even without socket subscribers.
     def refresh_snapshot
       cached = DgiiWorkerControl.fresh_dgii_service_status_snapshot(max_age: POLL_INTERVAL_SECONDS.seconds)
-      return cached if cached
-      return DgiiWorkerControl.fresh_dgii_service_status_snapshot unless @refresh_mutex.try_lock
+      return DgiiServiceStatus.snapshot_for_runtime(cached) if cached
+      return DgiiServiceStatus.snapshot_for_runtime(DgiiWorkerControl.fresh_dgii_service_status_snapshot) unless @refresh_mutex.try_lock
 
       begin
-        payload = fetch_status
+        payload = DgiiServiceStatus.snapshot_for_runtime(fetch_status)
         DgiiWorkerControl.store_dgii_service_status_snapshot!(payload)
         payload
       ensure
@@ -86,16 +86,8 @@ class DgiiServiceStatusPoller
     def fetch_status
       response = DgiiServiceStatusService.new.obtener_estatus
       services = DgiiServiceStatus.normalize_services(response)
-      state = if services.empty?
-        "unknown"
-      elsif services.all? { |service| service[:estatus].casecmp?("disponible") }
-        "available"
-      else
-        "degraded"
-      end
-
       {
-        status: state,
+        status: DgiiServiceStatus.status_for_services(services),
         services: services,
         checked_at: Time.current.utc.iso8601(3)
       }

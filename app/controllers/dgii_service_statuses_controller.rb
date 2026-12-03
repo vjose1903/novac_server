@@ -14,7 +14,8 @@ class DgiiServiceStatusesController < ApplicationController
   end
 
   def environment
-    render_data(DgiiServiceStatusService.new.verificar_estado(ambiente: params.require(:ambiente)))
+    ambiente = Rails.env.production? ? 2 : params.require(:ambiente)
+    render_data(DgiiServiceStatusService.new.verificar_estado(ambiente: ambiente))
   rescue ActionController::ParameterMissing, ArgumentError => error
     render json: { msg: error.message }, status: :unprocessable_entity
   end
