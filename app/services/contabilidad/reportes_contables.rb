@@ -251,7 +251,181 @@ module Contabilidad
       }
     end
 
+    def estado_flujo_efectivo_diagnostico(params)
+      filtros = normalizar_filtros_flujo_efectivo!(params)
+      desde = filtros[:desde]
+      hasta = filtros[:hasta]
+      configuraciones = ConfiguracionFlujoEfectivo.where.not(publicada_at: nil)
+        .order(vigente_desde: :asc, version: :asc).to_a
+      configuracion = configuraciones.select { |item| item.vigente_desde <= desde }.max_by { |item| [item.vigente_desde, item.version] }
+      cambios_en_rango = configuraciones.select { |item| item.vigente_desde > desde && item.vigente_desde <= hasta }
+
+      bloqueos = []
+      unless configuracion
+        bloqueos << { codigo: 'configuracion_ausente', mensaje: 'No existe configuración de efectivo y equivalentes vigente al inicio del rango.' }
+      end
+      if cambios_en_rango.any?
+        bloqueos << {
+          codigo: 'configuracion_cambia_en_rango',
+          mensaje: 'La configuración de efectivo y equivalentes cambia dentro del rango; no se presentan saldos parciales.',
+          versiones: cambios_en_rango.map { |item| { id: item.id, version: item.version, vigente_desde: item.vigente_desde.iso8601 } }
+        }
+      end
+
+      miembros = configuracion&.cuentas_efectivo_configuradas&.includes(:cuenta_contable)&.to_a || []
+      cuentas_ids = miembros.map(&:cuenta_contable_id).uniq
+      asientos_sin_fecha = diagnostico_asientos_sin_fecha(cuentas_ids)
+      if asientos_sin_fecha[:cantidad_lineas].positive?
+        bloqueos << {
+          codigo: 'asientos_sin_fecha',
+          mensaje: 'Hay líneas GL activas y validadas sin fecha equivalente en cuentas configuradas; no se pueden calcular los saldos del rango.',
+          cantidad_lineas: asientos_sin_fecha[:cantidad_lineas],
+          cantidad_asientos: asientos_sin_fecha[:cantidad_asientos],
+          asientos_ids_muestra: asientos_sin_fecha[:asientos_ids_muestra],
+          muestra_truncada: asientos_sin_fecha[:muestra_truncada]
+        }
+      end
+
+      sin_cifras = bloqueos.any?
+      saldos = sin_cifras ? {} : saldos_flujo_efectivo(cuentas_ids, desde, hasta)
+      cuentas = miembros.map do |miembro|
+        cuenta = miembro.cuenta_contable
+        saldo = if sin_cifras
+          nil
+        else
+          saldos[cuenta.id] || { saldo_inicial: 0.to_d, debitos: 0.to_d, creditos: 0.to_d,
+            movimiento_neto: 0.to_d, saldo_final: 0.to_d, ultima_fecha: nil }
+        end
+        {
+          cuenta: serializar_cuenta_diagnostico(cuenta),
+          clasificacion: miembro.clasificacion,
+          restringida: miembro.restringida,
+          activa: cuenta.estado,
+          tuvo_movimiento: saldo ? saldo[:ultima_fecha].present? : nil,
+          debitos_movimiento: saldo && decimal(saldo[:debitos]),
+          creditos_movimiento: saldo && decimal(saldo[:creditos]),
+          saldo_inicial: saldo && decimal(saldo[:saldo_inicial]),
+          movimiento_neto: saldo && decimal(saldo[:movimiento_neto]),
+          saldo_final: saldo && decimal(saldo[:saldo_final]),
+          ultima_fecha_movimiento: saldo&.dig(:ultima_fecha)&.iso8601
+        }
+      end
+
+      bancos_no_incluidos = cuentas_bancarias_no_incluidas(cuentas_ids)
+      advertencias = []
+      miembros.each do |miembro|
+        cuenta = miembro.cuenta_contable
+        saldo = if sin_cifras
+          nil
+        else
+          saldos[cuenta.id] || { saldo_inicial: 0.to_d, debitos: 0.to_d, creditos: 0.to_d,
+            movimiento_neto: 0.to_d, saldo_final: 0.to_d, ultima_fecha: nil }
+        end
+        advertencias << { codigo: 'efectivo_restringido', cuenta_contable_id: cuenta.id,
+          mensaje: "La cuenta #{cuenta.codigo} está marcada como restringida; el tratamiento de efectivo restringido no está definido." } if miembro.restringida
+        advertencias << { codigo: 'cuenta_inactiva', cuenta_contable_id: cuenta.id,
+          mensaje: "La cuenta #{cuenta.codigo} está inactiva." } unless cuenta.estado
+        if saldo && saldo[:ultima_fecha].nil?
+          advertencias << { codigo: 'sin_actividad', cuenta_contable_id: cuenta.id,
+            mensaje: "La cuenta #{cuenta.codigo} no tuvo movimientos GL en el rango consultado." }
+        end
+      end
+      bancos_no_incluidos.each do |item|
+        advertencias << { codigo: 'cuenta_bancaria_no_incluida', cuenta_contable_id: item[:cuenta_contable][:id],
+          mensaje: "La cuenta GL #{item[:cuenta_contable][:codigo]} está enlazada a una cuenta bancaria, pero no fue seleccionada en la configuración; se excluye del diagnóstico." }
+      end
+
+      {
+        alcance: 'Diagnóstico de preparación basado exclusivamente en auxiliares configurados y asientos GL activos validados. No es un Estado de Flujo de Efectivo oficial; no confirma conciliación ni liquidación bancaria.',
+        estado_preparacion: bloqueos.empty? ? 'disponible_para_revision' : 'bloqueado',
+        preparado_para_estado_oficial: false,
+        cifras_disponibles: !sin_cifras,
+        filtros: { periodo_fiscal_id: filtros[:periodo_fiscal]&.id, desde: desde.iso8601, hasta: hasta.iso8601 },
+        configuracion: configuracion && { id: configuracion.id, version: configuracion.version, vigente_desde: configuracion.vigente_desde.iso8601 },
+        bloqueos: bloqueos,
+        advertencias: advertencias,
+        cuentas: cuentas,
+        cuentas_bancarias_no_incluidas: bancos_no_incluidos,
+        asientos_pendientes_fallidos: metadatos_pendientes_fallidos(filtros)
+      }
+    end
+
     private
+
+    def normalizar_filtros_flujo_efectivo!(params)
+      params = params.to_h.with_indifferent_access
+      extras = params.keys.map(&:to_s) - %w[periodo_fiscal_id desde hasta]
+      raise ErrorConsulta, "Parámetros desconocidos: #{extras.join(', ')}." if extras.any?
+
+      filtros = normalizar_filtros!(params.slice(:periodo_fiscal_id, :desde, :hasta))
+      { periodo_fiscal: filtros[:periodo_fiscal], desde: filtros[:desde], hasta: filtros[:hasta] }
+    end
+
+    def diagnostico_asientos_sin_fecha(cuenta_ids)
+      return { cantidad_lineas: 0, cantidad_asientos: 0, asientos_ids_muestra: [], muestra_truncada: false } if cuenta_ids.empty?
+
+      relation = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+        .where(cuenta_contable_auxiliar_id: cuenta_ids, cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: nil })
+      cantidad_lineas = relation.count
+      asientos = relation.distinct.order(:cabeza_asiento_contable_id).limit(101).pluck(:cabeza_asiento_contable_id)
+      { cantidad_lineas: cantidad_lineas, cantidad_asientos: relation.distinct.count(:cabeza_asiento_contable_id),
+        asientos_ids_muestra: asientos.first(100), muestra_truncada: asientos.length > 100 }
+    end
+
+    def saldos_flujo_efectivo(cuenta_ids, desde, hasta)
+      return {} if cuenta_ids.empty?
+
+      debit = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credit = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      net = "(#{debit} - #{credit})"
+      desde_sql = CuentaContable.connection.quote(desde.beginning_of_day)
+      hasta_sql = CuentaContable.connection.quote(hasta.end_of_day)
+      DetalleAsientoContable.joins(:cabeza_asiento_contable)
+        .where(cuenta_contable_auxiliar_id: cuenta_ids)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true })
+        .where('cabezas_asientos_contables.fecha_equivalente <= ?', hasta.end_of_day)
+        .where.not(cabezas_asientos_contables: { fecha_equivalente: nil })
+        .group(:cuenta_contable_auxiliar_id)
+        .pluck(
+          :cuenta_contable_auxiliar_id,
+          Arel.sql("COALESCE(SUM(CASE WHEN cabezas_asientos_contables.fecha_equivalente < #{desde_sql} THEN #{net} ELSE 0 END), 0)"),
+          Arel.sql("COALESCE(SUM(CASE WHEN cabezas_asientos_contables.fecha_equivalente BETWEEN #{desde_sql} AND #{hasta_sql} THEN #{debit} ELSE 0 END), 0)"),
+          Arel.sql("COALESCE(SUM(CASE WHEN cabezas_asientos_contables.fecha_equivalente BETWEEN #{desde_sql} AND #{hasta_sql} THEN #{credit} ELSE 0 END), 0)"),
+          Arel.sql("COALESCE(SUM(CASE WHEN cabezas_asientos_contables.fecha_equivalente BETWEEN #{desde_sql} AND #{hasta_sql} THEN #{net} ELSE 0 END), 0)"),
+          Arel.sql("MAX(CASE WHEN cabezas_asientos_contables.fecha_equivalente BETWEEN #{desde_sql} AND #{hasta_sql} THEN cabezas_asientos_contables.fecha_equivalente END)")
+        ).each_with_object({}) do |(cuenta_id, saldo_inicial, debitos, creditos, movimiento_neto, ultima_fecha), resultado|
+          apertura = saldo_inicial.to_d
+          movimiento = movimiento_neto.to_d
+          resultado[cuenta_id] = {
+            saldo_inicial: apertura, debitos: debitos.to_d, creditos: creditos.to_d,
+            movimiento_neto: movimiento, saldo_final: apertura + movimiento, ultima_fecha: ultima_fecha
+          }
+        end
+    end
+
+    def cuentas_bancarias_no_incluidas(cuentas_ids)
+      bancos = CuentaBancaria.includes(:divisa, :cuenta_contable, :cuenta_contable_prima).order(:id)
+      enlaces = bancos.flat_map do |banco|
+        [
+          { banco: banco, cuenta: banco.cuenta_contable, rol: 'principal' },
+          { banco: banco, cuenta: banco.cuenta_contable_prima, rol: 'extranjera' }
+        ].select { |enlace| enlace[:cuenta].present? }
+      end
+      enlaces.reject { |enlace| cuentas_ids.include?(enlace[:cuenta].id) }
+        .group_by { |enlace| enlace[:cuenta].id }
+        .map do |_cuenta_id, enlaces_cuenta|
+          cuenta = enlaces_cuenta.first[:cuenta]
+          { cuenta_contable: serializar_cuenta_diagnostico(cuenta),
+            cuentas_bancarias: enlaces_cuenta.map do |enlace|
+              { cuenta_bancaria_id: enlace[:banco].id, descripcion: enlace[:banco].descripcion,
+                divisa: enlace[:banco].divisa&.nombre, rol: enlace[:rol] }
+            end }
+        end
+    end
+
+    def serializar_cuenta_diagnostico(cuenta)
+      { id: cuenta.id, codigo: cuenta.codigo, descripcion: cuenta.descripcion, activa: cuenta.estado }
+    end
 
     def normalizar_filtros_balance!(params)
       params = params.to_h.with_indifferent_access

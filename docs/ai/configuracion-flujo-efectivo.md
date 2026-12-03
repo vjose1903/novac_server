@@ -10,7 +10,7 @@ Esta entrega prepara la definición auditable de las cuentas GL que una empresa 
 
 Las filas de cada publicación fijan la clasificación `efectivo` o `equivalente` y una bandera explícita `restringida`. Esta bandera solo identifica la condición; el sistema todavía no aplica tratamiento contable para efectivo restringido.
 
-## Lectura y diagnóstico
+## Lectura y diagnóstico de configuración
 
 `GET /configuracion_flujo_efectivo?fecha=YYYY-MM-DD` devuelve la versión publicada efectiva a la fecha en `configuracion` y el snapshot más reciente, independiente de esa fecha, en `ultima_configuracion`. También incluye `ultima_vigente_desde` y `proxima_fecha_publicable` para que un cliente pueda iniciar la nueva versión copiando el conjunto más reciente sin perder una publicación futura. `GET /configuracion_flujo_efectivo/diagnostico?desde=YYYY-MM-DD&hasta=YYYY-MM-DD` agrega por cuenta los débitos, créditos, neto de movimiento (débitos menos créditos del intervalo) y última fecha de movimientos de asientos activos validados. Ese neto solo describe actividad del rango; no es saldo inicial, saldo al corte ni saldo conciliado. Excluye asientos anulados/no validados y no consulta balances operativos, saldos iniciales bancarios, formas de pago ni movimientos sin asiento GL validado.
 
@@ -18,6 +18,10 @@ El diagnóstico informa cuentas enlazadas desde cuentas bancarias que no fueron 
 
 La respuesta del diagnóstico incluye el alcance literal: “Diagnóstico del mayor GL; no confirma conciliación ni liquidación bancaria.” La vinculación de una cuenta bancaria a una cuenta GL solo se muestra como referencia; no la agrega automáticamente a la clasificación publicada.
 
+Este endpoint de configuración solo resume actividad del período y no calcula saldo inicial o final. Para un diagnóstico de preparación con saldo GL inicial/movimiento/final, existe `GET /reportes_contables/estado_flujo_efectivo/diagnostico`; su contrato y límites están en [reportes-contables.md](reportes-contables.md). Ese diagnóstico también excluye del cálculo las cuentas bancarias enlazadas que no fueron elegidas explícitamente y bloquea todas las cifras cuando falta configuración vigente, la versión cambia dentro del rango o existen movimientos GL validados sin fecha.
+
 ## Permisos y límites
 
-El permiso independiente `configuracion_flujo_efectivo` contiene `read_one` (lectura de configuración y diagnóstico) y `create` (publicar versión). No hay PUT ni DELETE porque las publicaciones son append-only. No se generan cuentas, defaults, plantillas de asiento ni grupo 7. Este slice no está integrado con un reporte de flujo ni con conciliaciones bancarias.
+El permiso independiente `configuracion_flujo_efectivo` contiene `read_one` (lectura de configuración y diagnóstico de actividad) y `create` (publicar versión). No hay PUT ni DELETE porque las publicaciones son append-only. No se generan cuentas, defaults, plantillas de asiento ni grupo 7. La configuración alimenta el diagnóstico de preparación documentado en `reportes-contables.md`; este diagnóstico no es un reporte oficial ni confirma conciliaciones bancarias.
+
+La configuración se persiste en tablas ya existentes. La implementación del endpoint de diagnóstico de preparación no requiere migraciones ni cambios de `schema.rb`; su validación operativa en instalaciones nuevas queda pendiente de resolver el schema drift documentado para el repositorio.

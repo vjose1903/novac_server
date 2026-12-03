@@ -373,6 +373,7 @@ Rails.application.routes.draw do
   get "reportes_contables/balanza_comprobacion" => "reportes_contables#balanza_comprobacion"
   get "reportes_contables/estado_resultados" => "reportes_contables#estado_resultados"
   get "reportes_contables/balance_general" => "reportes_contables#balance_general"
+  get "reportes_contables/estado_flujo_efectivo/diagnostico" => "reportes_contables#estado_flujo_efectivo_diagnostico"
   get "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#index"
   put "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#update"
 
