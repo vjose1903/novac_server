@@ -1,4 +1,5 @@
 class PagoFacturasController < ApplicationController
+  before_action :authorize_contable_payment!, only: [:create]
   before_action :set_pago_factura, only: [:show, :destroy]
 
 
@@ -28,7 +29,12 @@ class PagoFacturasController < ApplicationController
 
   # POST /pago_facturas
   def create
-    crear_actualizar_pago
+    resultado = if system_has_contabilidad == true
+      Contabilidad::PagoSuplidorConCheque.crear(params)
+    else
+      PagoFactura.create_update(params, true)
+    end
+    resultado.send_response self
   end
 
   # PATCH/PUT /pago_facturas/1
@@ -48,6 +54,21 @@ class PagoFacturasController < ApplicationController
   end
 
   private
+    def authorize_contable_payment!
+      return if system_has_contabilidad != true
+      unless current_user
+        render json: { data: nil, msg: ['Para registrar un pago contable debe iniciar sesión.'] }, status: :unauthorized
+        return
+      end
+      autorizado = current_user.roles_permisos_acciones
+        .joins(permiso_accion: %i[permiso accion])
+        .where(permisos: { descripcion: 'pagos_compras' }, acciones: { descripcion: 'create' })
+        .exists?
+      return if autorizado
+
+      render json: { data: nil, msg: ['No tiene permiso para registrar pagos de compras.'] }, status: :forbidden
+    end
+
     # Use callbacks to share common setup or constraints between actions.
     def set_pago_factura
       respuesta = set_entidad(PagoFactura, params)

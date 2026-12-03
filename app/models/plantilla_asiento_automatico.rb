@@ -46,7 +46,7 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       errores << 'La plantilla de venta de contado debe configurar al menos una forma de pago.'
     elsif key == 'factura_venta_credito' && metodos_pago.any?
       errores << 'La plantilla de venta a crédito no puede incluir líneas de formas de pago.'
-    elsif !%w[factura_venta_contado recibo_ingreso factura_venta_credito].include?(key) && metodos_pago.any?
+    elsif !%w[factura_venta_contado recibo_ingreso factura_venta_credito pago_suplidor_cheque].include?(key) && metodos_pago.any?
       errores << 'Las líneas por forma de pago solo aplican a ventas de contado y recibos de ingreso.'
     end
     if key == 'factura_venta_credito'
@@ -68,6 +68,28 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         moras.one? && moras.first.selector_tipo == 'cuenta_fija' && moras.first.omitir_si_cero == true
       errores << 'La plantilla de recibo solo admite líneas por aplicación y por forma de pago.' if
         lineas.any? { |linea| !%w[aplicacion pago].include?(linea.ambito) }
+    end
+    if key == 'pago_suplidor_cheque'
+      cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar' }
+      contrapartidas = lineas.select { |linea| linea.rol_contable_semantico == 'pago_suplidor_cheque' }
+      contrapartida = contrapartidas.first
+      estructura_valida = lineas.length == 2 && cxp.one? && contrapartidas.one? &&
+        cxp.first.ambito == 'aplicacion' && cxp.first.lado == 'debito' && cxp.first.importe_key == 'deposito' &&
+        cxp.first.selector_tipo == 'cuenta_origen' && cxp.first.selector_key == 'cuenta_por_pagar' &&
+        cxp.first.omitir_si_cero == true && contrapartida.ambito == 'pago' && contrapartida.lado == 'credito' &&
+        contrapartida.importe_key == 'monto_pago' && contrapartida.omitir_si_cero == false &&
+        ((contrapartida.selector_tipo == 'cuenta_bancaria' && contrapartida.selector_key == 'banco_cheque' && contrapartida.cuenta_contable_id.nil?) ||
+          (contrapartida.selector_tipo == 'cuenta_fija' && contrapartida.cuenta_contable_id.present?))
+      errores << 'El pago con cheque requiere exactamente una aplicación que debite CxP histórica y una contrapartida explícita (banco seleccionado o auxiliar fija de cheques pendientes).' unless estructura_valida
+      if contrapartida&.selector_tipo == 'cuenta_fija'
+        cuenta = contrapartida.cuenta_contable
+        control = cuenta&.cuenta_control
+        elegible = cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+          cuenta.grupo_cuenta&.grupo.to_i == 2 && control&.estado? && control.is_control == true &&
+          control.grupo_cuenta_id == cuenta.grupo_cuenta_id &&
+          !CuentaBancaria.where(cuenta_contable_id: cuenta.id).or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta.id)).exists?
+        errores << 'La contrapartida fija debe ser un auxiliar de pasivo activo del grupo 2, no vinculado a banco.' unless elegible
+      end
     end
     if key == 'nota_credito_venta'
       roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar]

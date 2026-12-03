@@ -22,6 +22,12 @@ module Contabilidad
         descripcion: 'Borrador inicial. Configure los medios recibidos, la liquidación de la CxC histórica y la cuenta de mora antes de publicar.'
       },
       {
+        key: 'pago_suplidor_cheque',
+        version: 1,
+        nombre: 'Pago local a suplidor con cheque',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure débito a la CxP histórica por factura y el crédito explícito al banco al emitir o a una cuenta auxiliar de cheques pendientes.'
+      },
+      {
         key: 'factura_venta_costo_ventas',
         version: 1,
         nombre: 'Costo de ventas por salida de venta',

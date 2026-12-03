@@ -1,6 +1,7 @@
 class Cheque < ApplicationRecord
   belongs_to :cuenta_bancaria
   belongs_to :divisa
+  belongs_to :pago_factura, optional: true
 
   has_many   :detalle_cheques
 
@@ -10,6 +11,8 @@ class Cheque < ApplicationRecord
 
   validates :monto,             presence: { :message => "El monto del cheque no puede estar vacío." }, numericality: { greater_than: 0, :message => "La cantidad del monto del cheque debe de ser mayor a 0." }
   validates :fecha_equivalente, presence: { :message => "Debe de especificar una fecha para el cheque." }
+  before_update :proteger_cheque_de_pago
+  before_destroy :proteger_destruccion_cheque_de_pago
 
   def self.models_includes
     includes = [
@@ -156,6 +159,23 @@ class Cheque < ApplicationRecord
     end
 
     res
+  end
+
+  private
+
+  def proteger_cheque_de_pago
+    return unless pago_factura_id.present?
+    return if (changes.keys - %w[updated_at]).empty?
+
+    errors.add(:base, 'El cheque pertenece a un pago contabilizado y no se puede editar.')
+    throw(:abort)
+  end
+
+  def proteger_destruccion_cheque_de_pago
+    return unless pago_factura_id.present?
+
+    errors.add(:base, 'El cheque pertenece a un pago contabilizado y no se puede eliminar físicamente.')
+    throw(:abort)
   end
 
 end

@@ -100,6 +100,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
        selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_cobrar'
       return 'cuenta_por_cobrar'
     end
+    if evento == 'pago_suplidor_cheque' && ambito == 'aplicacion' &&
+       selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_pagar'
+      return 'cuenta_por_pagar'
+    end
+    if evento == 'pago_suplidor_cheque' && ambito == 'pago' && importe_key == 'monto_pago'
+      return 'pago_suplidor_cheque'
+    end
 
     if evento == 'nota_credito_venta' && ambito == 'detalle' && selector_tipo == 'cuenta_origen'
       return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
@@ -146,6 +153,10 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     elsif rol == 'cuenta_por_pagar' && %w[factura_compra factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key)
       'credito'
     elsif rol == 'cuenta_por_cobrar' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
+      'credito'
+    elsif rol == 'cuenta_por_pagar' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
+      'debito'
+    elsif rol == 'pago_suplidor_cheque' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
       'credito'
     elsif plantilla_asiento_automatico&.key == 'conduce_independiente_costo_diferido'
       { 'mercancia_entregada_no_facturada' => 'debito', 'inventario' => 'credito' }.fetch(rol)
@@ -196,8 +207,11 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     if ambito == 'detalle' && selector_tipo == 'entidad_configurada' && selector_entidad != 'articulo'
       errors.add(:selector_entidad, 'debe ser artículo para líneas por detalle.')
     end
-    if ambito == 'pago' && selector_tipo != 'cuenta_forma_pago'
+    if ambito == 'pago' && selector_tipo != 'cuenta_forma_pago' && plantilla_asiento_automatico&.key != 'pago_suplidor_cheque'
       errors.add(:selector_tipo, 'debe mapear una forma de pago cuando el ámbito es pago.')
+    end
+    if ambito == 'pago' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque' && !%w[cuenta_bancaria cuenta_fija].include?(selector_tipo)
+      errors.add(:selector_tipo, 'debe elegir explícitamente el banco del cheque o una cuenta fija de cheques pendientes.')
     end
     if ambito != 'pago' && selector_tipo == 'cuenta_forma_pago'
       errors.add(:selector_tipo, 'solo se puede usar con el ámbito pago.')
@@ -208,11 +222,11 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     if ambito != 'pago' && importe_key == 'monto_pago'
       errors.add(:importe_key, 'solo se puede usar con el ámbito pago.')
     end
-    if ambito == 'pago' && omitir_si_cero != true
+    if ambito == 'pago' && plantilla_asiento_automatico&.key != 'pago_suplidor_cheque' && omitir_si_cero != true
       errors.add(:omitir_si_cero, 'debe estar activo para líneas por forma de pago que no aparezcan en la factura.')
     end
     if ambito == 'aplicacion' && plantilla_asiento_automatico&.key != 'recibo_ingreso'
-      errors.add(:ambito, 'solo se puede usar con la plantilla de recibos de ingreso.')
+      errors.add(:ambito, 'solo se puede usar con recibos de ingreso o pagos de suplidor con cheque.') unless plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
     end
     if ambito == 'aplicacion' && !%w[deposito mora].include?(importe_key)
       errors.add(:importe_key, 'debe ser depósito o mora para una aplicación de recibo.')
@@ -221,9 +235,12 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:importe_key, 'solo se puede usar con el ámbito de aplicación de recibos.')
     end
     if ambito == 'aplicacion' && importe_key == 'deposito'
-      errors.add(:selector_tipo, 'debe resolver la cuenta histórica de CxC para el depósito.') unless selector_tipo == 'cuenta_origen'
-      errors.add(:selector_key, 'debe ser cuenta_por_cobrar para resolver la deuda original.') unless selector_key == 'cuenta_por_cobrar'
-      errors.add(:lado, 'debe acreditar la CxC de la factura.') unless lado == 'credito'
+      es_pago_suplidor = plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
+      errors.add(:selector_tipo, 'debe resolver la cuenta histórica de origen.') unless selector_tipo == 'cuenta_origen'
+      rol_esperado = es_pago_suplidor ? 'cuenta_por_pagar' : 'cuenta_por_cobrar'
+      errors.add(:selector_key, "debe ser #{rol_esperado} para resolver la deuda original.") unless selector_key == rol_esperado
+      lado_esperado = es_pago_suplidor ? 'debito' : 'credito'
+      errors.add(:lado, "debe #{es_pago_suplidor ? 'debitar' : 'acreditar'} la cuenta histórica de la factura.") unless lado == lado_esperado
       errors.add(:omitir_si_cero, 'debe omitirse cuando la aplicación no liquida CxC.') unless omitir_si_cero == true
       errors.add(:cuenta_contable, 'no aplica para la cuenta histórica de origen.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para la cuenta histórica de origen.') if configuracion_entidad_cuenta_id.present?
@@ -293,10 +310,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       evento = plantilla_asiento_automatico&.key
       clave_permitida = (evento == 'transferencia_salida' && selector_key == 'banco_origen') ||
         (evento == 'transferencia_entrada' && selector_key == 'banco_destino') ||
-        (%w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(evento) && selector_key == 'banco_deposito')
+        (%w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(evento) && selector_key == 'banco_deposito') ||
+        (evento == 'pago_suplidor_cheque' && selector_key == 'banco_cheque')
       errors.add(:selector_key, 'debe corresponder al banco del documento origen.') unless clave_permitida
-      errors.add(:ambito, 'debe ser documento para liquidaciones bancarias.') unless ambito == 'documento'
-      errors.add(:importe_key, 'debe ser total para liquidaciones bancarias.') unless importe_key == 'total'
+      ambitos_validos_banco = evento == 'pago_suplidor_cheque' ? %w[pago] : %w[documento]
+      importe_esperado = evento == 'pago_suplidor_cheque' ? 'monto_pago' : 'total'
+      errors.add(:ambito, 'debe ser documento/pago para liquidaciones bancarias.') unless ambitos_validos_banco.include?(ambito)
+      errors.add(:importe_key, "debe ser #{importe_esperado} para liquidaciones bancarias.") unless importe_key == importe_esperado
       errors.add(:cuenta_contable, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if configuracion_entidad_cuenta_id.present?
     end

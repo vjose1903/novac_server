@@ -13,6 +13,30 @@ El backend deriva el rol semántico `cuenta_por_pagar` desde esa configuración 
 
 No se modifica una plantilla publicada. Para una empresa con versiones antiguas sin esta línea, se debe publicar una versión nueva antes de contabilizar compras a crédito; una compra no se debe contabilizar con una cuenta de suplidor no clasificable como CxP histórica.
 
-## Límites de este contrato
+## Pago local a suplidor mediante cheque
 
-Esta base no habilita todavía `PagoFactura`, cheques emitidos, pagos parciales contables, liquidaciones bancarias ni reversas. Tampoco crea un asiento nuevo o cambia el comportamiento de empresas sin contabilidad. El siguiente slice debe resolver la única línea histórica `cuenta_por_pagar` de cada factura origen, validar aplicación/saldo bajo locks y postear un único débito CxP por pago. La liquidación de un cheque puede mover únicamente la cuenta de fondos pendiente a banco; nunca debe volver a afectar CxP. Las divisas y tasas del pago no están cubiertas aquí.
+Con contabilidad activa, `POST /pago_facturas` usa `Contabilidad::PagoSuplidorConCheque`. El contrato acepta una sola modalidad y cuenta bancaria explícita:
+
+```json
+{
+  "idempotency_key": "UUID por intento lógico",
+  "suplidor_id": 17,
+  "fecha_equivalente": "2026-12-03",
+  "pago_factura_detalles": [
+    { "cabecera_factura_id": 42, "deposito": 1250.00 }
+  ],
+  "metodos_de_pago": [
+    { "forma_pago": "Cheque", "monto": 1250.00, "cuenta_bancaria_id": 4 }
+  ]
+}
+```
+
+La respuesta serializa el pago con `data.cheque` (`id`, `secuencia`, `cuenta_bancaria_id`, `fecha_equivalente`, `monto`, `estado_liquidacion`). Los errores de validación regresan en `msg`; el endpoint no acepta método mixto, tasa/divisa cliente, actor ni saldo de factura del payload. Se verifica permiso `pagos_compras.create`.
+
+El servicio bloquea suplidor, facturas, banco y secuencia; exige factura de compra activa, local, a crédito, del mismo suplidor y con CxP histórica procesada. La suma del cheque debe igualar exactamente las aplicaciones y ninguna puede exceder el saldo bloqueado. Factura, aplicaciones, cheque, secuencia, asiento y evento de idempotencia se guardan dentro de la misma transacción. Repetir la misma clave y carga devuelve el mismo pago; reutilizarla con otra carga es conflicto.
+
+La plantilla publicada `pago_suplidor_cheque` debe definir exactamente dos líneas: una aplicación que debita la CxP histórica de cada factura y una única contrapartida de crédito explícita. La contrapartida puede ser la cuenta bancaria exacta del cheque (el cheque queda `emitido`) o una auxiliar fija de pasivo del grupo 2 no vinculada a banco (queda `pendiente_liquidacion`). No se elige un modo por defecto; sin plantilla completa no se registra el pago. `ensure_drafts` incluye un borrador vacío sin cuenta predeterminada para que el contador defina y publique esa política.
+
+`Cheques ↔ PagoFactura` queda asociado con índice único y la edición, destrucción física o anulación legacy del pago/cheque relacionado se bloquea. El reverso append-only y la posterior liquidación de un cheque pendiente son cortes siguientes; la liquidación debe mover únicamente cheques pendientes→banco y no volver a tocar CxP. El flujo legacy sigue operando sin contabilidad.
+
+La migración que agrega idempotencia, la asociación y el estado de liquidación está escrita, pero no aplicada. No se han ejecutado pruebas, builds ni migraciones en este slice.

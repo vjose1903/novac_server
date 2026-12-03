@@ -40,10 +40,10 @@ module Contabilidad
         requiere_aplicaciones = lineas.any? { |linea| ambito(linea) == 'aplicacion' }
         es_factura = origen_type.to_s == 'CabeceraFactura'
         es_detalle_conduce_cogs = %w[factura_venta_costo_ventas conduce_independiente_costo_diferido].include?(evento_key.to_s) && origen_type.to_s == 'DetalleConduce'
-        if requiere_pagos && !%w[factura_venta_contado recibo_ingreso].include?(evento_key.to_s)
+        if requiere_pagos && !%w[factura_venta_contado recibo_ingreso pago_suplidor_cheque].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por forma de pago solo están habilitadas para ventas de contado y recibos de ingreso.']
         end
-        if requiere_aplicaciones && evento_key.to_s != 'recibo_ingreso'
+        if requiere_aplicaciones && !%w[recibo_ingreso pago_suplidor_cheque].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por aplicación solo están habilitadas para recibos de ingreso.']
         end
         detalles_contexto = if requiere_aplicaciones
@@ -73,11 +73,18 @@ module Contabilidad
           end
         end
         if requiere_pagos
-          formas_mapeadas = lineas.select { |linea| ambito(linea) == 'pago' }.map { |linea| value(linea, :selector_key).to_s }
-          formas_usadas = pagos_contexto.select { |pago| BigDecimal(pago.monto.to_s).positive? }.map(&:forma_pago).uniq
-          faltantes = formas_usadas - formas_mapeadas
-          if faltantes.any?
-            raise ReglaIncompletaError, ["Falta mapear una cuenta contable para estas formas de pago: #{faltantes.join(', ')}."]
+          if evento_key.to_s == 'pago_suplidor_cheque'
+            lineas_pago = lineas.select { |linea| ambito(linea) == 'pago' }
+            unless pagos_contexto.one? && pagos_contexto.first.forma_pago == 'Cheque' && lineas_pago.one?
+              raise ReglaIncompletaError, ['El pago a suplidor requiere un solo cheque y exactamente una contrapartida configurada.']
+            end
+          else
+            formas_mapeadas = lineas.select { |linea| ambito(linea) == 'pago' }.map { |linea| value(linea, :selector_key).to_s }
+            formas_usadas = pagos_contexto.select { |pago| BigDecimal(pago.monto.to_s).positive? }.map(&:forma_pago).uniq
+            faltantes = formas_usadas - formas_mapeadas
+            if faltantes.any?
+              raise ReglaIncompletaError, ["Falta mapear una cuenta contable para estas formas de pago: #{faltantes.join(', ')}."]
+            end
           end
         end
         propuesta_lineas = lineas.flat_map do |linea|
@@ -93,8 +100,12 @@ module Contabilidad
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           when 'pago'
-            monto_pago = pagos_contexto.select { |pago| pago.forma_pago == value(linea, :selector_key) }
-              .sum { |pago| BigDecimal(pago.monto.to_s) }
+            monto_pago = if evento_key.to_s == 'pago_suplidor_cheque'
+              pagos_contexto.sum { |pago| BigDecimal(pago.monto.to_s) }
+            else
+              pagos_contexto.select { |pago| pago.forma_pago == value(linea, :selector_key) }
+                .sum { |pago| BigDecimal(pago.monto.to_s) }
+            end
             monto = resolver_importe!(linea, { monto_pago: monto_pago }, nil, conversion_factor)
             next [] if omitir_linea?(linea, monto)
 
@@ -334,7 +345,13 @@ module Contabilidad
       end
 
       def validar_pagos_persistidos!(origen_type, origen_id)
-        if origen_type.to_s == 'RecibosIngreso'
+        if origen_type.to_s == 'PagoFactura'
+          pago = PagoFactura.find_by(id: origen_id)
+          raise ReglaIncompletaError, ['El pago a suplidor no existe o no está persistido.'] unless pago&.persisted?
+          pagos = pago.metodos_de_pago.order(:id).to_a
+          total_documento = BigDecimal(pago.total.to_s).round(2)
+          mensaje = 'El método de pago del cheque debe coincidir con el total aplicado.'
+        elsif origen_type.to_s == 'RecibosIngreso'
           recibo = RecibosIngreso.find_by(id: origen_id)
           raise ReglaIncompletaError, ['El recibo de ingreso no existe o no está persistido.'] unless recibo&.persisted?
           pagos = recibo.metodos_de_pago.order(:id).to_a
@@ -367,8 +384,11 @@ module Contabilidad
       end
 
       def validar_aplicaciones_persistidas!(contexto, origen_type, origen_id)
+        if origen_type.to_s == 'PagoFactura'
+          return validar_aplicaciones_pago_suplidor!(contexto, origen_id)
+        end
         unless origen_type.to_s == 'RecibosIngreso'
-          raise ReglaIncompletaError, ['Las aplicaciones requieren un recibo de ingreso persistido.']
+          raise ReglaIncompletaError, ['Las aplicaciones requieren un recibo de ingreso o pago a suplidor persistido.']
         end
 
         recibo = RecibosIngreso.includes(detalle_recibos: :cabecera_factura).find_by(id: origen_id)
@@ -416,6 +436,39 @@ module Contabilidad
         detalles
       rescue ArgumentError, TypeError, FloatDomainError
         raise ReglaIncompletaError, ['El recibo contiene una aplicación con importes no válidos.']
+      end
+
+      def validar_aplicaciones_pago_suplidor!(contexto, origen_id)
+        pago = PagoFactura.includes(pago_factura_detalles: :cabecera_factura).find_by(id: origen_id)
+        raise ReglaIncompletaError, ['El pago a suplidor no existe o no está persistido.'] unless pago&.persisted?
+        suplidor = pago.suplidor
+        raise ReglaIncompletaError, ['El pago debe tener un suplidor persistido.'] unless suplidor&.persisted?
+        detalles = pago.pago_factura_detalles.order(:id).to_a
+        raise ReglaIncompletaError, ['El pago no tiene aplicaciones persistidas a facturas.'] if detalles.empty?
+        if contexto_detalles_proporcionado?(contexto)
+          provistos = Array(value(contexto, :detalles))
+          ids = provistos.map { |detalle| value(detalle, :id).to_s }
+          esperados = detalles.map { |detalle| detalle.id.to_s }
+          raise ReglaIncompletaError, ['Las aplicaciones no coinciden con las del pago.'] unless ids.uniq.length == ids.length && ids.sort == esperados.sort
+        end
+
+        total = BigDecimal('0')
+        detalles.each do |detalle|
+          factura = detalle.cabecera_factura
+          monto = BigDecimal((detalle.deposito || 0).to_s)
+          anterior = BigDecimal((detalle.balance_anterior_factura || '').to_s)
+          unless detalle.persisted? && !detalle.has_changes_to_save? && factura&.persisted? && factura.estado &&
+              factura.tipo.to_s.downcase == 'compra' && factura.condicion.to_s.casecmp('credito').zero? &&
+              factura.suplidor_id.to_s == suplidor.id.to_s && factura.divisa&.estado? && factura.divisa.is_principal &&
+              monto.finite? && monto.positive? && anterior.finite? && monto <= anterior
+            raise ReglaIncompletaError, ['Cada aplicación debe pagar una factura local, activa, a crédito y del mismo suplidor, sin exceder su saldo histórico.']
+          end
+          total += monto
+        end
+        raise ReglaIncompletaError, ['Las aplicaciones no coinciden con el total del pago.'] unless total.round(2) == BigDecimal(pago.total.to_s).round(2)
+        detalles
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['El pago contiene importes de aplicación no válidos.']
       end
 
       def validar_aplicaciones_borrador!(contexto, origen_type, origen_id)

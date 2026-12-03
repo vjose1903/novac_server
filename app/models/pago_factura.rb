@@ -4,6 +4,13 @@ class PagoFactura < ApplicationRecord
   belongs_to :tipo_factura
 
   has_many :pago_factura_detalles, dependent: :destroy
+  has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
+  has_one :cheque, dependent: :restrict_with_error
+  has_one :contabilizacion_automatica_procesada,
+    -> { where(evento_key: 'pago_suplidor_cheque', origen_type: 'PagoFactura', estado: 'procesada') },
+    class_name: 'ContabilizacionAutomatica', foreign_key: :origen_id
+  validate :proteger_identidad_contable, on: :update
+  before_destroy :proteger_destruccion_contabilizada
   validates :total,    presence: { :message => 'El pago no esta completado.' }, numericality: { greater_than: 0, :message => 'El total del pago debe de ser mayor a 0.' }
 
 	# =========================================================================================================================================================
@@ -14,6 +21,7 @@ class PagoFactura < ApplicationRecord
       {suplidor: :documentos_de_identidad},
       :tipo_factura,
       {pago_factura_detalles: [:pago_factura, :cabecera_factura]},
+      :cheque,
     ]
     return includes
   end
@@ -78,6 +86,7 @@ class PagoFactura < ApplicationRecord
           res.add_msgs(pago.errors.to_a)
           res.set_status(HTTP_STATUS_CODE[:conflict])
         end
+
       end
 
       transaction_rollback if !pago.errors.empty? || !res.status_valid
@@ -120,6 +129,11 @@ class PagoFactura < ApplicationRecord
     @pago_a_anular      = PagoFactura.find_by_id(pago_id)
 
     if !@pago_a_anular.nil?
+      if @pago_a_anular.contabilizado_con_cheque?
+        res.add_msg('Este pago tiene un asiento contable o cheque asociado; no se permite la anulación física. Use el flujo de reverso contable append-only.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
       if last_cuadre.nil? || comparar_fecha(@pago_a_anular.fecha_equivalente.to_s, last_cuadre[:created_at].to_s, '>=')
 
         if params[:tipo] === 'by_factura'
@@ -205,6 +219,26 @@ class PagoFactura < ApplicationRecord
     end
 
     return res
+  end
+
+  def contabilizado_con_cheque?
+    cheque&.persisted? || contabilizacion_automatica_procesada&.persisted?
+  end
+
+  private
+
+  def proteger_identidad_contable
+    return unless contabilizado_con_cheque?
+    return if (changes.keys - %w[updated_at]).empty?
+
+    errors.add(:base, 'El pago tiene un asiento y cheque contabilizados; no se puede editar. Use el flujo de reverso append-only.')
+  end
+
+  def proteger_destruccion_contabilizada
+    return unless contabilizado_con_cheque?
+
+    errors.add(:base, 'El pago tiene un asiento o cheque vinculado y no se puede eliminar físicamente.')
+    throw(:abort)
   end
 
   # ===================================================================================================================================================

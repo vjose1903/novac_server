@@ -33,6 +33,15 @@ module Contabilidad
             raise CuentaNoResueltaError, 'La cuenta por pagar del suplidor debe ser una auxiliar real de crédito del grupo 2 con cuenta control activa.'
           end
         end
+        if linea.rol_contable_semantico == 'pago_suplidor_cheque' && linea.selector_tipo == 'cuenta_fija'
+          control = cuenta.cuenta_control
+          vinculada_a_banco = CuentaBancaria.where(cuenta_contable_id: cuenta.id)
+            .or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta.id)).exists?
+          unless cuenta.tipo == 'R' && cuenta.origen == 'C' && cuenta.grupo_cuenta&.grupo.to_i == 2 &&
+              control&.estado? && control.is_control == true && control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !vinculada_a_banco
+            raise CuentaNoResueltaError, 'La cuenta de cheques pendientes debe ser una auxiliar de pasivo activa del grupo 2 y no puede ser una cuenta bancaria.'
+          end
+        end
 
         { cuenta: cuenta, entidad_cuenta: entidad_cuenta, cuenta_comun: cuenta_comun == true || entidad_cuenta&.is_comun == true }
       end
@@ -60,6 +69,7 @@ module Contabilidad
       end
 
       def resolver_cuenta_bancaria(linea, contexto)
+        return resolver_cuenta_bancaria_pago_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_bancaria_deposito(linea, contexto)
         end
@@ -88,6 +98,24 @@ module Contabilidad
         [cuenta, nil, false]
       end
 
+      def resolver_cuenta_bancaria_pago_cheque(linea, contexto)
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        cheque = contexto[:cheque] || contexto['cheque']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        unless linea.selector_key == 'banco_cheque' && pago.is_a?(PagoFactura) && pago.persisted? &&
+            cheque.is_a?(Cheque) && cheque.persisted? && cheque.pago_factura_id == pago.id &&
+            banco.is_a?(CuentaBancaria) && banco.persisted? && banco.id == cheque.cuenta_bancaria_id
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere el banco del cheque persistido del pago."
+        end
+        unless banco.estado? && banco.has_chequera? && banco.divisa&.estado? && banco.divisa.is_principal && banco.cuenta_contable_id.present?
+          raise CuentaNoResueltaError, 'El cheque debe salir de una cuenta bancaria activa, con chequera y en moneda funcional.'
+        end
+
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, "La cuenta contable del cheque #{cheque.id}")
+        [cuenta, nil, false]
+      end
+
       def resolver_cuenta_origen(linea, contexto)
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_origen_deposito(linea, contexto)
@@ -113,8 +141,11 @@ module Contabilidad
           raise CuentaNoResueltaError, "La línea #{linea.orden} requiere una factura de origen persistida."
         end
 
+        if linea.selector_key == 'cuenta_por_pagar' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
+          return resolver_cuenta_por_pagar_historica(linea, contexto, factura)
+        end
         unless linea.selector_key == 'cuenta_por_cobrar'
-          raise CuentaNoResueltaError, "El rol de cuenta de origen #{linea.selector_key} no está permitido para recibos."
+          raise CuentaNoResueltaError, "El rol de cuenta de origen #{linea.selector_key} no está permitido para este evento."
         end
 
         contabilizacion = ContabilizacionAutomatica.find_by(
@@ -140,6 +171,41 @@ module Contabilidad
           raise CuentaNoResueltaError, "La cuenta histórica de CxC de la factura #{factura.id} no existe."
         end
 
+        [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_por_pagar_historica(linea, contexto, factura)
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        suplidor = contexto[:tercero] || contexto['tercero']
+        unless pago.is_a?(PagoFactura) && pago.persisted? && factura.tipo.to_s.downcase == 'compra' &&
+            factura.condicion.to_s.casecmp('credito').zero? && factura.suplidor_id.to_s == pago.suplidor_id.to_s &&
+            suplidor.is_a?(Suplidor) && suplidor.id.to_s == pago.suplidor_id.to_s
+          raise CuentaNoResueltaError, 'La factura de compra debe pertenecer al suplidor del pago y ser a crédito.'
+        end
+        unless factura.divisa&.estado? && factura.divisa.is_principal
+          raise CuentaNoResueltaError, 'Los pagos de facturas en moneda extranjera requieren su flujo de conversión específico.'
+        end
+
+        contabilizaciones = ContabilizacionAutomatica.where(
+          evento_key: 'factura_compra', origen_type: 'CabeceraFactura', origen_id: factura.id,
+          revision: 1, estado: 'procesada'
+        ).order(revision: :desc).to_a
+        contabilizacion = contabilizaciones.first
+        asiento = contabilizacion&.cabeza_asiento_contable
+        raise CuentaNoResueltaError, "La factura #{factura.id} no conserva una contabilización histórica de CxP." unless asiento&.persisted?
+        lineas = asiento.detalles_asientos_contables.where(rol_contable: 'cuenta_por_pagar').to_a
+        unless lineas.one? && lineas.first.valor_credito.present? && lineas.first.valor_debito.blank? &&
+            lineas.first.tercero_type == 'Suplidor' && lineas.first.tercero_id.to_s == suplidor.id.to_s &&
+            BigDecimal(lineas.first.valor_credito.to_s).round(2) == BigDecimal(factura.total_factura.to_s).round(2)
+          raise CuentaNoResueltaError, "La factura #{factura.id} no tiene una única línea histórica de CxP atribuida al suplidor."
+        end
+
+        detalle = lineas.first
+        cuenta = CuentaContable.find_by(id: detalle.cuenta_contable_auxiliar_id)
+        unless cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+            cuenta.grupo_cuenta&.grupo.to_i == 2 && cuenta.cuenta_control&.estado? && cuenta.cuenta_control.is_control
+          raise CuentaNoResueltaError, "La cuenta histórica CxP de la factura #{factura.id} ya no es una auxiliar activa válida."
+        end
         [cuenta, nil, detalle.cuenta_comun]
       end
 

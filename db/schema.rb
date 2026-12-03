@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_03_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -288,9 +288,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.string "estado", default: "active"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "pago_factura_id"
+    t.string "estado_liquidacion"
     t.index ["cuenta_bancaria_id"], name: "index_cheques_on_cuenta_bancaria_id"
     t.index ["divisa_id"], name: "index_cheques_on_divisa_id"
     t.index ["last_user_update_id"], name: "index_cheques_on_last_user_update_id"
+    t.index ["pago_factura_id"], name: "index_cheques_on_pago_factura_id", unique: true
     t.index ["user_anulador_id"], name: "index_cheques_on_user_anulador_id"
     t.index ["user_creador_id"], name: "index_cheques_on_user_creador_id"
   end
@@ -1284,6 +1287,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.datetime "fecha_equivalente"
+    t.string "idempotency_key"
+    t.string "request_fingerprint"
+    t.index ["idempotency_key"], name: "index_pago_facturas_on_idempotency_key", unique: true, where: "(idempotency_key IS NOT NULL)"
     t.index ["suplidor_id"], name: "index_pago_facturas_on_suplidor_id"
     t.index ["tipo_factura_id"], name: "index_pago_facturas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_pago_facturas_on_user_id"
@@ -1799,6 +1805,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   add_foreign_key "categorias_entidades_contables", "cuentas_contables", column: "cuenta_contable_control_id"
   add_foreign_key "cheques", "cuentas_bancarias"
   add_foreign_key "cheques", "divisas"
+  add_foreign_key "cheques", "pago_facturas"
   add_foreign_key "cheques", "users", column: "last_user_update_id"
   add_foreign_key "cheques", "users", column: "user_anulador_id"
   add_foreign_key "cheques", "users", column: "user_creador_id"
