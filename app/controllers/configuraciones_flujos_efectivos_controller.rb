@@ -54,8 +54,10 @@ class ConfiguracionesFlujosEfectivosController < ApplicationController
 
   def parametros_configuracion
     params.require(:configuracion_flujo_efectivo).permit(
-      :vigente_desde, :motivo,
-      cuentas: %i[cuenta_contable_id clasificacion restringida]
+      :vigente_desde, :motivo, :metodo,
+      cuentas: %i[cuenta_contable_id clasificacion restringida],
+      politicas: %i[politica opcion etiqueta cuenta_contable_id],
+      reglas: %i[selector_tipo fuente evento rol cuenta_contable_id actividad rubro orden ajuste_indirecto]
     )
   end
 

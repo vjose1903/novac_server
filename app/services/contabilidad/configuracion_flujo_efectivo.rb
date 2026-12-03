@@ -7,12 +7,13 @@ module Contabilidad
     LOCK_KEY = 'configuracion-flujo-efectivo'.freeze
     FECHA_FORMATO = /\A\d{4}-\d{2}-\d{2}\z/.freeze
     MENSAJE_DIAGNOSTICO = 'Diagnóstico del mayor GL; no confirma conciliación ni liquidación bancaria.'.freeze
+    POLITICAS_REQUERIDAS = PoliticaFlujoEfectivo::REQUERIDAS
 
     def consultar(fecha:)
       fecha = normalizar_fecha!(fecha, 'fecha')
-      ultima = ::ConfiguracionFlujoEfectivo.includes(cuentas_efectivo_configuradas: :cuenta_contable)
+      ultima = ::ConfiguracionFlujoEfectivo.includes(:politicas_flujo_efectivo, :reglas_flujo_efectivo, cuentas_efectivo_configuradas: :cuenta_contable)
         .where('publicada_at IS NOT NULL').order(version: :desc).first
-      configuracion = ::ConfiguracionFlujoEfectivo.includes(cuentas_efectivo_configuradas: :cuenta_contable)
+      configuracion = ::ConfiguracionFlujoEfectivo.includes(:politicas_flujo_efectivo, :reglas_flujo_efectivo, cuentas_efectivo_configuradas: :cuenta_contable)
         .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
         .order(vigente_desde: :desc, version: :desc).first
 
@@ -23,7 +24,11 @@ module Contabilidad
         ultima_configuracion: serializar(ultima),
         configuracion: serializar(configuracion),
         configurada: configuracion.present?,
-        diagnosticos: configuracion ? [] : ['No existe una configuración de efectivo y equivalentes vigente para esta fecha.']
+        diagnosticos: configuracion ? diagnosticos_completitud(configuracion) : ['No existe una configuración de efectivo y equivalentes vigente para esta fecha.'],
+        completitud_estructural: configuracion ? { completa: diagnosticos_completitud(configuracion).empty?, diagnosticos: diagnosticos_completitud(configuracion) } : { completa: false, diagnosticos: ['No existe una configuración vigente.'] },
+        cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta de cada movimiento se determina por rango en el endpoint del EFE oficial, aún no implementado.' },
+        habilita_efe_oficial: false,
+        opciones_catalogo: opciones_catalogo
       }
     end
 
@@ -33,8 +38,11 @@ module Contabilidad
       fecha = normalizar_fecha!(atributos[:vigente_desde], 'vigente_desde')
       motivo = atributos[:motivo].to_s.strip
       raise ErrorOperacion, 'El motivo es obligatorio y no puede superar 500 caracteres.' if motivo.blank? || motivo.length > 500
-      filas = normalizar_cuentas!(atributos[:cuentas])
-      raise ErrorOperacion, 'Seleccione al menos una cuenta de efectivo o equivalentes.' if filas.empty?
+      metodo = atributos[:metodo].to_s.presence
+      raise ErrorOperacion, 'El método debe ser directo o indirecto.' if metodo.present? && !%w[directo indirecto].include?(metodo)
+      filas = normalizar_cuentas!(atributos[:cuentas] || [])
+      politicas = normalizar_politicas!(atributos[:politicas] || [], metodo)
+      reglas = normalizar_reglas!(atributos[:reglas] || [], metodo)
 
       ::ConfiguracionFlujoEfectivo.transaction do
         Contabilidad::AdvisoryLock.acquire!(LOCK_KEY)
@@ -43,19 +51,21 @@ module Contabilidad
           raise ErrorOperacion, 'La nueva fecha de vigencia debe ser posterior a la última configuración publicada.'
         end
 
-        cuentas = validar_cuentas!(filas)
-        validar_no_duplicar_ancestros!(cuentas)
-        inactivas = cuentas.select { |cuenta| !cuenta.estado }
-        if inactivas.any?
-          labels = inactivas.map { |cuenta| "#{cuenta.codigo} - #{cuenta.descripcion}" }
-          raise ErrorOperacion, "No se pueden agregar cuentas inactivas sin confirmación explícita; revise: #{labels.join(', ')}. Las versiones anteriores conservan sus cuentas históricas."
+        ids_auxiliares_reales = filas.map { |fila| fila[:cuenta_contable_id] } + reglas.filter_map { |fila| fila[:cuenta_contable_id] }
+        ids_bases_nominales = politicas.filter_map do |fila|
+          fila[:cuenta_contable_id] if fila[:politica] == 'base_ajuste_indirecto' && fila[:opcion] == 'otro_resultado'
         end
+        cuentas = validar_cuentas!(ids_auxiliares_reales + ids_bases_nominales)
+        validar_tipo_cuenta!(cuentas, ids_auxiliares_reales, 'R', 'Las cuentas de efectivo y de reglas auxiliares indirectas deben ser reales (tipo R) y auxiliares.')
+        validar_tipo_cuenta!(cuentas, ids_bases_nominales, 'N', 'La cuenta base de otro_resultado debe ser nominal (tipo N) y auxiliar.')
+        validar_no_duplicar_ancestros!(filas.map { |fila| cuentas.fetch(fila[:cuenta_contable_id]) }.index_by(&:id))
 
         configuracion = ::ConfiguracionFlujoEfectivo.new(
           version: (ultima&.version || 0) + 1,
           vigente_desde: fecha,
           motivo: motivo,
           user_creacion: actor,
+          metodo: metodo,
           publicada_at: Time.current
         )
         filas.each do |fila|
@@ -64,6 +74,14 @@ module Contabilidad
             clasificacion: fila[:clasificacion],
             restringida: fila[:restringida]
           )
+        end
+        politicas.each do |fila|
+          cuenta = fila[:cuenta_contable_id] && cuentas.fetch(fila[:cuenta_contable_id])
+          configuracion.politicas_flujo_efectivo.build(fila.merge(cuenta_contable: cuenta))
+        end
+        reglas.each do |fila|
+          cuenta = fila[:cuenta_contable_id] && cuentas.fetch(fila[:cuenta_contable_id])
+          configuracion.reglas_flujo_efectivo.build(fila.merge(cuenta_contable: cuenta))
         end
         configuracion.iniciar_publicacion!
         begin
@@ -82,9 +100,17 @@ module Contabilidad
       fecha_hasta = normalizar_fecha!(hasta, 'hasta')
       raise ErrorOperacion, 'La fecha desde no puede ser posterior a hasta.' if fecha_desde > fecha_hasta
 
+      configuraciones = ::ConfiguracionFlujoEfectivo.where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha_hasta)
+        .order(vigente_desde: :asc, version: :asc).to_a
+      configuracion = configuraciones.select { |item| item.vigente_desde <= fecha_desde }.max_by { |item| [item.vigente_desde, item.version] }
+      raise ErrorOperacion, 'No existe una configuración vigente al inicio del rango; se bloquea el diagnóstico para evitar aplicar una versión parcial.' unless configuracion
+      cambios_en_rango = configuraciones.select { |item| item.vigente_desde > fecha_desde && item.vigente_desde <= fecha_hasta }
+      if cambios_en_rango.any?
+        raise ErrorOperacion, 'La configuración de efectivo y equivalentes cambia dentro del rango; no se presentan cifras parciales. Divida el rango por versión.'
+      end
       configuracion = ::ConfiguracionFlujoEfectivo.includes(cuentas_efectivo_configuradas: :cuenta_contable)
         .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha_hasta)
-        .order(vigente_desde: :desc, version: :desc).first
+        .find(configuracion.id)
       miembros = configuracion&.cuentas_efectivo_configuradas&.to_a || []
       ids_configurados = miembros.map(&:cuenta_contable_id).uniq
       bancos = CuentaBancaria.includes(:divisa, :cuenta_contable, :cuenta_contable_prima).to_a
@@ -133,7 +159,132 @@ module Contabilidad
       }
     end
 
+    def selector_evento_disponible?(fuente:, evento:, rol:)
+      opciones_selectores_evento.any? { |item| item.values_at(:fuente, :evento, :rol) == [fuente, evento, rol] }
+    end
+
     private
+
+    def normalizar_politicas!(values, metodo)
+      raise ErrorOperacion, 'politicas debe ser una lista.' unless values.is_a?(Array)
+      filas = values.map do |raw|
+        item = raw.respond_to?(:to_h) ? raw.to_h.symbolize_keys : nil
+        raise ErrorOperacion, 'Una política de efectivo no es válida.' unless item
+        politica = item[:politica].to_s
+        opcion = item[:opcion].to_s
+        raise ErrorOperacion, "La opción #{opcion} no es válida para #{politica}." unless PoliticaFlujoEfectivo::OPCIONES.fetch(politica, []).include?(opcion)
+        cuenta_id = item[:cuenta_contable_id].presence&.to_i
+        if politica == 'base_ajuste_indirecto'
+          raise ErrorOperacion, 'La política base_ajuste_indirecto solo aplica al método indirecto.' if metodo == 'directo'
+          if opcion == 'otro_resultado'
+            raise ErrorOperacion, 'otro_resultado requiere rubro y cuenta auxiliar activa.' if item[:etiqueta].to_s.strip.blank? || cuenta_id.blank?
+          end
+        elsif item[:etiqueta].present? || cuenta_id.present?
+          raise ErrorOperacion, 'etiqueta y cuenta_contable_id solo aplican a base_ajuste_indirecto/otro_resultado.'
+        end
+        { politica: politica, opcion: opcion, etiqueta: item[:etiqueta].to_s.strip.presence, cuenta_contable_id: cuenta_id }
+      end
+      ids = filas.map { |fila| fila[:politica] }
+      extra = ids - POLITICAS_REQUERIDAS
+      raise ErrorOperacion, "Políticas desconocidas o duplicadas: #{extra.join(', ')}." if extra.any? || ids.uniq.length != ids.length
+      filas
+    end
+
+    def normalizar_reglas!(values, metodo)
+      raise ErrorOperacion, 'reglas debe ser una lista.' unless values.is_a?(Array)
+      selectores = opciones_selectores_evento.map { |item| item.values_at(:fuente, :evento, :rol) }
+      filas = values.map.with_index do |raw, index|
+        item = raw.respond_to?(:to_h) ? raw.to_h.symbolize_keys : nil
+        raise ErrorOperacion, "La regla #{index + 1} no es válida." unless item
+        tipo = item[:selector_tipo].to_s
+        actividad = item[:actividad].to_s
+        raise ErrorOperacion, "La actividad de la regla #{index + 1} no es válida." unless ReglaFlujoEfectivo::ACTIVIDADES.include?(actividad)
+        orden = Integer(item[:orden].to_s, 10)
+        raise ErrorOperacion, 'El orden debe ser un entero positivo.' unless orden.positive?
+        fila = {
+          selector_tipo: tipo, actividad: actividad, rubro: item[:rubro].to_s.strip,
+          orden: orden, ajuste_indirecto: item[:ajuste_indirecto].presence
+        }
+        if tipo == 'evento'
+          tuple = %i[fuente evento rol].map { |campo| item[campo].to_s }
+          raise ErrorOperacion, 'La regla usa una combinación fuente/evento/rol inexistente; elija una tuple del catálogo.' unless selectores.include?(tuple)
+          fila.merge!(fuente: tuple[0], evento: tuple[1], rol: tuple[2], cuenta_contable_id: nil)
+        elsif tipo == 'cuenta_contable'
+          cuenta_id = Integer(item[:cuenta_contable_id].to_s, 10)
+          fila.merge!(cuenta_contable_id: cuenta_id, fuente: nil, evento: nil, rol: nil)
+        else
+          raise ErrorOperacion, 'selector_tipo debe ser evento o cuenta_contable.'
+        end
+        raise ErrorOperacion, 'El rubro es obligatorio y no puede superar 100 caracteres.' if fila[:rubro].blank? || fila[:rubro].length > 100
+        if metodo == 'directo'
+          raise ErrorOperacion, 'El método directo solo admite reglas de evento.' unless tipo == 'evento'
+        elsif metodo == 'indirecto'
+          if actividad == 'operacion'
+            raise ErrorOperacion, 'La operación indirecta requiere selector de cuenta y ajuste de signo explícito.' unless tipo == 'cuenta_contable' && ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(fila[:ajuste_indirecto])
+          else
+            raise ErrorOperacion, 'Inversión y financiamiento requieren reglas de evento bruto.' unless tipo == 'evento' && fila[:ajuste_indirecto].blank?
+          end
+        end
+        fila
+      rescue ArgumentError, TypeError
+        raise ErrorOperacion, "El orden o la cuenta de la regla #{index + 1} no es válido."
+      end
+      raise ErrorOperacion, 'No se permiten selectores repetidos ni órdenes duplicados en una versión.' unless filas.map { |fila| [fila[:selector_tipo], fila[:fuente], fila[:evento], fila[:rol], fila[:cuenta_contable_id]] }.uniq.length == filas.length && filas.map { |fila| fila[:orden] }.uniq.length == filas.length
+      filas
+    end
+
+    def opciones_catalogo
+      {
+        metodos: [{ value: 'directo', label: 'Directo' }, { value: 'indirecto', label: 'Indirecto' }],
+        politicas: PoliticaFlujoEfectivo::OPCIONES.map do |politica, valores|
+          { politica: politica, opciones: valores.map { |valor| { value: valor, label: valor.humanize } } }
+        end,
+        actividades: ReglaFlujoEfectivo::ACTIVIDADES,
+        tipos_selector: %w[evento cuenta_contable],
+        ajustes_indirectos: ReglaFlujoEfectivo::AJUSTES_INDIRECTOS,
+        bases_ajuste_indirecto: [
+          { value: 'resultado_neto', label: 'Resultado neto', disponible: true },
+          { value: 'resultado_antes_impuestos', label: 'Resultado antes de impuestos', disponible: false, motivo: 'No existe clasificación explícita para calcular esta base.' },
+          { value: 'resultado_operativo', label: 'Resultado operativo', disponible: false, motivo: 'El sistema no conserva una clasificación explícita de resultado operativo.' },
+          { value: 'otro_resultado', label: 'Otro resultado', disponible: false, requiere: %w[etiqueta cuenta_contable_id], motivo: 'El reporte actual aún no calcula un resultado base por cuenta.' }
+        ],
+        rubro: { longitud_maxima: 100 }, orden: { minimo: 1 },
+        selectores_evento: opciones_selectores_evento
+      }
+    end
+
+    def opciones_selectores_evento
+      identidades = ContabilizacionAutomatica.where.not(procesado_at: nil)
+        .distinct.pluck(:origen_type, :evento_key, :plantilla_key, :plantilla_version)
+      identidades.flat_map do |fuente, evento, key, version|
+        plantilla = PlantillaAsientoAutomatico.includes(:lineas_plantillas_asientos_automaticos)
+          .find_by(key: key, version: version)
+        next [] unless plantilla&.publicada_at.present?
+        plantilla.lineas_plantillas_asientos_automaticos.filter_map do |linea|
+          rol = linea.rol_contable_semantico(evento)
+          next if rol.blank?
+          { fuente: fuente, evento: evento, rol: rol, etiqueta: [fuente, evento, rol].map { |token| token.to_s.demodulize.underscore.humanize }.join(' · ') }
+        end
+      end.uniq { |item| item.values_at(:fuente, :evento, :rol) }
+    end
+
+    def diagnosticos_completitud(configuracion)
+      diagnostics = []
+      diagnostics << 'La versión legacy no especifica método directo o indirecto.' if configuracion.metodo.blank?
+      diagnostics << 'Seleccione al menos una cuenta auxiliar como efectivo o equivalente.' if configuracion.cuentas_efectivo_configuradas.empty?
+      politicas = configuracion.politicas_flujo_efectivo.index_by(&:politica)
+      requeridas = POLITICAS_REQUERIDAS - (configuracion.metodo == 'directo' ? ['base_ajuste_indirecto'] : [])
+      missing = requeridas - politicas.keys
+      diagnostics << "Faltan políticas explícitas: #{missing.join(', ')}." if missing.any?
+      if configuracion.metodo == 'indirecto'
+        base = politicas['base_ajuste_indirecto']
+        diagnostics << 'Falta seleccionar una base para los ajustes indirectos.' unless base
+        diagnostics << 'La base de resultado antes de impuestos no se puede calcular con las clasificaciones disponibles.' if base&.opcion == 'resultado_antes_impuestos'
+        diagnostics << 'La base de resultado operativo no se calcula porque no existe una clasificación explícita disponible.' if base&.opcion == 'resultado_operativo'
+        diagnostics << 'El reporte actual aún no calcula la base seleccionada por cuenta para otro resultado.' if base&.opcion == 'otro_resultado'
+      end
+      diagnostics
+    end
 
     def normalizar_fecha!(valor, nombre)
       texto = valor.to_s
@@ -169,15 +320,20 @@ module Contabilidad
     end
 
     def validar_cuentas!(filas)
-      ids = filas.map { |fila| fila[:cuenta_contable_id] }
+      ids = filas.uniq
       cuentas = CuentaContable.where(id: ids).order(:id).lock.index_by(&:id)
       raise ErrorOperacion, 'Una o más cuentas no existen.' unless cuentas.length == ids.length
       cuentas.each_value do |cuenta|
-        unless cuenta.tipo == 'R' && !cuenta.is_control
-          raise ErrorOperacion, "La cuenta #{cuenta.codigo} debe ser real (tipo R) y auxiliar; no se admiten controles ni cuentas nominales."
-        end
+        raise ErrorOperacion, "La cuenta #{cuenta.codigo} está inactiva y no puede incluirse en una nueva versión." unless cuenta.estado?
       end
       cuentas
+    end
+
+    def validar_tipo_cuenta!(cuentas, ids, tipo, mensaje)
+      ids.uniq.each do |id|
+        cuenta = cuentas.fetch(id)
+        raise ErrorOperacion, mensaje unless cuenta.tipo == tipo && !cuenta.is_control
+      end
     end
 
     def validar_no_duplicar_ancestros!(cuentas)
@@ -268,11 +424,33 @@ module Contabilidad
         motivo: configuracion.motivo,
         publicada_at: configuracion.publicada_at,
         user_creacion_id: configuracion.user_creacion_id,
+        metodo: configuracion.metodo,
+        completa: diagnosticos_completitud(configuracion).empty?,
+        diagnosticos: diagnosticos_completitud(configuracion),
+        completitud_estructural: { completa: diagnosticos_completitud(configuracion).empty?, diagnosticos: diagnosticos_completitud(configuracion) },
+        cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta de cada movimiento se valida por rango; este endpoint solo guarda configuración.' },
+        habilita_efe_oficial: false,
         cuentas: configuracion.cuentas_efectivo_configuradas.map do |fila|
           {
             cuenta_contable: serializar_cuenta(fila.cuenta_contable),
             clasificacion: fila.clasificacion,
             restringida: fila.restringida
+          }
+        end,
+        politicas: configuracion.politicas_flujo_efectivo.map do |fila|
+          {
+            politica: fila.politica, opcion: fila.opcion, etiqueta: fila.etiqueta,
+            cuenta_contable_id: fila.cuenta_contable_id,
+            cuenta_contable: fila.cuenta_contable && serializar_cuenta(fila.cuenta_contable)
+          }
+        end,
+        reglas: configuracion.reglas_flujo_efectivo.map do |fila|
+          {
+            selector_tipo: fila.selector_tipo, fuente: fila.fuente, evento: fila.evento, rol: fila.rol,
+            cuenta_contable_id: fila.cuenta_contable_id,
+            cuenta_contable: fila.cuenta_contable && serializar_cuenta(fila.cuenta_contable),
+            actividad: fila.actividad, rubro: fila.rubro, orden: fila.orden,
+            ajuste_indirecto: fila.ajuste_indirecto
           }
         end
       }

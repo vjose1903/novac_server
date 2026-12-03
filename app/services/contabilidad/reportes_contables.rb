@@ -272,7 +272,37 @@ module Contabilidad
         }
       end
 
+      if configuracion
+        politicas = configuracion.politicas_flujo_efectivo.index_by(&:politica)
+        requeridas = PoliticaFlujoEfectivo::REQUERIDAS - (configuracion.metodo == 'directo' ? ['base_ajuste_indirecto'] : [])
+        faltantes = requeridas - politicas.keys
+        if configuracion.metodo.blank? || faltantes.any?
+          bloqueos << {
+            codigo: 'configuracion_incompleta',
+            mensaje: 'La versión no tiene método y/o políticas obligatorias configuradas; no puede determinarse el tratamiento de flujos.',
+            metodo: configuracion.metodo,
+            politicas_faltantes: faltantes
+          }
+        end
+        base = politicas['base_ajuste_indirecto']
+        if configuracion.metodo == 'indirecto' && base && %w[resultado_antes_impuestos resultado_operativo otro_resultado].include?(base.opcion)
+          bloqueos << {
+            codigo: 'base_indirecta_no_calculable',
+            mensaje: 'La base indirecta elegida aún no tiene cálculo verificable en el reporte de flujo; no se exponen cifras parciales.',
+            opcion: base.opcion
+          }
+        elsif configuracion.metodo == 'indirecto' && !base
+          bloqueos << { codigo: 'base_indirecta_ausente', mensaje: 'El método indirecto requiere seleccionar una base de ajuste explícita.' }
+        end
+      end
+
       miembros = configuracion&.cuentas_efectivo_configuradas&.includes(:cuenta_contable)&.to_a || []
+      if configuracion && miembros.empty?
+        bloqueos << {
+          codigo: 'sin_cuentas_efectivo_configuradas',
+          mensaje: 'La configuración vigente no contiene auxiliares de efectivo o equivalentes; no se puede preparar un Estado de Flujo de Efectivo.'
+        }
+      end
       cuentas_ids = miembros.map(&:cuenta_contable_id).uniq
       asientos_sin_fecha = diagnostico_asientos_sin_fecha(cuentas_ids)
       if asientos_sin_fecha[:cantidad_lineas].positive?
@@ -341,7 +371,20 @@ module Contabilidad
         preparado_para_estado_oficial: false,
         cifras_disponibles: !sin_cifras,
         filtros: { periodo_fiscal_id: filtros[:periodo_fiscal]&.id, desde: desde.iso8601, hasta: hasta.iso8601 },
-        configuracion: configuracion && { id: configuracion.id, version: configuracion.version, vigente_desde: configuracion.vigente_desde.iso8601 },
+        configuracion: configuracion && {
+          id: configuracion.id,
+          version: configuracion.version,
+          vigente_desde: configuracion.vigente_desde.iso8601,
+          metodo: configuracion.metodo,
+          completitud_estructural: {
+            completa: !bloqueos.any? { |bloqueo| %w[configuracion_incompleta sin_cuentas_efectivo_configuradas base_indirecta_no_calculable base_indirecta_ausente].include?(bloqueo[:codigo]) },
+            bloqueos: bloqueos.select { |bloqueo| %w[configuracion_incompleta sin_cuentas_efectivo_configuradas base_indirecta_no_calculable base_indirecta_ausente].include?(bloqueo[:codigo]) }
+          }
+        },
+        cobertura_rango: {
+          estado: 'pendiente',
+          mensaje: 'Este endpoint calcula saldos de auxiliares configurados; no valida aún que cada movimiento tenga exactamente una regla EFE aplicable.'
+        },
         bloqueos: bloqueos,
         advertencias: advertencias,
         cuentas: cuentas,
