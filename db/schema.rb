@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_03_150000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_03_180000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -402,6 +402,17 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_03_150000) do
     t.jsonb "config", default: {}, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+  end
+
+  create_table "configuraciones_sistema", force: :cascade do |t|
+    t.string "singleton_key", default: "principal", null: false
+    t.string "firebase_empresa_id", null: false
+    t.boolean "has_contabilidad"
+    t.string "firebase_revision"
+    t.datetime "firebase_synchronized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["singleton_key"], name: "idx_configuracion_sistema_singleton", unique: true
   end
 
   create_table "configuraciones_cierres_anuales", force: :cascade do |t|

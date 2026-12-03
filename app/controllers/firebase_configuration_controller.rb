@@ -39,7 +39,44 @@ class FirebaseConfigurationController < ApplicationController
     render json: { msg: 'No se pudo guardar la configuración en Firebase.' }, status: :bad_gateway
   end
 
+  def accounting_state
+    empresa_id = params.require(:empresa_id).to_s
+    config_password = params[:config_password].to_s
+    if config_password.present?
+      data = FirebaseConfigurationService.new.synchronize_accounting_state!(
+        empresa_id: empresa_id,
+        config_password: config_password
+      )
+    else
+      data = local_accounting_state!(empresa_id)
+    end
+    render json: { data: data }, status: :ok
+  rescue FirebaseConfigurationService::Unavailable => e
+    begin
+      render json: { data: local_accounting_state!(params[:empresa_id].to_s).merge(synchronized: false) }, status: :ok
+    rescue ArgumentError => local_error
+      render json: { msg: local_error.message }, status: :service_unavailable
+    end
+  rescue ActionController::ParameterMissing, ArgumentError => e
+    render json: { msg: e.message }, status: :unprocessable_entity
+  end
+
   private
+
+  def local_accounting_state!(empresa_id)
+    setting = ConfiguracionSistema.current
+    unless setting&.synchronized_for?(empresa_id)
+      raise ArgumentError, 'La configuración de la empresa requiere sincronizarse antes de usar el sistema.'
+    end
+
+    {
+      has_contabilidad: setting.has_contabilidad,
+      firebase_empresa_id: setting.firebase_empresa_id,
+      firebase_revision: setting.firebase_revision,
+      firebase_synchronized_at: setting.firebase_synchronized_at,
+      synchronized: false
+    }
+  end
 
   def update_configuration
     empresa_id = params.require(:empresa_id).to_s

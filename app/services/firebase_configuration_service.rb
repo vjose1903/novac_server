@@ -36,6 +36,7 @@ class FirebaseConfigurationService
   end
 
   class Conflict < StandardError; end
+  class Unavailable < StandardError; end
 
   def update(empresa_id:, machine_id:, config:, only_missing: false, expected_general_revision: nil, expected_machine_revision: nil, schema_version: nil)
     [empresa_id, machine_id].each do |id|
@@ -89,7 +90,10 @@ class FirebaseConfigurationService
         currentDocument: document['updateTime'] ? { updateTime: document['updateTime'] } : { exists: false }
       }
     end
-    commit_configuration(writes)
+    ConfiguracionSistema.with_firebase_sync_lock do
+      commit_configuration(writes)
+      synchronize_local_accounting_configuration!(empresa_id, general['has_contabilidad'], revision)
+    end
     self.class.instance_variable_get(:@travel_cache)&.delete(empresa_id)
     # Nunca devolver config_password en la respuesta, aunque el cliente lo envíe
     # para autorizar el guardado.
@@ -104,6 +108,52 @@ class FirebaseConfigurationService
   def update_prelogin(empresa_id:, machine_id:, config:, config_password:, **options)
     authorize_prelogin!(empresa_id: empresa_id, config_password: config_password)
     update(empresa_id: empresa_id, machine_id: machine_id, config: config, **options)
+  end
+
+  def synchronize_accounting_state!(empresa_id:, config_password:)
+    unless empresa_id.is_a?(String) && empresa_id.match?(/\A[a-zA-Z0-9_-]{1,128}\z/)
+      raise ArgumentError, 'Identificador de configuración inválido'
+    end
+
+    ConfiguracionSistema.with_firebase_sync_lock do
+      document = begin
+        read_document("Empresas/#{empresa_id}/general_configuration/app")
+      rescue StandardError => error
+        Rails.logger.error("Firebase accounting configuration read failed: #{error.class.name}")
+        raise Unavailable, 'No se pudo consultar la configuración remota.'
+      end
+
+      existing = firestore_fields_to_hash(document['fields'])
+      stored_password = existing['config_password'].to_s
+      if document.empty? && empresa_id == ENV['FIREBASE_BOOTSTRAP_EMPRESA_ID']
+        stored_password = ENV['FIREBASE_BOOTSTRAP_CONFIG_PASSWORD'].to_s
+      end
+      supplied_password = config_password.to_s
+      valid_password = stored_password.present? && supplied_password.present? &&
+        stored_password.bytesize == supplied_password.bytesize &&
+        ActiveSupport::SecurityUtils.secure_compare(stored_password, supplied_password)
+      raise ArgumentError, 'La contraseña de configuración no es válida.' unless valid_password
+
+      has_contabilidad = existing['has_contabilidad']
+      unless has_contabilidad == true || has_contabilidad == false
+        raise ArgumentError, 'La configuración de contabilidad debe sincronizarse desde la configuración de la empresa.'
+      end
+
+      revision = existing['_config_revision']
+      setting = ConfiguracionSistema.synchronize_firebase!(
+        empresa_id: empresa_id,
+        has_contabilidad: has_contabilidad,
+        revision: revision
+      )
+
+      {
+        has_contabilidad: setting.has_contabilidad,
+        firebase_empresa_id: setting.firebase_empresa_id,
+        firebase_revision: setting.firebase_revision,
+        firebase_synchronized_at: setting.firebase_synchronized_at,
+        synchronized: true
+      }
+    end
   end
 
   def authorize_prelogin!(empresa_id:, config_password:)
@@ -153,6 +203,16 @@ class FirebaseConfigurationService
     response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: 10, read_timeout: 20) { |http| http.request(request) }
     raise Conflict, 'La configuración cambió durante el guardado. Recargue e intente de nuevo.' if [409, 412].include?(response.code.to_i) || response.body.to_s.include?('FAILED_PRECONDITION')
     raise "No se pudo confirmar la configuración (#{response.code})" unless response.is_a?(Net::HTTPSuccess)
+  end
+
+  def synchronize_local_accounting_configuration!(empresa_id, value, revision)
+    return unless value == true || value == false
+
+    ConfiguracionSistema.synchronize_firebase!(
+      empresa_id: empresa_id,
+      has_contabilidad: value,
+      revision: revision
+    )
   end
 
   def firestore_value(value)

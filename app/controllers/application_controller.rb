@@ -8,6 +8,7 @@ class ApplicationController < ActionController::API
     before_action :validateUserIsLogging!
   end
 
+  before_action :require_server_configuration!
   around_action :encarsular_variables
 
   before_action :log_controller_and_action
@@ -25,13 +26,25 @@ class ApplicationController < ActionController::API
 
   def encarsular_variables
     Thread.current[:current_user]       = current_user
-    Thread.current[:has_contabilidad]   = request.headers["has-contabilidad"] ? request.headers["has-contabilidad"].to_boolean : nil
+    Thread.current[:has_contabilidad]   = ConfiguracionSistema.current&.has_contabilidad
     begin
       yield
     ensure
       Thread.current[:current_user]     = nil
       Thread.current[:has_contabilidad] = nil
     end
+  end
+
+  def require_server_configuration!
+    setting = ConfiguracionSistema.current
+    return if setting && [true, false].include?(setting.has_contabilidad)
+    return if %w[firebase_configuration firebase_logos].include?(params[:controller])
+    return if params[:controller] == 'devise_token_auth/sessions' && %w[create destroy].include?(params[:action])
+
+    render json: {
+      msg: 'La configuración de la empresa aún no se ha sincronizado con el servidor.',
+      code: 'SYSTEM_CONFIGURATION_REQUIRED'
+    }, status: :service_unavailable
   end
 
   def testFunction

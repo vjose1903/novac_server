@@ -425,6 +425,7 @@ Rails.application.routes.draw do
   post 'firebase/logos/prelogin', to: 'firebase_logos#create_prelogin'
   post 'firebase/configuration', to: 'firebase_configuration#create'
   post 'firebase/configuration/prelogin', to: 'firebase_configuration#create_prelogin'
+  post 'firebase/configuration/accounting_state', to: 'firebase_configuration#accounting_state'
 
   # For details on the DSL available within this file, see http://guides.rubyonrails.org/routing.html
 end
