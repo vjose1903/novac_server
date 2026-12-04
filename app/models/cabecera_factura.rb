@@ -45,6 +45,7 @@ class CabeceraFactura < ApplicationRecord
 
   validates :tipo_factura,              presence: { :message => 'El tipo de la factura no puede estar vacio.' }
   validate :fecha_equivalente_no_modificable_despues_dgii, on: :update
+  validate :bloquear_venta_en_moneda_extranjera
 
   # Callbacks
   after_create :generar_identificador
@@ -62,6 +63,14 @@ class CabeceraFactura < ApplicationRecord
     return unless fiscal_document_locked?
 
     errors.add(:fecha_equivalente, 'no puede modificarse después de reservar el envío a DGII.')
+  end
+
+  def bloquear_venta_en_moneda_extranjera
+    mensaje = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(
+      params: { tipo: tipo, divisa_id: divisa_id },
+      factura_actual: persisted? ? self : nil
+    )
+    errors.add(:base, mensaje) if mensaje
   end
 
   public
@@ -236,6 +245,9 @@ class CabeceraFactura < ApplicationRecord
   
 
   def self.validar_y_crear_factura(params, is_save, idempotency_key: nil, configuracion_costeo_snapshot: nil)
+    mensaje_bloqueo_fx = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(params: params)
+    return set_error_response(Response.new, mensaje_bloqueo_fx) if mensaje_bloqueo_fx
+
     res_importes = validar_consistencia_importes(params)
     return res_importes unless res_importes.status_valid
 
@@ -1659,6 +1671,12 @@ class CabeceraFactura < ApplicationRecord
         factura_nueva      = params
 
         factura_original   = CabeceraFactura.find_by_id(params[:id])
+        mensaje_bloqueo_fx = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(
+          params: factura_nueva,
+          factura_actual: factura_original
+        )
+        return set_error_response(Response.new, mensaje_bloqueo_fx) if mensaje_bloqueo_fx
+
         if factura_original&.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
            MovimientoInventarioValorizado.exists?(origen_type: 'CabeceraFactura', origen_id: factura_original.id)
           return set_error_response(
