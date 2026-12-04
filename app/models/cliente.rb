@@ -82,6 +82,9 @@ class Cliente < ApplicationRecord
   def self.create_update_cliente(params , is_save=false)
     res                            = Response.new
     has_contabilidad                = system_has_contabilidad
+    image_upload = if params.key?(:imagen) && !params[:imagen].nil?
+      ImageUpload.new(params[:imagen])
+    end
 
     Cliente.transaction do
 
@@ -125,8 +128,7 @@ class Cliente < ApplicationRecord
 
         if res.status_valid && cliente.save!
           if params.key?(:imagen)
-            image = params[:imagen]
-            cliente.update!(imagen: image.nil? ? nil : Imagen.create!(ImageUpload.new(image).record_attributes(cliente)))
+            cliente.update!(imagen: image_upload.nil? ? nil : Imagen.create!(image_upload.record_attributes(cliente)))
           end
 
           res.set_data(serialize_parser(cliente, {all: true}))
@@ -145,6 +147,10 @@ class Cliente < ApplicationRecord
     end
 
     return res
+  rescue ImageUpload::Invalid => error
+    res.add_msg(error.message)
+    res.set_status(:unprocessable_entity)
+    res
   end
 
   # =========================================================================================================================================================
@@ -179,10 +185,6 @@ class Cliente < ApplicationRecord
     end
 
     return res
-  rescue ImageUpload::Invalid => error
-    res.add_msg(error.message)
-    res.set_status(:unprocessable_entity)
-    res
   end
 
 
