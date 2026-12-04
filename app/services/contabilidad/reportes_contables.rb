@@ -566,10 +566,41 @@ module Contabilidad
       reglas_por_identidad = reglas.select { |regla| regla.selector_tipo == 'evento' }
         .group_by { |regla| [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] }
       lineas = cobertura_lineas_efectivo(cuentas_ids, desde, hasta)
+      eventos_manuales_por_detalle = eventos_clasificacion_manual_efe(lineas.map { |linea| linea[:detalle_id] })
       movimientos_sin_regla = []
       lineas_cubiertas = []
       por_actividad = Hash.new(0)
       lineas.each do |linea|
+        if linea[:tipo_asiento] == AsientoContable.manual
+          evento_manual = eventos_manuales_por_detalle[linea[:detalle_id]]&.last
+          regla_manual = evento_manual&.regla_flujo_efectivo if evento_manual&.clasificacion_activa?
+          motivo_manual = if linea[:contabilizacion_automatica_id].present?
+            'asiento_manual_con_contabilizacion_automatica'
+          elsif !evento_manual&.clasificacion_activa?
+            'clasificacion_manual_ausente'
+          elsif regla_manual.selector_tipo != 'manual'
+            'regla_manual_invalida'
+          elsif regla_manual.configuracion_flujo_efectivo_id != configuracion&.id
+            'clasificacion_manual_obsoleta'
+          elsif eventos_manuales_duplicados?(eventos_manuales_por_detalle[linea[:detalle_id]])
+            'clasificacion_manual_duplicada'
+          end
+          if motivo_manual
+            movimientos_sin_regla << linea.merge(motivo: motivo_manual)
+            next
+          end
+
+          linea_con_regla = linea.merge(regla_id: regla_manual.id, actividad: regla_manual.actividad)
+          lineas_cubiertas << linea_con_regla
+          por_actividad[regla_manual.actividad] += 1
+          next
+        end
+
+        if eventos_manuales_por_detalle[linea[:detalle_id]]&.last&.clasificacion_activa?
+          movimientos_sin_regla << linea.merge(motivo: 'clasificacion_manual_en_asiento_no_manual')
+          next
+        end
+
         identidad = [linea[:fuente], linea[:evento], linea[:rol], linea[:plantilla_key], linea[:plantilla_version]]
         reglas_aplicables = identidad.any?(&:blank?) ? [] : reglas_por_identidad.fetch(identidad, [])
         motivo = if identidad.any?(&:blank?)
@@ -593,10 +624,21 @@ module Contabilidad
       if movimientos_sin_regla.any?
         bloqueos << {
           codigo: 'movimientos_sin_regla_exacta',
-          mensaje: 'Hay movimientos GL de efectivo sin una regla exacta e inequívoca; no se infiere su actividad.',
+          mensaje: 'Hay movimientos GL de efectivo sin una regla automática exacta o una asignación manual inequívoca; no se infiere su actividad.',
           cantidad: movimientos_sin_regla.length,
           muestra: movimientos_sin_regla.first(100).map { |linea| serializar_movimiento_cobertura(linea) },
           muestra_truncada: movimientos_sin_regla.length > 100
+        }
+      end
+
+      manuales_fuera_de_efectivo = clasificaciones_manuales_fuera_de_cuentas_efectivo(cuentas_ids, desde, hasta)
+      if manuales_fuera_de_efectivo.any?
+        bloqueos << {
+          codigo: 'clasificacion_manual_en_cuenta_no_efectivo',
+          mensaje: 'Hay clasificaciones manuales EFE vigentes en líneas cuya cuenta no pertenece a la configuración efectiva de efectivo/equivalentes.',
+          cantidad: manuales_fuera_de_efectivo.length,
+          muestra: manuales_fuera_de_efectivo.first(100),
+          muestra_truncada: manuales_fuera_de_efectivo.length > 100
         }
       end
 
@@ -621,7 +663,8 @@ module Contabilidad
       estado = bloqueos.any? ? 'bloqueada' : 'cobertura_completa_pendiente_calculo'
       reglas_serializadas = reglas.sort_by { |regla| [regla.orden, regla.id] }.map do |regla|
         {
-          id: regla.id, selector_tipo: regla.selector_tipo, fuente: regla.fuente, evento: regla.evento,
+          id: regla.id, configuracion_flujo_efectivo_id: regla.configuracion_flujo_efectivo_id,
+          selector_tipo: regla.selector_tipo, fuente: regla.fuente, evento: regla.evento,
           rol: regla.rol, plantilla_key: regla.plantilla_key, plantilla_version: regla.plantilla_version,
           cuenta_contable_id: regla.cuenta_contable_id, actividad: regla.actividad,
           rubro: regla.rubro, ajuste_indirecto: regla.ajuste_indirecto, orden: regla.orden
@@ -642,6 +685,7 @@ module Contabilidad
           politicas: politicas.values.sort_by(&:politica).map { |politica| { politica: politica.politica, opcion: politica.opcion, cuenta_contable_id: politica.cuenta_contable_id } },
           cantidad_reglas: reglas.length,
           cantidad_reglas_evento: reglas.count { |regla| regla.selector_tipo == 'evento' },
+          cantidad_reglas_manuales: reglas.count { |regla| regla.selector_tipo == 'manual' },
           cantidad_ajustes_por_cuenta: reglas.count { |regla| regla.selector_tipo == 'cuenta_contable' },
           reglas: reglas_serializadas
         },
@@ -651,6 +695,11 @@ module Contabilidad
           sin_regla: movimientos_sin_regla.count { |linea| linea[:motivo] == 'sin_regla_exacta' },
           identidad_incompleta: movimientos_sin_regla.count { |linea| linea[:motivo] == 'identidad_incompleta' },
           reglas_ambiguas: movimientos_sin_regla.count { |linea| linea[:motivo] == 'regla_ambigua' },
+          clasificaciones_manuales_ausentes: movimientos_sin_regla.count { |linea| linea[:motivo] == 'clasificacion_manual_ausente' },
+          clasificaciones_manuales_duplicadas: movimientos_sin_regla.count { |linea| linea[:motivo] == 'clasificacion_manual_duplicada' },
+          clasificaciones_manuales_obsoletas: movimientos_sin_regla.count { |linea| linea[:motivo] == 'clasificacion_manual_obsoleta' },
+          clasificaciones_en_asientos_no_manuales: movimientos_sin_regla.count { |linea| linea[:motivo] == 'clasificacion_manual_en_asiento_no_manual' },
+          clasificaciones_manuales_fuera_de_efectivo: manuales_fuera_de_efectivo.length,
           por_actividad: por_actividad,
           transferencias_internas_revisadas: transferencias[:revisadas],
           transferencias_internas_invalidas: transferencias[:invalidas]
@@ -694,13 +743,14 @@ module Contabilidad
         .order('cabezas_asientos_contables.fecha_equivalente ASC', 'cabezas_asientos_contables.id ASC', 'detalles_asientos_contables.id ASC')
         .pluck(
           'detalles_asientos_contables.id', 'cabezas_asientos_contables.id', 'cabezas_asientos_contables.fecha_equivalente',
+          'cabezas_asientos_contables.tipo',
           'detalles_asientos_contables.cuenta_contable_auxiliar_id', 'detalles_asientos_contables.rol_contable',
           'contabilizaciones_automaticas.id', 'contabilizaciones_automaticas.origen_type', 'contabilizaciones_automaticas.origen_id',
           'contabilizaciones_automaticas.evento_key', 'contabilizaciones_automaticas.plantilla_key',
           'contabilizaciones_automaticas.plantilla_version', Arel.sql(debito), Arel.sql(credito)
-        ).map do |detalle_id, asiento_id, fecha, cuenta_id, rol, contabilizacion_id, fuente, origen_id, evento, plantilla_key, plantilla_version, importe_debito, importe_credito|
+        ).map do |detalle_id, asiento_id, fecha, tipo_asiento, cuenta_id, rol, contabilizacion_id, fuente, origen_id, evento, plantilla_key, plantilla_version, importe_debito, importe_credito|
           {
-            detalle_id: detalle_id, asiento_id: asiento_id, fecha: fecha, cuenta_contable_id: cuenta_id,
+            detalle_id: detalle_id, asiento_id: asiento_id, fecha: fecha, tipo_asiento: tipo_asiento, cuenta_contable_id: cuenta_id,
             rol: rol, contabilizacion_automatica_id: contabilizacion_id, fuente: fuente, origen_id: origen_id, evento: evento,
             plantilla_key: plantilla_key, plantilla_version: plantilla_version,
             debito: importe_debito.to_d, credito: importe_credito.to_d
@@ -708,10 +758,52 @@ module Contabilidad
         end
     end
 
+    def eventos_clasificacion_manual_efe(detalle_ids)
+      return {} if detalle_ids.empty?
+
+      EventoClasificacionManualFlujoEfectivo.where(detalle_id_snapshot: detalle_ids)
+        .includes(:regla_flujo_efectivo).order(:id).group_by(&:detalle_id_snapshot)
+    end
+
+    def eventos_manuales_duplicados?(eventos)
+      return false unless eventos.present?
+
+      ultimo = eventos.last
+      return false unless ultimo.accion == 'asignada'
+
+      anteriores_activos = eventos[0...-1].reverse.take_while(&:clasificacion_activa?)
+      anteriores_activos.any?
+    end
+
+    def clasificaciones_manuales_fuera_de_cuentas_efectivo(cuentas_ids, desde, hasta)
+      detalles = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+        .where(cabezas_asientos_contables: { tipo: AsientoContable.manual, estado: true, is_validated: true, fecha_equivalente: desde..hasta })
+        .pluck('detalles_asientos_contables.id', 'detalles_asientos_contables.cabeza_asiento_contable_id',
+          'detalles_asientos_contables.cuenta_contable_auxiliar_id', 'cabezas_asientos_contables.fecha_equivalente')
+      return [] if detalles.empty?
+
+      eventos_por_detalle = eventos_clasificacion_manual_efe(detalles.map(&:first))
+      detalles.filter_map do |detalle_id, asiento_id, cuenta_id, fecha|
+        next if cuentas_ids.include?(cuenta_id)
+
+        evento = eventos_por_detalle[detalle_id]&.last
+        next unless evento&.clasificacion_activa?
+
+        {
+          detalle_asiento_contable_id: detalle_id,
+          asiento_contable_id: asiento_id,
+          fecha_equivalente: fecha&.iso8601,
+          cuenta_contable_id: cuenta_id,
+          regla_flujo_efectivo_id: evento.regla_flujo_efectivo_id
+        }
+      end
+    end
+
     def serializar_movimiento_cobertura(linea)
       {
         detalle_asiento_contable_id: linea[:detalle_id], asiento_contable_id: linea[:asiento_id],
-        fecha_equivalente: linea[:fecha]&.iso8601, cuenta_contable_id: linea[:cuenta_contable_id],
+        fecha_equivalente: linea[:fecha]&.iso8601, tipo_asiento: linea[:tipo_asiento], cuenta_contable_id: linea[:cuenta_contable_id],
+        regla_flujo_efectivo_id: linea[:regla_id],
         identidad: {
           fuente: linea[:fuente], evento: linea[:evento], rol: linea[:rol],
           plantilla_key: linea[:plantilla_key], plantilla_version: linea[:plantilla_version]

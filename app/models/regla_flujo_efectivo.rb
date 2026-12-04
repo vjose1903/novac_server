@@ -7,10 +7,11 @@ class ReglaFlujoEfectivo < ApplicationRecord
   belongs_to :configuracion_flujo_efectivo
   belongs_to :cuenta_contable, optional: true
 
-  validates :selector_tipo, inclusion: { in: %w[evento cuenta_contable] }
+  validates :selector_tipo, inclusion: { in: %w[evento cuenta_contable manual] }
   validates :actividad, inclusion: { in: ACTIVIDADES }
   validates :rubro, presence: true, length: { maximum: 100 }
   validates :orden, numericality: { only_integer: true, greater_than: 0 }, uniqueness: { scope: :configuracion_flujo_efectivo_id }
+  validates :rubro, uniqueness: { scope: %i[configuracion_flujo_efectivo_id actividad], case_sensitive: false }, if: -> { selector_tipo == 'manual' }
   validates :ajuste_indirecto, inclusion: { in: AJUSTES_INDIRECTOS }, allow_nil: true
   validate :selector_exacto
   validate :selector_evento_publicado
@@ -37,6 +38,12 @@ class ReglaFlujoEfectivo < ApplicationRecord
       errors.add(:plantilla_key, 'no aplica a selector por cuenta.') if plantilla_key.present?
       errors.add(:plantilla_version, 'no aplica a selector por cuenta.') if plantilla_version.present?
       errors.add(:ajuste_indirecto, 'es obligatorio para cada ajuste operativo indirecto.') if ajuste_indirecto.blank?
+    elsif selector_tipo == 'manual'
+      errors.add(:cuenta_contable, 'no aplica a un selector manual.') if cuenta_contable_id.present?
+      %i[fuente evento rol plantilla_key plantilla_version ajuste_indirecto].each do |campo|
+        errors.add(campo, 'no aplica a un selector manual.') if public_send(campo).present?
+      end
+      errors.add(:actividad, 'las reglas manuales no pueden ser transferencias internas.') if actividad == 'transferencia_interna'
     end
     if actividad == 'transferencia_interna' && selector_tipo != 'evento'
       errors.add(:selector_tipo, 'las transferencias internas requieren una identidad de evento exacta.')
@@ -55,12 +62,12 @@ class ReglaFlujoEfectivo < ApplicationRecord
   def metodo_compatible
     config = configuracion_flujo_efectivo
     return unless config&.metodo.present?
-    if config.metodo == 'directo' && selector_tipo != 'evento'
-      errors.add(:selector_tipo, 'el método directo requiere selectores de evento.')
+    if config.metodo == 'directo' && !%w[evento manual].include?(selector_tipo)
+      errors.add(:selector_tipo, 'el método directo requiere selectores de evento o manuales.')
     elsif config.metodo == 'indirecto'
       if actividad == 'operacion' && selector_tipo == 'cuenta_contable'
         errors.add(:ajuste_indirecto, 'el ajuste indirecto por cuenta requiere una regla de signo explícita.') if ajuste_indirecto.blank?
-      elsif selector_tipo != 'evento'
+      elsif !%w[evento manual].include?(selector_tipo)
         errors.add(:selector_tipo, 'la clasificación de efectivo indirecta requiere reglas de evento; solo los ajustes operativos pueden usar cuenta auxiliar.')
       end
     end

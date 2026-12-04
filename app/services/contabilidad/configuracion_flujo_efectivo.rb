@@ -26,7 +26,7 @@ module Contabilidad
         configurada: configuracion.present?,
         diagnosticos: configuracion ? diagnosticos_completitud(configuracion) : ['No existe una configuración de efectivo y equivalentes vigente para esta fecha.'],
         completitud_estructural: configuracion ? { completa: diagnosticos_completitud(configuracion).empty?, diagnosticos: diagnosticos_completitud(configuracion) } : { completa: false, diagnosticos: ['No existe una configuración vigente.'] },
-        cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta de cada movimiento se determina por rango en el endpoint del EFE oficial, aún no implementado.' },
+        cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta por movimiento se consulta en GET /reportes_contables/estado_flujo_efectivo/cobertura.' },
         habilita_efe_oficial: false,
         opciones_catalogo: opciones_catalogo
       }
@@ -227,22 +227,32 @@ module Contabilidad
         elsif tipo == 'cuenta_contable'
           cuenta_id = Integer(item[:cuenta_contable_id].to_s, 10)
           fila.merge!(cuenta_contable_id: cuenta_id, fuente: nil, evento: nil, rol: nil, plantilla_key: nil, plantilla_version: nil)
+        elsif tipo == 'manual'
+          raise ErrorOperacion, 'Una regla manual no admite cuenta, identidad automática ni ajuste indirecto.' if
+            %i[cuenta_contable_id fuente evento rol plantilla_key plantilla_version ajuste_indirecto].any? { |campo| item[campo].present? }
+          raise ErrorOperacion, 'Las reglas manuales no pueden ser transferencias internas.' if actividad == 'transferencia_interna'
+          fila.merge!(cuenta_contable_id: nil, fuente: nil, evento: nil, rol: nil, plantilla_key: nil, plantilla_version: nil, ajuste_indirecto: nil)
         else
-          raise ErrorOperacion, 'selector_tipo debe ser evento o cuenta_contable.'
+          raise ErrorOperacion, 'selector_tipo debe ser evento, cuenta_contable o manual.'
         end
         raise ErrorOperacion, 'El rubro es obligatorio y no puede superar 100 caracteres.' if fila[:rubro].blank? || fila[:rubro].length > 100
         if metodo == 'directo'
-          raise ErrorOperacion, 'El método directo solo admite reglas de evento.' unless tipo == 'evento'
+          raise ErrorOperacion, 'El método directo solo admite reglas de evento o manuales.' unless %w[evento manual].include?(tipo)
         elsif metodo == 'indirecto'
           if actividad == 'operacion'
             if tipo == 'cuenta_contable'
               raise ErrorOperacion, 'El ajuste operativo indirecto por cuenta requiere un ajuste de signo explícito.' unless ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(fila[:ajuste_indirecto])
-            else
+          elsif tipo == 'evento'
               raise ErrorOperacion, 'La regla de evento operativo indirecta clasifica efectivo y no admite ajuste de signo.' if fila[:ajuste_indirecto].present?
+          else
+            raise ErrorOperacion, 'La clasificación manual indirecta no admite ajuste de signo.' if fila[:ajuste_indirecto].present?
             end
           else
-            raise ErrorOperacion, 'Inversión, financiamiento y transferencias propias requieren reglas de evento sin ajuste de signo.' unless tipo == 'evento' && fila[:ajuste_indirecto].blank?
+          raise ErrorOperacion, 'Inversión, financiamiento y transferencias propias requieren reglas de evento o manuales sin ajuste de signo.' unless %w[evento manual].include?(tipo) && fila[:ajuste_indirecto].blank?
           end
+        end
+        if actividad == 'transferencia_interna' && tipo == 'manual'
+          raise ErrorOperacion, 'Las transferencias internas requieren identidad automática exacta; no admiten reglas manuales.'
         end
         if actividad == 'transferencia_interna' && politica_transferencias != 'excluir_del_flujo'
           raise ErrorOperacion, 'Para excluir una transferencia propia, configure explícitamente transferencias_propias como excluir_del_flujo.'
@@ -251,7 +261,14 @@ module Contabilidad
       rescue ArgumentError, TypeError
         raise ErrorOperacion, "El orden, la cuenta o la versión de plantilla de la regla #{index + 1} no es válido."
       end
-      raise ErrorOperacion, 'No se permiten selectores repetidos ni órdenes duplicados en una versión.' unless filas.map { |fila| [fila[:selector_tipo], fila[:fuente], fila[:evento], fila[:rol], fila[:plantilla_key], fila[:plantilla_version], fila[:cuenta_contable_id]] }.uniq.length == filas.length && filas.map { |fila| fila[:orden] }.uniq.length == filas.length
+      keys_selector = filas.map do |fila|
+        if fila[:selector_tipo] == 'manual'
+          ['manual', fila[:actividad], fila[:rubro].downcase]
+        else
+          [fila[:selector_tipo], fila[:fuente], fila[:evento], fila[:rol], fila[:plantilla_key], fila[:plantilla_version], fila[:cuenta_contable_id]]
+        end
+      end
+      raise ErrorOperacion, 'No se permiten selectores repetidos ni órdenes duplicados en una versión.' unless keys_selector.uniq.length == filas.length && filas.map { |fila| fila[:orden] }.uniq.length == filas.length
       filas
     end
 
@@ -262,7 +279,7 @@ module Contabilidad
           { politica: politica, opciones: valores.map { |valor| { value: valor, label: valor.humanize } } }
         end,
         actividades: ReglaFlujoEfectivo::ACTIVIDADES,
-        tipos_selector: %w[evento cuenta_contable],
+        tipos_selector: %w[evento cuenta_contable manual],
         ajustes_indirectos: ReglaFlujoEfectivo::AJUSTES_INDIRECTOS,
         bases_ajuste_indirecto: [
           { value: 'resultado_neto', label: 'Resultado neto', disponible: true },
@@ -466,10 +483,11 @@ module Contabilidad
         completa: diagnosticos_completitud(configuracion).empty?,
         diagnosticos: diagnosticos_completitud(configuracion),
         completitud_estructural: { completa: diagnosticos_completitud(configuracion).empty?, diagnosticos: diagnosticos_completitud(configuracion) },
-        cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta de cada movimiento se valida por rango; este endpoint solo guarda configuración.' },
+        cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta por movimiento se consulta en GET /reportes_contables/estado_flujo_efectivo/cobertura.' },
         habilita_efe_oficial: false,
         cuentas: configuracion.cuentas_efectivo_configuradas.map do |fila|
           {
+            cuenta_contable_id: fila.cuenta_contable_id,
             cuenta_contable: serializar_cuenta(fila.cuenta_contable),
             clasificacion: fila.clasificacion,
             restringida: fila.restringida
@@ -484,6 +502,9 @@ module Contabilidad
         end,
         reglas: configuracion.reglas_flujo_efectivo.map do |fila|
           {
+            id: fila.id,
+            configuracion_flujo_efectivo_id: fila.configuracion_flujo_efectivo_id,
+            configuracion_version: configuracion.version,
             selector_tipo: fila.selector_tipo, fuente: fila.fuente, evento: fila.evento, rol: fila.rol,
             plantilla_key: fila.plantilla_key, plantilla_version: fila.plantilla_version,
             cuenta_contable_id: fila.cuenta_contable_id,
@@ -491,6 +512,14 @@ module Contabilidad
             actividad: fila.actividad, rubro: fila.rubro, orden: fila.orden,
             ajuste_indirecto: fila.ajuste_indirecto
           }
+        end,
+        cuentas_efectivo: configuracion.cuentas_efectivo_configuradas.map do |fila|
+          { cuenta_contable_id: fila.cuenta_contable_id, clasificacion: fila.clasificacion, restringida: fila.restringida }
+        end,
+        reglas_manuales: configuracion.reglas_flujo_efectivo.select { |fila| fila.selector_tipo == 'manual' }.map do |fila|
+          { id: fila.id, actividad: fila.actividad, rubro: fila.rubro, orden: fila.orden,
+            configuracion_flujo_efectivo_id: fila.configuracion_flujo_efectivo_id,
+            configuracion_version: configuracion.version }
         end
       }
     end

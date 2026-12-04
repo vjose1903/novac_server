@@ -29,7 +29,7 @@ class CabezaAsientoContable < ApplicationRecord
   end
 
   # ============================================================================================================================================
-  def self.create_update_asiento_contable(params)
+  def self.create_update_asiento_contable(params, actor: nil)
     res = Response.new
     CabezaAsientoContable.transaction do
       existing = if params[:id].present?
@@ -70,6 +70,7 @@ class CabezaAsientoContable < ApplicationRecord
       end
 
       cabeza_asiento_contable = existing || CabezaAsientoContable.new
+      snapshot_detalles_antes = snapshot_clasificaciones_manual_efe(existing)
       cabeza_asiento_contable.usuario_creador_id = get_current_user[:id]
       cabeza_asiento_contable.periodo_fiscal_id = current_periodo_fiscal.id
       cabeza_asiento_contable.comentario = params[:comentario]
@@ -80,17 +81,30 @@ class CabezaAsientoContable < ApplicationRecord
       cabeza_asiento_contable.fecha_equivalente = params[:fecha_equivalente]
       cabeza_asiento_contable.get_sequence
       cabeza_asiento_contable.valid?
+      detalles_recibidos = nil
 
       if cabeza_asiento_contable.errors.empty?
         dependencias = [{modelo: DetalleAsientoContable, key_object: 'detalles_asientos_contables', padre: cabeza_asiento_contable}]
         res = crear_actualizar_dependencias(dependencias, params) do |key_object, dependencia_data|
-          cabeza_asiento_contable.detalles_asientos_contables = dependencia_data if key_object == 'detalles_asientos_contables'
+          if key_object == 'detalles_asientos_contables'
+            detalles_recibidos = dependencia_data
+            cabeza_asiento_contable.detalles_asientos_contables = dependencia_data
+          end
         end
 
         balance_result = res.status_valid ? cabeza_asiento_contable.validate_detalles_amount : res
         res.add_msgs(balance_result.get_msgs) unless balance_result.status_valid || balance_result.equal?(res)
 
         if res.status_valid && balance_result.status_valid && cabeza_asiento_contable.save!
+          if detalles_recibidos
+            Contabilidad::ClasificadorManualFlujoEfectivo.new.sincronizar!(
+              asiento: cabeza_asiento_contable,
+              detalles: detalles_recibidos,
+              snapshot_antes: snapshot_detalles_antes,
+              actor: actor || User.find_by(id: get_current_user[:id])
+            )
+            cabeza_asiento_contable.detalles_asientos_contables.reload
+          end
           res.set_data(cabeza_asiento_contable)
           action = params[:id] ? 'actualizado' : 'creado'
           res.add_msg("Asiento Contable #{action} correctamente.")
@@ -106,10 +120,20 @@ class CabezaAsientoContable < ApplicationRecord
       transaction_rollback unless res.status_valid
     end
     return res
+  rescue Contabilidad::ClasificadorManualFlujoEfectivo::ErrorOperacion => error
+    respuesta = Response.new
+    respuesta.add_msg(error.message)
+    respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+    respuesta
+  rescue ActiveRecord::RecordInvalid => error
+    respuesta = Response.new
+    respuesta.add_msgs(error.record.errors.full_messages)
+    respuesta.set_status(HTTP_STATUS_CODE[:conflict])
+    respuesta
 
   end
 
-  def self.destroy_safely(asiento)
+  def self.destroy_safely(asiento, actor: nil)
     res = Response.new
     data = { deleted: false, disabled: false }.with_indifferent_access
 
@@ -136,7 +160,11 @@ class CabezaAsientoContable < ApplicationRecord
       end
 
       begin
+        snapshot_detalles = snapshot_clasificaciones_manual_efe(locked)
         transaction(requires_new: true) { locked.destroy! }
+        if actor
+          Contabilidad::ClasificadorManualFlujoEfectivo.new.registrar_eliminados!(snapshot_detalles, [], actor)
+        end
         data[:deleted] = true
       rescue ActiveRecord::RecordNotDestroyed, ActiveRecord::DeleteRestrictionError
         locked = CabezaAsientoContable.lock.find_by!(id: asiento.id)
@@ -165,6 +193,22 @@ class CabezaAsientoContable < ApplicationRecord
   def self.automatico_o_procesado?(asiento)
     evento = asiento.contabilizacion_automatica
     asiento.tipo == AsientoContable.automatico || asiento.cierre_anual_id.present? || evento&.procesada_historicamente? || evento&.procesada?
+  end
+
+  def self.snapshot_clasificaciones_manual_efe(asiento)
+    return {} unless asiento
+
+    asiento.detalles_asientos_contables.includes(ultimo_evento_clasificacion_manual_efe: :regla_flujo_efectivo).each_with_object({}) do |detalle, snapshots|
+      snapshots[detalle.id] = {
+        detalle_id: detalle.id,
+        cabeza_asiento_id: asiento.id,
+        fecha_equivalente: asiento.fecha_equivalente&.to_date,
+        cuenta_contable_id: detalle.cuenta_contable_auxiliar_id,
+        valor_debito: detalle.valor_debito,
+        valor_credito: detalle.valor_credito,
+        ultimo_evento: detalle.ultimo_evento_clasificacion_manual_efe
+      }
+    end
   end
 
   def proteger_asiento_cierre_anual

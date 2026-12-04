@@ -18,7 +18,7 @@ class CabezasAsientosContablesController < ApplicationController
   end
 
   def crear_actualizar_asiento_contable
-    resultado = CabezaAsientoContable.create_update_asiento_contable(params)
+    resultado = CabezaAsientoContable.create_update_asiento_contable(params, actor: current_user)
     resultado.send_response self
   end
 
@@ -35,7 +35,7 @@ class CabezasAsientosContablesController < ApplicationController
 
   # DELETE /cabezas_asientos_contables/1
   def destroy
-    resultado = CabezaAsientoContable.destroy_safely(@cabeza_asiento_contable)
+    resultado = CabezaAsientoContable.destroy_safely(@cabeza_asiento_contable, actor: current_user)
     resultado.send_response self
   end
 

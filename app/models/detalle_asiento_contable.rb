@@ -9,6 +9,12 @@ class DetalleAsientoContable < ApplicationRecord
   belongs_to :origen, polymorphic: true, optional: true
   belongs_to :origen_detalle, polymorphic: true, optional: true
   belongs_to :entidad, polymorphic: true, optional: true
+  has_many :eventos_clasificacion_manual_flujo_efectivo, dependent: :nullify
+  has_one :ultimo_evento_clasificacion_manual_efe, -> { order(id: :desc) },
+    class_name: 'EventoClasificacionManualFlujoEfectivo', foreign_key: :detalle_asiento_contable_id
+
+  attr_accessor :efe_regla_id_solicitada
+  attr_accessor :efe_regla_manual_presente
 
   validates :valor_debito,  numericality: true, allow_nil: true, allow_blank: true
   validates :valor_credito, numericality: true, allow_nil: true, allow_blank: true
@@ -139,7 +145,8 @@ class DetalleAsientoContable < ApplicationRecord
   def self.models_includes
     includes = [
       {cuenta_contable_auxiliar: CuentaContable.models_includes},
-      {cuenta_contable_control: CuentaContable.models_includes}
+      {cuenta_contable_control: CuentaContable.models_includes},
+      {ultimo_evento_clasificacion_manual_efe: :regla_flujo_efectivo}
     ]
     return includes
   end
@@ -171,6 +178,8 @@ class DetalleAsientoContable < ApplicationRecord
   end
 
   detalle_asiento_contable.cabeza_asiento_contable       = padre
+  detalle_asiento_contable.efe_regla_id_solicitada = params[:regla_flujo_efectivo_id]
+  detalle_asiento_contable.efe_regla_manual_presente = params.key?(:regla_flujo_efectivo_id)
   detalle_asiento_contable.valor_debito                   = params[:valor_debito]
   detalle_asiento_contable.valor_credito                  = params[:valor_credito]
   detalle_asiento_contable.cuenta_contable_auxiliar_id    = params[:cuenta_contable_auxiliar_id]
