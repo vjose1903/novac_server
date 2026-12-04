@@ -27,7 +27,7 @@ module Contabilidad
         diagnosticos: configuracion ? diagnosticos_completitud(configuracion) : ['No existe una configuración de efectivo y equivalentes vigente para esta fecha.'],
         completitud_estructural: configuracion ? { completa: diagnosticos_completitud(configuracion).empty?, diagnosticos: diagnosticos_completitud(configuracion) } : { completa: false, diagnosticos: ['No existe una configuración vigente.'] },
         cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta por movimiento se consulta en GET /reportes_contables/estado_flujo_efectivo/cobertura.' },
-        habilita_efe_oficial: false,
+        habilita_efe_oficial: habilita_efe_oficial?(configuracion),
         opciones_catalogo: opciones_catalogo
       }
     end
@@ -208,13 +208,24 @@ module Contabilidad
         item = raw.respond_to?(:to_h) ? raw.to_h.symbolize_keys : nil
         raise ErrorOperacion, "La regla #{index + 1} no es válida." unless item
         tipo = item[:selector_tipo].to_s
-        actividad = item[:actividad].to_s
+        politica_key = item[:politica_key].presence
+        if politica_key.present?
+          raise ErrorOperacion, "La política vinculada de la regla #{index + 1} no es válida." unless PoliticaFlujoEfectivo::CLASIFICABLES.include?(politica_key)
+          raise ErrorOperacion, 'Las políticas de intereses/dividendos solo se pueden vincular a reglas de evento o manuales.' unless %w[evento manual].include?(tipo)
+          politica = politicas.find { |fila| fila[:politica] == politica_key }
+          raise ErrorOperacion, "La política #{politica_key} debe existir en el mismo snapshot." unless politica
+          raise ErrorOperacion, "La política #{politica_key} debe tener una opción de operación, inversión o financiamiento." unless %w[operacion inversion financiamiento].include?(politica[:opcion])
+          actividad = item[:actividad].to_s
+        else
+          actividad = item[:actividad].to_s
+        end
         raise ErrorOperacion, "La actividad de la regla #{index + 1} no es válida." unless ReglaFlujoEfectivo::ACTIVIDADES.include?(actividad)
         orden = Integer(item[:orden].to_s, 10)
         raise ErrorOperacion, 'El orden debe ser un entero positivo.' unless orden.positive?
         fila = {
           selector_tipo: tipo, actividad: actividad, rubro: item[:rubro].to_s.strip,
-          orden: orden, ajuste_indirecto: item[:ajuste_indirecto].presence
+          orden: orden, ajuste_indirecto: item[:ajuste_indirecto].presence,
+          politica_key: politica_key
         }
         if tipo == 'evento'
           version = Integer(item[:plantilla_version].to_s, 10)
@@ -276,9 +287,12 @@ module Contabilidad
       {
         metodos: [{ value: 'directo', label: 'Directo' }, { value: 'indirecto', label: 'Indirecto' }],
         politicas: PoliticaFlujoEfectivo::OPCIONES.map do |politica, valores|
-          { politica: politica, opciones: valores.map { |valor| { value: valor, label: valor.humanize } } }
+          { politica: politica, opciones: valores.map { |valor| catalogo_opcion_politica(politica, valor) } }
         end,
         actividades: ReglaFlujoEfectivo::ACTIVIDADES,
+        politicas_vinculables_a_reglas: PoliticaFlujoEfectivo::CLASIFICABLES.map do |politica|
+          { politica: politica, label: politica.humanize }
+        end,
         tipos_selector: %w[evento cuenta_contable manual],
         ajustes_indirectos: ReglaFlujoEfectivo::AJUSTES_INDIRECTOS,
         bases_ajuste_indirecto: [
@@ -332,6 +346,27 @@ module Contabilidad
         diagnostics << 'Hay reglas de evento legacy sin versión exacta de plantilla; reasígnelas en una nueva configuración antes de usarlas en el EFE.'
       end
       diagnostics
+    end
+
+    def catalogo_opcion_politica(politica, valor)
+      return {
+        value: valor,
+        label: 'No mantenemos efectivo ni equivalentes en moneda extranjera',
+        ayuda: 'Confirme esta opción solo si los saldos iniciales y finales de caja y bancos están en la moneda funcional. El sistema bloquea si detecta efectivo configurado en una cuenta bancaria de otra divisa; no calcula efecto cambiario separado.',
+        ejemplo: 'Ejemplo: una cuenta bancaria en USD con saldo o movimientos impide publicar el EFE mientras esta opción esté seleccionada.'
+      } if politica == 'moneda_extranjera' && valor == 'sin_saldos_en_moneda_extranjera'
+
+      { value: valor, label: valor.humanize }
+    end
+
+    def habilita_efe_oficial?(configuracion)
+      configuracion&.metodo == 'directo' && diagnosticos_completitud(configuracion).empty?
+    end
+
+    def actividad_regla_efectiva(regla, politicas_por_key)
+      return regla.actividad if regla.politica_key.blank?
+
+      politicas_por_key[regla.politica_key]&.opcion
     end
 
     def normalizar_fecha!(valor, nombre)
@@ -471,6 +506,7 @@ module Contabilidad
 
     def serializar(configuracion)
       return nil unless configuracion
+      politicas_por_key = configuracion.politicas_flujo_efectivo.index_by(&:politica)
 
       {
         id: configuracion.id,
@@ -509,7 +545,8 @@ module Contabilidad
             plantilla_key: fila.plantilla_key, plantilla_version: fila.plantilla_version,
             cuenta_contable_id: fila.cuenta_contable_id,
             cuenta_contable: fila.cuenta_contable && serializar_cuenta(fila.cuenta_contable),
-            actividad: fila.actividad, rubro: fila.rubro, orden: fila.orden,
+            actividad: fila.actividad, actividad_efectiva: actividad_regla_efectiva(fila, politicas_por_key),
+            politica_key: fila.politica_key, rubro: fila.rubro, orden: fila.orden,
             ajuste_indirecto: fila.ajuste_indirecto
           }
         end,
@@ -517,7 +554,8 @@ module Contabilidad
           { cuenta_contable_id: fila.cuenta_contable_id, clasificacion: fila.clasificacion, restringida: fila.restringida }
         end,
         reglas_manuales: configuracion.reglas_flujo_efectivo.select { |fila| fila.selector_tipo == 'manual' }.map do |fila|
-          { id: fila.id, actividad: fila.actividad, rubro: fila.rubro, orden: fila.orden,
+          { id: fila.id, actividad: fila.actividad, actividad_efectiva: actividad_regla_efectiva(fila, politicas_por_key),
+            politica_key: fila.politica_key, rubro: fila.rubro, orden: fila.orden,
             configuracion_flujo_efectivo_id: fila.configuracion_flujo_efectivo_id,
             configuracion_version: configuracion.version }
         end

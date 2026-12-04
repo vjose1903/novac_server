@@ -13,6 +13,7 @@ class ReglaFlujoEfectivo < ApplicationRecord
   validates :orden, numericality: { only_integer: true, greater_than: 0 }, uniqueness: { scope: :configuracion_flujo_efectivo_id }
   validates :rubro, uniqueness: { scope: %i[configuracion_flujo_efectivo_id actividad], case_sensitive: false }, if: -> { selector_tipo == 'manual' }
   validates :ajuste_indirecto, inclusion: { in: AJUSTES_INDIRECTOS }, allow_nil: true
+  validate :politica_clasificable
   validate :selector_exacto
   validate :selector_evento_publicado
   validate :metodo_compatible
@@ -21,7 +22,32 @@ class ReglaFlujoEfectivo < ApplicationRecord
   before_update :inmutable
   before_destroy :inmutable
 
+  def actividad_efectiva
+    return actividad if politica_key.blank?
+
+    politica_clasificacion&.opcion
+  end
+
+  def politica_clasificacion
+    return if politica_key.blank?
+
+    configuracion_flujo_efectivo&.politicas_flujo_efectivo&.detect { |politica| politica.politica == politica_key }
+  end
+
   private
+
+  def politica_clasificable
+    return if politica_key.blank?
+    unless %w[evento manual].include?(selector_tipo) && PoliticaFlujoEfectivo::CLASIFICABLES.include?(politica_key)
+      errors.add(:politica_key, 'solo aplica a reglas de evento/manuales y políticas de intereses o dividendos.')
+      return
+    end
+    politica = politica_clasificacion
+    unless politica && %w[operacion inversion financiamiento].include?(politica.opcion)
+      errors.add(:politica_key, 'debe referir a una política de intereses/dividendos del mismo snapshot con opción calculable.')
+      return
+    end
+  end
 
   def selector_exacto
     if selector_tipo == 'evento'

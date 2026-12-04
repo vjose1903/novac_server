@@ -7,7 +7,7 @@ class PoliticaFlujoEfectivo < ApplicationRecord
   OPCIONES = {
     'transferencias_propias' => %w[excluir_del_flujo clasificar_por_regla],
     'efectivo_restringido' => %w[incluir_con_efectivo presentar_separado excluir_del_efectivo],
-    'moneda_extranjera' => %w[presentar_efecto_separado clasificar_con_flujo_origen bloquear_sin_tipo_cambio],
+    'moneda_extranjera' => %w[presentar_efecto_separado clasificar_con_flujo_origen bloquear_sin_tipo_cambio sin_saldos_en_moneda_extranjera],
     'intereses_recibidos' => %w[operacion inversion financiamiento],
     'intereses_pagados' => %w[operacion inversion financiamiento],
     'dividendos_recibidos' => %w[operacion inversion financiamiento],
@@ -15,6 +15,7 @@ class PoliticaFlujoEfectivo < ApplicationRecord
     'partidas_no_monetarias' => %w[ajustar_en_indirecto excluir_del_estado bloquear_si_falta_ajuste],
     'base_ajuste_indirecto' => %w[resultado_neto resultado_antes_impuestos resultado_operativo otro_resultado]
   }.freeze
+  CLASIFICABLES = %w[intereses_recibidos intereses_pagados dividendos_recibidos dividendos_pagados].freeze
   REQUERIDAS = OPCIONES.keys.freeze
 
   validates :politica, inclusion: { in: OPCIONES.keys }, uniqueness: { scope: :configuracion_flujo_efectivo_id }

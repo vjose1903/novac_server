@@ -393,7 +393,7 @@ module Contabilidad
       }
     end
 
-    def estado_flujo_efectivo_cobertura(params)
+    def estado_flujo_efectivo_cobertura(params, incluir_datos_calculo: false)
       filtros = normalizar_filtros_flujo_efectivo!(params)
       desde = filtros[:desde]
       hasta = filtros[:hasta]
@@ -463,10 +463,12 @@ module Contabilidad
           bloqueos << { codigo: 'base_indirecta_no_calculable', mensaje: 'La base indirecta seleccionada todavía no tiene un cálculo verificable.', opcion: base.opcion }
         end
 
-        if politicas['moneda_extranjera']
+        politica_fx = politicas['moneda_extranjera']
+        if politica_fx && politica_fx.opcion != 'sin_saldos_en_moneda_extranjera'
           bloqueos << {
-            codigo: 'politica_moneda_extranjera_no_calculable',
-            mensaje: 'No existe información uniforme de divisa y tasa por movimiento GL para calcular el efecto cambiario.'
+            codigo: 'politica_moneda_extranjera_no_soportada',
+            mensaje: 'El tratamiento FX seleccionado aún no se calcula en el EFE; elija la confirmación explícita de ausencia de saldos en moneda extranjera o espere el módulo FX.' ,
+            opcion: politica_fx.opcion
           }
         end
         if configuracion.metodo == 'indirecto' && politicas['partidas_no_monetarias']
@@ -494,7 +496,7 @@ module Contabilidad
           }
         end
         politica_transferencias = politicas['transferencias_propias']&.opcion
-        reglas_transferencia_invalidas = reglas.select { |regla| regla.actividad == 'transferencia_interna' }
+        reglas_transferencia_invalidas = reglas.select { |regla| actividad_regla_efectiva(regla, politicas) == 'transferencia_interna' }
           .reject { politica_transferencias == 'excluir_del_flujo' }
         if reglas_transferencia_invalidas.any?
           bloqueos << {
@@ -504,6 +506,18 @@ module Contabilidad
           }
         end
         reglas_ajuste = reglas.select { |regla| regla.selector_tipo == 'cuenta_contable' }
+        reglas_politica_no_resuelta = reglas.select do |regla|
+          regla.politica_key.present? && !%w[operacion inversion financiamiento].include?(actividad_regla_efectiva(regla, politicas))
+        end
+        if reglas_politica_no_resuelta.any?
+          bloqueos << {
+            codigo: 'reglas_politica_clasificacion_no_resuelta',
+            mensaje: 'Una regla está vinculada a una política ausente o no calculable en la misma versión.',
+            cantidad: reglas_politica_no_resuelta.length,
+            regla_ids: reglas_politica_no_resuelta.map(&:id).first(100),
+            muestra_truncada: reglas_politica_no_resuelta.length > 100
+          }
+        end
         cuenta_base_indirecta_id = base&.opcion == 'otro_resultado' ? base.cuenta_contable_id : nil
         if configuracion.metodo == 'directo' && reglas_ajuste.any?
           bloqueos << {
@@ -511,7 +525,7 @@ module Contabilidad
             mensaje: 'El método directo solo admite reglas de evento; las reglas por cuenta son ajustes del método indirecto.'
           }
         end
-        if configuracion.metodo == 'indirecto' && reglas_ajuste.any? { |regla| regla.actividad != 'operacion' }
+        if configuracion.metodo == 'indirecto' && reglas_ajuste.any? { |regla| actividad_regla_efectiva(regla, politicas) != 'operacion' }
           bloqueos << {
             codigo: 'ajuste_indirecto_fuera_de_operacion',
             mensaje: 'Las reglas por cuenta solo pueden representar ajustes operativos; no clasifican movimientos de efectivo.'
@@ -566,6 +580,26 @@ module Contabilidad
       reglas_por_identidad = reglas.select { |regla| regla.selector_tipo == 'evento' }
         .group_by { |regla| [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] }
       lineas = cobertura_lineas_efectivo(cuentas_ids, desde, hasta)
+      if politica_fx&.opcion == 'sin_saldos_en_moneda_extranjera'
+        cuentas_bancarias_extranjeras = CuentaBancaria.includes(:divisa)
+          .where(cuenta_contable_id: cuentas_ids).to_a.select { |banco| !banco.divisa&.is_principal }
+        cuentas_bancarias_extranjeras = cuentas_bancarias_extranjeras_con_movimiento(
+          cuentas_bancarias_extranjeras, cuentas_ids, desde, hasta
+        )
+        if cuentas_bancarias_extranjeras.any?
+          bloqueos << {
+            codigo: 'efectivo_bancario_en_moneda_extranjera',
+            mensaje: 'La atestación de ausencia de efectivo extranjero contradice cuentas de efectivo configuradas vinculadas a bancos en una divisa distinta de la moneda funcional.',
+            cantidad: cuentas_bancarias_extranjeras.length,
+            cuentas_bancarias: cuentas_bancarias_extranjeras.first(100).map do |banco|
+              { cuenta_bancaria_id: banco.id,
+                cuentas_contables_ids: [banco.cuenta_contable_id, banco.cuenta_contable_prima_id].compact & cuentas_ids,
+                divisa_id: banco.divisa_id }
+            end,
+            muestra_truncada: cuentas_bancarias_extranjeras.length > 100
+          }
+        end
+      end
       eventos_manuales_por_detalle = eventos_clasificacion_manual_efe(lineas.map { |linea| linea[:detalle_id] })
       movimientos_sin_regla = []
       lineas_cubiertas = []
@@ -590,9 +624,11 @@ module Contabilidad
             next
           end
 
-          linea_con_regla = linea.merge(regla_id: regla_manual.id, actividad: regla_manual.actividad)
+          actividad_efectiva = actividad_regla_efectiva(regla_manual, politicas)
+          linea_con_regla = linea.merge(regla_id: regla_manual.id, actividad: actividad_efectiva,
+            rubro: regla_manual.rubro, politica_key: regla_manual.politica_key)
           lineas_cubiertas << linea_con_regla
-          por_actividad[regla_manual.actividad] += 1
+          por_actividad[actividad_efectiva] += 1
           next
         end
 
@@ -616,9 +652,11 @@ module Contabilidad
         end
 
         regla = reglas_aplicables.first
-        linea_con_regla = linea.merge(regla_id: regla.id, actividad: regla.actividad)
+        actividad_efectiva = actividad_regla_efectiva(regla, politicas)
+        linea_con_regla = linea.merge(regla_id: regla.id, actividad: actividad_efectiva,
+          rubro: regla.rubro, politica_key: regla.politica_key)
         lineas_cubiertas << linea_con_regla
-        por_actividad[regla.actividad] += 1
+        por_actividad[actividad_efectiva] += 1
       end
 
       if movimientos_sin_regla.any?
@@ -642,7 +680,7 @@ module Contabilidad
         }
       end
 
-      transferencias = validar_transferencias_cobertura(lineas_cubiertas, reglas, cuentas_ids, desde, hasta)
+      transferencias = validar_transferencias_cobertura(lineas_cubiertas, reglas, politicas, cuentas_ids, desde, hasta)
       if transferencias[:invalidas].positive?
         bloqueos << {
           codigo: 'transferencias_internas_no_balanceadas',
@@ -667,10 +705,11 @@ module Contabilidad
           selector_tipo: regla.selector_tipo, fuente: regla.fuente, evento: regla.evento,
           rol: regla.rol, plantilla_key: regla.plantilla_key, plantilla_version: regla.plantilla_version,
           cuenta_contable_id: regla.cuenta_contable_id, actividad: regla.actividad,
+          actividad_efectiva: actividad_regla_efectiva(regla, politicas), politica_key: regla.politica_key,
           rubro: regla.rubro, ajuste_indirecto: regla.ajuste_indirecto, orden: regla.orden
         }
       end
-      {
+      respuesta = {
         alcance: 'Evaluador read-only de cobertura de reglas EFE sobre líneas GL de efectivo; no es un Estado de Flujo de Efectivo oficial.',
         estado_cobertura: estado,
         preparado_para_estado_oficial: false,
@@ -708,6 +747,149 @@ module Contabilidad
         advertencias: advertencias,
         asientos_pendientes_fallidos: pendientes
       }
+      if incluir_datos_calculo
+        respuesta[:_datos_calculo] = {
+          configuracion: configuracion,
+          miembros: miembros,
+          cuentas_ids: cuentas_ids,
+          lineas_cubiertas: lineas_cubiertas,
+          reglas: reglas,
+          politicas: politicas,
+          desde: desde,
+          hasta: hasta,
+          bloqueos: bloqueos,
+          advertencias: advertencias
+        }
+      end
+      respuesta
+    end
+
+    def estado_flujo_efectivo(params)
+      cobertura = estado_flujo_efectivo_cobertura(params, incluir_datos_calculo: true)
+      datos = cobertura.delete(:_datos_calculo)
+      filtros = cobertura[:filtros]
+      bloqueos = cobertura[:bloqueos].map { |bloqueo| bloqueo_efe_oficial(bloqueo, filtros) }
+      configuracion = datos[:configuracion]
+      politicas = datos[:politicas]
+      cuentas_ids = datos[:cuentas_ids]
+      lineas = datos[:lineas_cubiertas]
+
+      unless configuracion&.metodo == 'directo'
+        bloqueos << {
+          codigo: 'metodo_indirecto_no_disponible',
+          mensaje: 'El método indirecto aún no cuenta con una clasificación completa y verificable para publicar cifras oficiales.',
+          contexto: { desde: filtros[:desde], hasta: filtros[:hasta] }
+        }
+      end
+
+      if politicas['transferencias_propias']&.opcion == 'excluir_del_flujo'
+        reversiones = ReversionLiquidacionTransferencia.joins(:liquidacion_transferencia)
+          .where(fecha_efectiva: datos[:desde]..datos[:hasta])
+          .order(:id)
+          .pluck(:id, :liquidacion_transferencia_id, :fecha_efectiva,
+            'liquidaciones_transferencias.transferencia_id', :cabeza_asiento_contable_id,
+            :contabilizacion_automatica_id)
+        if reversiones.any?
+          bloqueos << {
+            codigo: 'reversion_transferencia_no_soportada',
+            mensaje: 'No se puede excluir con seguridad una reversa de transferencia hasta reconciliarla con su transferencia original y sus dos piernas de efectivo.',
+            contexto: {
+              desde: filtros[:desde], hasta: filtros[:hasta],
+              cantidad: reversiones.length,
+              ids_muestra: reversiones.first(100).flat_map { |fila| fila.compact.select { |valor| valor.is_a?(Integer) } }.uniq,
+              identidades_muestra: reversiones.first(100).map do |id, liquidacion_id, fecha, transferencia_id, asiento_id, contabilizacion_id|
+                { origen_type: 'LiquidacionTransferencia', origen_id: liquidacion_id,
+                  asiento_contable_id: asiento_id, desde: fecha&.iso8601, hasta: fecha&.iso8601 }
+              end,
+              muestra_truncada: reversiones.length > 100
+            }
+          }
+        end
+      end
+
+      cuentas_bancarias_excluidas = cuentas_bancarias_con_movimiento_no_configuradas(
+        cuentas_ids, datos[:desde], datos[:hasta]
+      )
+      cuentas_excluidas_ids = CuentaBancaria.pluck(:cuenta_contable_id, :cuenta_contable_prima_id)
+        .flatten.compact.uniq - cuentas_ids
+      asientos_sin_fecha_excluidos = diagnostico_asientos_sin_fecha(cuentas_excluidas_ids)
+      if asientos_sin_fecha_excluidos[:cantidad_lineas].positive?
+        bloqueos << {
+          codigo: 'cuentas_bancarias_no_incluidas_con_asientos_sin_fecha',
+          mensaje: 'Hay líneas GL sin fecha en cuentas bancarias no incluidas en la configuración de efectivo.',
+          contexto: { desde: filtros[:desde], hasta: filtros[:hasta], cantidad: asientos_sin_fecha_excluidos[:cantidad_lineas],
+            ids_muestra: asientos_sin_fecha_excluidos[:asientos_ids_muestra] + cuentas_excluidas_ids.first(100),
+            muestra_truncada: asientos_sin_fecha_excluidos[:muestra_truncada] || cuentas_bancarias_excluidas.length > 100 }
+        }
+      end
+      if cuentas_bancarias_excluidas.any?
+        bloqueos << {
+          codigo: 'cuentas_bancarias_con_movimiento_fuera_de_efectivo',
+          mensaje: 'Hay cuentas bancarias con saldo o movimientos en el rango que no forman parte de las cuentas de efectivo configuradas.',
+          contexto: { desde: filtros[:desde], hasta: filtros[:hasta], cantidad: cuentas_bancarias_excluidas.length,
+            ids_muestra: cuentas_bancarias_excluidas.flat_map { |cuenta| [cuenta[:cuenta_contable_id], *cuenta[:cuentas_bancarias_ids]] }.uniq.first(100),
+            muestra_truncada: cuentas_bancarias_excluidas.length > 100 }
+        }
+      end
+
+      if bloqueos.any?
+        return {
+          estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: configuracion&.metodo,
+          filtros: filtros, resumen: nil, filas: [], bloqueos: bloqueos,
+          advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
+          metadatos: metadatos_efe_oficial(cobertura, configuracion)
+        }
+      end
+
+      saldos = saldos_flujo_efectivo(cuentas_ids, datos[:desde], datos[:hasta])
+      saldo_inicial = saldos.values.sum(BigDecimal('0')) { |saldo| saldo[:saldo_inicial] }
+      saldo_final_mayor = saldos.values.sum(BigDecimal('0')) { |saldo| saldo[:saldo_final] }
+      movimientos = Hash.new { |hash, key| hash[key] = { entradas: BigDecimal('0'), salidas: BigDecimal('0') } }
+      lineas.each do |linea|
+        next if linea[:actividad] == 'transferencia_interna' && politicas['transferencias_propias']&.opcion == 'excluir_del_flujo'
+
+        neto = linea[:debito].to_d - linea[:credito].to_d
+        grupo = movimientos[[linea[:actividad], linea[:rubro]]]
+        if neto.positive?
+          grupo[:entradas] += neto
+        elsif neto.negative?
+          grupo[:salidas] += neto.abs
+        end
+      end
+      filas = movimientos.sort_by { |(actividad, rubro), _| [actividad, rubro.to_s] }.map do |(actividad, rubro), importes|
+        { actividad: actividad, rubro: rubro,
+          entradas: decimal(importes[:entradas]), salidas: decimal(importes[:salidas]),
+          neto: decimal(importes[:entradas] - importes[:salidas]) }
+      end
+      flujo_neto = movimientos.values.sum(BigDecimal('0')) { |importes| importes[:entradas] - importes[:salidas] }
+      efecto_cambiario = BigDecimal('0')
+      saldo_final_esperado = saldo_inicial + flujo_neto + efecto_cambiario
+      diferencia = (saldo_final_esperado - saldo_final_mayor).round(6, BigDecimal::ROUND_HALF_UP)
+
+      if !diferencia.zero?
+        return {
+          estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'directo',
+          filtros: filtros, resumen: nil, filas: [],
+          bloqueos: [{ codigo: 'conciliacion_efectivo_no_cuadra',
+            mensaje: 'El saldo final esperado del EFE no coincide con el saldo final del mayor para las cuentas de efectivo configuradas.',
+            contexto: { desde: filtros[:desde], hasta: filtros[:hasta], cantidad: cuentas_ids.length } }],
+          advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
+          metadatos: metadatos_efe_oficial(cobertura, configuracion)
+        }
+      end
+
+      resumen = {
+        saldo_inicial: decimal(saldo_inicial), flujo_operacion: decimal(flujo_por_actividad(movimientos, 'operacion')),
+        flujo_inversion: decimal(flujo_por_actividad(movimientos, 'inversion')),
+        flujo_financiamiento: decimal(flujo_por_actividad(movimientos, 'financiamiento')),
+        flujo_neto: decimal(flujo_neto), efecto_cambiario: decimal(efecto_cambiario),
+        saldo_final_esperado: decimal(saldo_final_esperado), saldo_final_mayor: decimal(saldo_final_mayor),
+        diferencia: decimal(diferencia)
+      }
+      { estado: 'disponible', preparado_para_estado_oficial: true, metodo: 'directo', filtros: filtros,
+        resumen: resumen, filas: filas, bloqueos: [],
+        advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
+        metadatos: metadatos_efe_oficial(cobertura, configuracion) }
     end
 
     private
@@ -812,13 +994,13 @@ module Contabilidad
       }
     end
 
-    def validar_transferencias_cobertura(lineas_cubiertas, reglas, cuentas_ids, desde, hasta)
+    def validar_transferencias_cobertura(lineas_cubiertas, reglas, politicas, cuentas_ids, desde, hasta)
       eventos_y_roles = {
         'transferencia_salida' => 'banco_origen',
         'transferencia_entrada' => 'banco_destino'
       }
       reglas_internas = reglas.select do |regla|
-        regla.selector_tipo == 'evento' && regla.actividad == 'transferencia_interna'
+        regla.selector_tipo == 'evento' && actividad_regla_efectiva(regla, politicas) == 'transferencia_interna'
       end
       selectores = reglas_internas.map { |regla| [regla.fuente, regla.evento] }.uniq
       candidatos = selectores.flat_map do |fuente, evento|
@@ -877,7 +1059,7 @@ module Contabilidad
             regla.selector_tipo == 'evento' &&
               [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] == identidad
           end
-          unless reglas_exactas.length == 1 && reglas_exactas.first.actividad == 'transferencia_interna'
+          unless reglas_exactas.length == 1 && actividad_regla_efectiva(reglas_exactas.first, politicas) == 'transferencia_interna'
             errores << { codigo: 'regla_transferencia_no_exacta', evento: evento, contabilizacion_automatica_id: registro.id, rol: rol_efectivo }
           end
           unless cuentas_ids.include?(detalle.cuenta_contable_auxiliar_id)
@@ -939,6 +1121,117 @@ module Contabilidad
             movimiento_neto: movimiento, saldo_final: apertura + movimiento, ultima_fecha: ultima_fecha
           }
         end
+    end
+
+    def cuentas_bancarias_extranjeras_con_movimiento(bancos, cuentas_ids, desde, hasta)
+      return [] if bancos.empty?
+
+      cuentas_cash_banco = bancos.map(&:cuenta_contable_id).compact & cuentas_ids
+      saldos = saldos_flujo_efectivo(cuentas_cash_banco, desde, hasta)
+      bancos.select do |banco|
+        saldo = saldos[banco.cuenta_contable_id]
+        saldo && [saldo[:saldo_inicial], saldo[:debitos], saldo[:creditos], saldo[:saldo_final]].any?(&:nonzero?)
+      end
+    end
+
+    def cuentas_bancarias_con_movimiento_no_configuradas(cuentas_ids, desde, hasta)
+      enlaces = CuentaBancaria.pluck(:id, :cuenta_contable_id, :cuenta_contable_prima_id)
+        .flat_map do |banco_id, cuenta_id, cuenta_prima_id|
+          [[banco_id, cuenta_id], [banco_id, cuenta_prima_id]]
+        end
+        .select { |_banco_id, cuenta_id| cuenta_id.present? && !cuentas_ids.include?(cuenta_id) }
+      return [] if enlaces.empty?
+
+      saldos = saldos_flujo_efectivo(enlaces.map(&:last).uniq, desde, hasta)
+      relevantes = enlaces.select do |_banco_id, cuenta_id|
+        saldo = saldos[cuenta_id]
+        saldo && [saldo[:saldo_inicial], saldo[:debitos], saldo[:creditos], saldo[:saldo_final]].any?(&:nonzero?)
+      end
+      relevantes.group_by(&:last).map do |cuenta_id, enlaces_cuenta|
+        { cuenta_contable_id: cuenta_id, cuentas_bancarias_ids: enlaces_cuenta.map(&:first).uniq.sort }
+      end
+    end
+
+    def flujo_por_actividad(movimientos, actividad)
+      movimientos.sum(BigDecimal('0')) do |(clave_actividad, _rubro), importes|
+        clave_actividad == actividad ? importes[:entradas] - importes[:salidas] : BigDecimal('0')
+      end
+    end
+
+    def actividad_regla_efectiva(regla, politicas)
+      return regla.actividad if regla.politica_key.blank?
+
+      politicas[regla.politica_key]&.opcion
+    end
+
+    def metadatos_efe_oficial(cobertura, configuracion)
+      { configuracion: configuracion && { id: configuracion.id, version: configuracion.version,
+          vigente_desde: configuracion.vigente_desde.iso8601, metodo: configuracion.metodo },
+        reglas: { cantidad: cobertura.dig(:configuracion, :cantidad_reglas) || 0,
+          eventos: cobertura.dig(:configuracion, :cantidad_reglas_evento) || 0,
+          manuales: cobertura.dig(:configuracion, :cantidad_reglas_manuales) || 0,
+          ajustes_por_cuenta: cobertura.dig(:configuracion, :cantidad_ajustes_por_cuenta) || 0 },
+        cobertura: cobertura[:cobertura] }
+    end
+
+    def bloqueo_efe_oficial(bloqueo, filtros)
+      detalle = bloqueo.except(:codigo, :mensaje)
+      fuente_contexto = detalle[:contexto].respond_to?(:to_h) ? detalle[:contexto].to_h.symbolize_keys : {}
+      contexto = { desde: filtros[:desde], hasta: filtros[:hasta] }
+      cantidad = detalle[:cantidad] || detalle[:cantidad_lineas] || detalle[:cantidad_asientos] ||
+        fuente_contexto[:cantidad] || fuente_contexto[:cantidad_lineas] || fuente_contexto[:cantidad_asientos]
+      contexto[:cantidad] = cantidad.to_i if cantidad.present?
+      ids = extraer_ids_contexto_efe(detalle).uniq.first(100)
+      contexto[:ids_muestra] = ids if ids.any?
+      truncado = detalle[:muestra_truncada] || detalle[:muestra_truncada_por_limite] ||
+        fuente_contexto[:muestra_truncada] || fuente_contexto[:muestra_truncada_por_limite]
+      contexto[:muestra_truncada] = !!truncado
+      identidades = extraer_identidades_contexto_efe(detalle).uniq.first(100)
+      contexto[:identidades_muestra] = identidades if identidades.any?
+      %i[configuracion_id version cuenta_contable_id cuenta_bancaria_id divisa_id asiento_contable_id detalle_asiento_contable_id contabilizacion_automatica_id origen_type origen_id].each do |clave|
+        valor = detalle[clave].presence || fuente_contexto[clave]
+        contexto[clave] = valor if valor.present?
+      end
+      { codigo: bloqueo[:codigo], mensaje: bloqueo[:mensaje], contexto: contexto }
+    end
+
+    def extraer_ids_contexto_efe(valor)
+      return valor.flat_map { |elemento| extraer_ids_contexto_efe(elemento) } if valor.is_a?(Array)
+      return [] unless valor.is_a?(Hash)
+
+      valor.flat_map do |clave, contenido|
+        ids = if clave.to_s.match?(/(?:_id|_ids)\z/)
+          Array(contenido).filter_map { |id| Integer(id) rescue nil }
+        else
+          []
+        end
+        ids + extraer_ids_contexto_efe(contenido)
+      end
+    end
+
+    def extraer_identidades_contexto_efe(valor)
+      return valor.flat_map { |elemento| extraer_identidades_contexto_efe(elemento) } if valor.is_a?(Array)
+      return [] unless valor.is_a?(Hash)
+
+      identidad = valor[:identidad] || valor['identidad']
+      permitidas = %w[fuente evento rol plantilla_key plantilla_version origen_type origen_id asiento_contable_id detalle_asiento_contable_id]
+      propias = valor.each_with_object({}) do |(clave, contenido), resultado|
+        resultado[clave.to_s] = contenido if permitidas.include?(clave.to_s) && contenido.present?
+      end
+      fecha_desde = valor[:fecha_equivalente] || valor['fecha_equivalente'] || valor[:fecha_contabilizacion] || valor['fecha_contabilizacion'] || valor[:fecha_efectiva] || valor['fecha_efectiva']
+      fecha_hasta = valor[:fecha_asiento] || valor['fecha_asiento'] || fecha_desde
+      propias['desde'] = fecha_desde.iso8601 if fecha_desde.respond_to?(:iso8601)
+      propias['desde'] ||= fecha_desde.to_s if fecha_desde.present?
+      propias['hasta'] = fecha_hasta.iso8601 if fecha_hasta.respond_to?(:iso8601)
+      propias['hasta'] ||= fecha_hasta.to_s if fecha_hasta.present?
+      identidades = []
+      identidades << identidad.to_h.stringify_keys if identidad.respond_to?(:to_h) && identidad.present?
+      identidades << propias if propias.any?
+      identidades + valor.flat_map do |clave, contenido|
+        next [] if clave.to_s == 'identidad'
+
+        extraer_identidades_contexto_efe(contenido)
+      end
     end
 
     def cuentas_bancarias_no_incluidas(cuentas_ids)

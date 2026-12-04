@@ -37,6 +37,12 @@ class ReportesContablesController < ApplicationController
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 
+  def estado_flujo_efectivo
+    render json: { data: consultar_reporte(:estado_flujo_efectivo), msg: [] }, status: :ok
+  rescue Contabilidad::ReportesContables::ErrorConsulta => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
   private
 
   def consultar_reporte(nombre)
@@ -52,7 +58,8 @@ class ReportesContablesController < ApplicationController
       'estado_resultados' => 'read_estado_resultados',
       'balance_general' => 'read_balance_general',
       'estado_flujo_efectivo_diagnostico' => 'read_estado_flujo_efectivo',
-      'estado_flujo_efectivo_cobertura' => 'read_estado_flujo_efectivo'
+      'estado_flujo_efectivo_cobertura' => 'read_estado_flujo_efectivo',
+      'estado_flujo_efectivo' => 'read_estado_flujo_efectivo'
     }.fetch(action_name)
     unless current_user
       render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
