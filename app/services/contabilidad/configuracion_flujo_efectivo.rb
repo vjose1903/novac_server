@@ -537,6 +537,29 @@ module Contabilidad
     end
 
     def catalogo_opcion_politica(politica, valor)
+      if politica == 'efectivo_restringido'
+        return {
+          'incluir_con_efectivo' => {
+            value: valor,
+            label: 'Incluir junto con efectivo',
+            ayuda: 'Mantiene las cuentas restringidas dentro del total de efectivo y equivalentes, sin mostrar un desglose separado.',
+            ejemplo: 'Ejemplo: el saldo de una cuenta restringida se suma una sola vez al efectivo inicial y final y no aparece en un subtotal aparte.'
+          },
+          'presentar_separado' => {
+            value: valor,
+            label: 'Presentar por separado',
+            ayuda: 'Mantiene las cuentas restringidas dentro del total y de los flujos del EFE, y agrega un desglose informativo de saldos iniciales y finales. La marca aplica al auxiliar completo: no se puede marcar solo una parte de su saldo. El desglose es parte del total y no se suma de nuevo.',
+            ejemplo: 'Ejemplo: si el efectivo total al cierre es 100 y 20 están restringidos, se informa total 100, restringido 20 y no restringido 80; los movimientos se cuentan una vez y el total del EFE sigue siendo 100. Si solo 20 de un auxiliar están restringidos, se deben separar previamente en auxiliares distintos.'
+          },
+          'excluir_del_efectivo' => {
+            value: valor,
+            label: 'Excluir del efectivo',
+            ayuda: 'Esta opción aún no está soportada. Una restricción por sí sola no demuestra que el depósito deje de ser efectivo o equivalente; el reporte bloqueará la publicación mientras esta opción esté seleccionada.',
+            ejemplo: 'Ejemplo: si un depósito restringido deja de estar disponible a demanda, requiere evaluar su clasificación contable; no se puede simplemente restar del EFE.'
+          }
+        }[valor]
+      end
+
       return {
         value: valor,
         label: 'No mantenemos efectivo ni equivalentes en moneda extranjera',

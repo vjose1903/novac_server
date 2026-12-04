@@ -8,7 +8,9 @@ Esta configuración versionada conserva las cuentas GL clasificadas como efectiv
 
 `POST /configuracion_flujo_efectivo` recibe `configuracion_flujo_efectivo` con `vigente_desde`, `motivo`, y listas opcionales `cuentas`, `politicas`, `reglas`, además de `metodo` opcional sin default. Publica una nueva versión append-only bajo advisory lock y exige fecha posterior a la última. Se pueden guardar snapshots parciales para continuar después; el API devuelve `completitud_estructural.completa=false` y diagnósticos cuando faltan datos. La publicación no declara listo un EFE. Cada cuenta indicada debe existir, estar activa, ser auxiliar real (`tipo=R`, no control) y no repetirse. No se infiere una cuenta a partir de su descripción, código, banco ni plan contable. Cuentas inactivas no se agregan a nuevas versiones; se preservan en snapshots anteriores.
 
-Las filas de cada publicación fijan la clasificación `efectivo` o `equivalente` y una bandera explícita `restringida`. Esta bandera solo identifica la condición; el sistema todavía no aplica tratamiento contable para efectivo restringido.
+Las filas de cada publicación fijan la clasificación `efectivo` o `equivalente` y una bandera explícita `restringida`. La marca aplica al auxiliar real completo; no hay asignación parcial por saldo, entidad o movimiento. Para separar solo una parte, se requieren auxiliares GL distintos.
+
+La política `efectivo_restringido=presentar_separado` conserva esas cuentas dentro del efectivo y sus movimientos una sola vez en el EFE. Añade una composición informativa de total, restringido y no restringido; el saldo restringido es un subconjunto memo y nunca se vuelve a sumar. Si no hay auxiliares marcados, el informe puede estar disponible con una advertencia y composición restringida en cero. `incluir_con_efectivo` mantiene la suma sin desglose. `excluir_del_efectivo` sigue bloqueado porque requiere evaluar si el activo deja de cumplir la definición de efectivo/equivalente, no solo su restricción contractual. Las tres opciones se publican desde el catálogo dinámico con ayuda y ejemplo.
 
 ## Método, políticas y reglas EFE
 

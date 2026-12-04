@@ -351,8 +351,18 @@ module Contabilidad
           saldos[cuenta.id] || { saldo_inicial: 0.to_d, debitos: 0.to_d, creditos: 0.to_d,
             movimiento_neto: 0.to_d, saldo_final: 0.to_d, ultima_fecha: nil }
         end
-        advertencias << { codigo: 'efectivo_restringido', cuenta_contable_id: cuenta.id,
-          mensaje: "La cuenta #{cuenta.codigo} está marcada como restringida; el tratamiento de efectivo restringido no está definido." } if miembro.restringida
+        if miembro.restringida
+          politica_restringido = politicas&.dig('efectivo_restringido')&.opcion
+          mensaje_restringido = case politica_restringido
+          when 'presentar_separado'
+            "La cuenta #{cuenta.codigo} está marcada como restringida; permanece incluida en el total y el EFE la desglosa como información complementaria."
+          when 'incluir_con_efectivo'
+            "La cuenta #{cuenta.codigo} está marcada como restringida y permanece incluida en el total de efectivo y equivalentes."
+          else
+            "La cuenta #{cuenta.codigo} está marcada como restringida; seleccione una política compatible para calcular el EFE."
+          end
+          advertencias << { codigo: 'efectivo_restringido', cuenta_contable_id: cuenta.id, mensaje: mensaje_restringido }
+        end
         advertencias << { codigo: 'cuenta_inactiva', cuenta_contable_id: cuenta.id,
           mensaje: "La cuenta #{cuenta.codigo} está inactiva." } unless cuenta.estado
         if saldo && saldo[:ultima_fecha].nil?
@@ -478,10 +488,15 @@ module Contabilidad
           }
         end
         politica_restringido = politicas['efectivo_restringido']&.opcion
-        if miembros.any?(&:restringida) && politica_restringido != 'incluir_con_efectivo'
+        if politica_restringido == 'excluir_del_efectivo'
           bloqueos << {
             codigo: 'efectivo_restringido_pendiente',
-            mensaje: 'El rango contiene efectivo restringido; solo la política incluir_con_efectivo puede evaluarse mientras no exista presentación separada o exclusión calculable.'
+            mensaje: 'La opción excluir_del_efectivo aún no está soportada; seleccione presentar_separado o incluir_con_efectivo.'
+          }
+        elsif miembros.any?(&:restringida) && !%w[incluir_con_efectivo presentar_separado].include?(politica_restringido)
+          bloqueos << {
+            codigo: 'efectivo_restringido_pendiente',
+            mensaje: 'El rango contiene efectivo restringido; seleccionar presentar_separado o incluir_con_efectivo. excluir_del_efectivo aún no es calculable.'
           }
         end
 
@@ -895,6 +910,14 @@ module Contabilidad
       cuentas_ids = datos[:cuentas_ids]
       lineas = datos[:lineas_cubiertas]
 
+      if politicas['efectivo_restringido']&.opcion == 'presentar_separado' &&
+          configuracion&.cuentas_efectivo_configuradas&.none?(&:restringida)
+        cobertura[:advertencias] = Array(cobertura[:advertencias]) + [{
+          codigo: 'sin_cuentas_restringidas',
+          mensaje: 'La política presentar_separado está activa, pero no hay auxiliares completos marcados como restringidos; el EFE se calcula con el total de efectivo.'
+        }]
+      end
+
       unless %w[directo indirecto].include?(configuracion&.metodo)
         bloqueos << {
           codigo: 'metodo_no_disponible',
@@ -931,7 +954,7 @@ module Contabilidad
       if bloqueos.any?
         return {
           estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: configuracion&.metodo,
-          filtros: filtros, resumen: nil, filas: [], bloqueos: bloqueos,
+          filtros: filtros, resumen: nil, filas: [], composicion_efectivo: nil, bloqueos: bloqueos,
           advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
           metadatos: metadatos_efe_oficial(cobertura, configuracion)
         }
@@ -969,7 +992,7 @@ module Contabilidad
       if !diferencia.zero?
         return {
           estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'directo',
-          filtros: filtros, resumen: nil, filas: [],
+          filtros: filtros, resumen: nil, filas: [], composicion_efectivo: nil,
           bloqueos: [{ codigo: 'conciliacion_efectivo_no_cuadra',
             mensaje: 'El saldo final esperado del EFE no coincide con el saldo final del mayor para las cuentas de efectivo configuradas.',
             contexto: { desde: filtros[:desde], hasta: filtros[:hasta], cantidad: cuentas_ids.length } }],
@@ -986,8 +1009,21 @@ module Contabilidad
         saldo_final_esperado: decimal(saldo_final_esperado), saldo_final_mayor: decimal(saldo_final_mayor),
         diferencia: decimal(diferencia)
       }
+      composicion = composicion_efectivo(politicas, configuracion, saldos, saldo_inicial, saldo_final_mayor)
+      if politicas['efectivo_restringido']&.opcion == 'presentar_separado' && composicion.nil?
+        return {
+          estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'directo', filtros: filtros,
+          resumen: nil, filas: [], composicion_efectivo: nil,
+          bloqueos: [{ codigo: 'composicion_efectivo_no_calculable',
+            mensaje: 'No se pudo construir el desglose informativo de efectivo restringido; no se presentan cifras parciales.' }],
+          advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
+          metadatos: metadatos_efe_oficial(cobertura, configuracion)
+        }
+      end
       { estado: 'disponible', preparado_para_estado_oficial: true, metodo: 'directo', filtros: filtros,
-        resumen: resumen, filas: filas, bloqueos: [],
+        resumen: resumen, filas: filas,
+        composicion_efectivo: composicion,
+        bloqueos: [],
         advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
         metadatos: metadatos_efe_oficial(cobertura, configuracion) }
     end
@@ -1595,7 +1631,8 @@ module Contabilidad
         resultado_neto, impactos_resultado = resultado_neto_y_impactos_por_cuenta(desde, hasta)
       rescue ErrorConsulta => error
         return { estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'indirecto', filtros: filtros,
-          resumen: nil, filas: [], bloqueos: [{ codigo: 'resultado_neto_no_calculable', mensaje: error.message,
+          resumen: nil, filas: [], composicion_efectivo: nil,
+          bloqueos: [{ codigo: 'resultado_neto_no_calculable', mensaje: error.message,
             contexto: { desde: filtros[:desde], hasta: filtros[:hasta] } }],
           advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
           metadatos: metadatos_efe_oficial(cobertura, configuracion) }
@@ -1661,7 +1698,8 @@ module Contabilidad
 
       if !diferencia.zero?
         return { estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'indirecto', filtros: filtros,
-          resumen: nil, filas: [], bloqueos: [{ codigo: 'conciliacion_efectivo_no_cuadra',
+          resumen: nil, filas: [], composicion_efectivo: nil,
+          bloqueos: [{ codigo: 'conciliacion_efectivo_no_cuadra',
             mensaje: 'El saldo final esperado del EFE indirecto no coincide con el saldo final del mayor.',
             contexto: { desde: filtros[:desde], hasta: filtros[:hasta], cantidad: cuentas_ids.length } }],
           advertencias: advertencias, metadatos: metadatos_efe_oficial(cobertura, configuracion) }
@@ -1679,9 +1717,57 @@ module Contabilidad
         saldo_final_esperado: decimal(saldo_final_esperado), saldo_final_mayor: decimal(saldo_final_mayor),
         diferencia: decimal(diferencia)
       }
+      composicion = composicion_efectivo(politicas, configuracion, saldos, saldo_inicial, saldo_final_mayor)
+      if politicas['efectivo_restringido']&.opcion == 'presentar_separado' && composicion.nil?
+        return { estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'indirecto', filtros: filtros,
+          resumen: nil, filas: [], composicion_efectivo: nil,
+          bloqueos: [{ codigo: 'composicion_efectivo_no_calculable',
+            mensaje: 'No se pudo construir el desglose informativo de efectivo restringido; no se presentan cifras parciales.' }],
+          advertencias: advertencias, metadatos: metadatos_efe_oficial(cobertura, configuracion) }
+      end
       { estado: 'disponible', preparado_para_estado_oficial: true, metodo: 'indirecto', filtros: filtros,
-        resumen: resumen, filas: filas, bloqueos: [], advertencias: advertencias,
+        resumen: resumen, filas: filas,
+        composicion_efectivo: composicion,
+        bloqueos: [], advertencias: advertencias,
         metadatos: metadatos_efe_oficial(cobertura, configuracion) }
+    end
+
+    def composicion_efectivo(politicas, configuracion, saldos, saldo_inicial_total, saldo_final_total)
+      return nil unless politicas['efectivo_restringido']&.opcion == 'presentar_separado'
+
+      miembros = configuracion.cuentas_efectivo_configuradas.includes(:cuenta_contable).to_a
+      miembros_restringidos = miembros.select(&:restringida).sort_by do |miembro|
+        [miembro.cuenta_contable&.codigo.to_s, miembro.cuenta_contable_id]
+      end
+      return nil if miembros_restringidos.any? { |miembro| miembro.cuenta_contable.nil? }
+      saldo_por_cuenta = saldos
+      apertura_restringida = BigDecimal('0')
+      cierre_restringido = BigDecimal('0')
+      cuentas = miembros_restringidos.map do |miembro|
+        saldo = saldo_por_cuenta[miembro.cuenta_contable_id] || {
+          saldo_inicial: BigDecimal('0'), saldo_final: BigDecimal('0')
+        }
+        apertura = saldo[:saldo_inicial].to_d
+        cierre = saldo[:saldo_final].to_d
+        apertura_restringida += apertura
+        cierre_restringido += cierre
+        cuenta = miembro.cuenta_contable
+        {
+          cuenta_contable_id: cuenta.id,
+          cuenta_contable: { id: cuenta.id, codigo: cuenta.codigo, descripcion: cuenta.descripcion, label: cuenta.label },
+          saldo_inicial: decimal(apertura), saldo_final: decimal(cierre)
+        }
+      end
+      {
+        incluido_en_total: true,
+        es_memorando: true,
+        total: { saldo_inicial: decimal(saldo_inicial_total), saldo_final: decimal(saldo_final_total) },
+        restringido: { saldo_inicial: decimal(apertura_restringida), saldo_final: decimal(cierre_restringido), cuentas: cuentas },
+        no_restringido: {
+          saldo_inicial: decimal(saldo_inicial_total.to_d - apertura_restringida),
+          saldo_final: decimal(saldo_final_total.to_d - cierre_restringido)
+        }
+      }
     end
 
     def resultado_neto_y_impactos_por_cuenta(desde, hasta)
@@ -1721,6 +1807,7 @@ module Contabilidad
     def metadatos_efe_oficial(cobertura, configuracion)
       { configuracion: configuracion && { id: configuracion.id, version: configuracion.version,
           vigente_desde: configuracion.vigente_desde.iso8601, metodo: configuracion.metodo },
+        politica_efectivo_restringido: configuracion&.politicas_flujo_efectivo&.find { |politica| politica.politica == 'efectivo_restringido' }&.opcion,
         reglas: { cantidad: cobertura.dig(:configuracion, :cantidad_reglas) || 0,
           eventos: cobertura.dig(:configuracion, :cantidad_reglas_evento) || 0,
           manuales: cobertura.dig(:configuracion, :cantidad_reglas_manuales) || 0,
