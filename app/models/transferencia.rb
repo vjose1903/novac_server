@@ -9,6 +9,7 @@ class Transferencia < ApplicationRecord
   has_many :liquidaciones_transferencias, dependent: :restrict_with_error
 
   validate :proteger_estructura_contable_liquidada
+  validate :proteger_snapshot_moneda_funcional
   before_destroy :proteger_eliminacion_liquidada
 
 
@@ -59,6 +60,7 @@ class Transferencia < ApplicationRecord
       unless cuenta_bancaria_origen.nil? || !cuenta_bancaria_origen.estado
 
         transferencia               = Transferencia.where(:id => params[:id]).lock.first_or_create
+        es_creacion = params[:id].blank?
 
         transferencia.cuenta_bancaria_origen_id   = params[:cuenta_bancaria_origen_id]
         transferencia.cuenta_bancaria_destino_id  = params[:cuenta_bancaria_destino_id]
@@ -75,6 +77,18 @@ class Transferencia < ApplicationRecord
 
         transferencia.valid?
         result_tasa                       = transferencia.calculate_and_set_tasa
+
+        debe_actualizar_snapshot_moneda = es_creacion ||
+          (transferencia.es_moneda_funcional_snapshot.nil? && transferencia.cambios_financieros_pendientes?) ||
+          (transferencia.will_save_change_to_divisa_id? && !transferencia.liquidaciones_transferencias.exists?)
+        if debe_actualizar_snapshot_moneda
+          es_moneda_funcional = transferencia.divisa&.is_principal
+          if [true, false].include?(es_moneda_funcional)
+            transferencia.es_moneda_funcional_snapshot = es_moneda_funcional
+          else
+            transferencia.errors.add(:base, 'No se pudo guardar si la divisa de la transferencia es la moneda funcional.')
+          end
+        end
 
         transferencia.otras_validaciones(params)
 
@@ -175,12 +189,28 @@ class Transferencia < ApplicationRecord
 
   private
 
+  def cambios_financieros_pendientes?
+    (changes_to_save.keys & %w[cuenta_bancaria_origen_id cuenta_bancaria_destino_id divisa_id monto monto_local tasa fecha_equivalente]).any?
+  end
+
+  def proteger_snapshot_moneda_funcional
+    return unless persisted? && !attribute_in_database(:es_moneda_funcional_snapshot).nil?
+    return unless will_save_change_to_es_moneda_funcional_snapshot? || will_save_change_to_divisa_id?
+
+    if will_save_change_to_divisa_id? && !liquidaciones_transferencias.exists? &&
+        [true, false].include?(divisa&.is_principal) && es_moneda_funcional_snapshot == divisa.is_principal
+      return
+    end
+
+    errors.add(:es_moneda_funcional_snapshot, 'el snapshot de moneda funcional y su divisa son datos financieros inmutables.')
+  end
+
   def proteger_estructura_contable_liquidada
     return unless liquidaciones_transferencias.exists?
 
     campos_protegidos = %w[
       cuenta_bancaria_origen_id cuenta_bancaria_destino_id divisa_id monto monto_local tasa
-      fecha_equivalente nombre_banco_tercero cuenta_bancaria_tercero
+      fecha_equivalente nombre_banco_tercero cuenta_bancaria_tercero es_moneda_funcional_snapshot
     ]
     cambios = changes_to_save.keys & campos_protegidos
     if will_save_change_to_estado? && estado?

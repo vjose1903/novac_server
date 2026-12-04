@@ -86,6 +86,13 @@ module Contabilidad
           CuentaContable.lock.find(id)
         end
         control_transito = validar_cuenta_transito!(config.cuenta_contable_transito)
+        rol_banco = pierna == 'salida' ? 'banco_origen' : 'banco_destino'
+        es_moneda_funcional_snapshot = origen.es_moneda_funcional_snapshot
+        unless [true, false].include?(es_moneda_funcional_snapshot)
+          raise ErrorOperacion, 'No se puede liquidar esta transferencia: falta el snapshot histórico de moneda funcional. Guarde primero una actualización explícita de sus datos financieros.'
+        end
+        codigo_divisa = banco.divisa&.code.presence || banco.divisa&.simbolo.presence || banco.divisa&.nombre.presence
+        raise ErrorOperacion, 'La divisa de la cuenta bancaria no tiene código o nombre para guardar su snapshot.' if codigo_divisa.blank?
         propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
           plantilla: plantilla,
           fecha: fecha,
@@ -94,7 +101,21 @@ module Contabilidad
           origen_id: origen.id,
           revision: 1,
           importes: { total: monto_funcional },
-          contexto: { transferencia: origen, cuenta_bancaria: banco, entidad: banco }
+          contexto: {
+            transferencia: origen, cuenta_bancaria: banco, entidad: banco,
+            evidencia_moneda_por_rol: {
+              rol_banco => {
+                divisa_id: origen.divisa_id,
+                es_moneda_funcional_snapshot: es_moneda_funcional_snapshot,
+                tasa_cambio_id: nil,
+                divisa_codigo_snapshot: codigo_divisa,
+                importe_divisa: monto_divisa.round(6, BigDecimal::ROUND_HALF_UP),
+                tasa_aplicada: tasa.round(10, BigDecimal::ROUND_HALF_UP),
+                fecha_tasa: origen.fecha_equivalente,
+                fuente_tasa: 'snapshot_operativo'
+              }
+            }
+          }
         )
         asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
           propuesta: propuesta,
@@ -271,12 +292,14 @@ module Contabilidad
 
     def validar_plantilla_y_transito!(plantilla, pierna, banco, transito)
       lineas = plantilla.lineas_plantillas_asientos_automaticos.to_a
-      roles = lineas.index_by(&:rol_contable_semantico)
+      roles = lineas.group_by(&:rol_contable_semantico)
       roles_esperados = pierna == 'salida' ? %w[cuenta_transito banco_origen] : %w[banco_destino cuenta_transito]
-      raise ErrorOperacion, 'La plantilla de transferencia no tiene los roles bancarios requeridos.' unless roles.keys.compact.sort == roles_esperados.sort
-      transito_linea = roles.fetch('cuenta_transito')
+      unless lineas.length == roles_esperados.length && roles.keys.compact.sort == roles_esperados.sort && roles.values.all?(&:one?)
+        raise ErrorOperacion, 'La plantilla de transferencia debe tener una sola línea por cada rol bancario requerido.'
+      end
+      transito_linea = roles.fetch('cuenta_transito').first
       raise ErrorOperacion, 'La cuenta de tránsito de la plantilla no coincide con la configuración vigente/snapshot.' unless transito_linea.cuenta_contable_id == transito.id
-      banco_linea = roles.fetch(pierna == 'salida' ? 'banco_origen' : 'banco_destino')
+      banco_linea = roles.fetch(pierna == 'salida' ? 'banco_origen' : 'banco_destino').first
       raise ErrorOperacion, 'La línea bancaria no utiliza el selector de cuenta bancaria esperado.' unless banco_linea.selector_tipo == 'cuenta_bancaria' && banco_linea.selector_key == (pierna == 'salida' ? 'banco_origen' : 'banco_destino')
       validar_cuenta_banco!(banco, banco.divisa_id)
     end
@@ -373,17 +396,33 @@ module Contabilidad
     end
 
     def crear_asiento_reverso!(liquidacion, original, fecha, motivo, actor)
-      originales = original.detalles_asientos_contables.order(:id).to_a
+      originales = original.detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento).order(:id).to_a
       raise ErrorOperacion, 'El asiento original no tiene líneas para revertir.' if originales.empty?
+      validar_evidencia_moneda_historica!(liquidacion, originales)
       lineas = originales.map.with_index do |detalle, index|
         validar_detalle_historico!(detalle)
-        { orden: index + 1, cuenta_contable_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
+        linea = { orden: index + 1, cuenta_contable_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
           cuenta_contable_control_id: detalle.cuenta_contable_control_id,
           valor_debito: detalle.valor_credito, valor_credito: detalle.valor_debito,
           cuenta_comun: detalle.cuenta_comun, tercero_type: detalle.tercero_type, tercero_id: detalle.tercero_id,
           entidad_type: detalle.entidad_type, entidad_id: detalle.entidad_id, forma_pago: detalle.forma_pago,
           rol_contable: detalle.rol_contable, origen_type: 'LiquidacionTransferencia', origen_id: liquidacion.id,
           origen_detalle_type: detalle.origen_detalle_type, origen_detalle_id: detalle.origen_detalle_id }
+        evidencia = detalle.evidencia_moneda_detalle_asiento
+        if evidencia
+          linea[:plantilla_linea_id] = evidencia.linea_plantilla_asiento_automatico_id
+          linea[:evidencia_moneda] = {
+            divisa_id: evidencia.divisa_id,
+            es_moneda_funcional_snapshot: evidencia.es_moneda_funcional_snapshot,
+            tasa_cambio_id: evidencia.tasa_cambio_id,
+            divisa_codigo_snapshot: evidencia.divisa_codigo_snapshot,
+            importe_divisa: evidencia.importe_divisa,
+            tasa_aplicada: evidencia.tasa_aplicada,
+            fecha_tasa: evidencia.fecha_tasa,
+            fuente_tasa: 'reversa'
+          }
+        end
+        linea
       end
       evento_key = "#{EVENTOS.fetch(liquidacion.pierna)}_reversion"
       identidad = { evento_key: evento_key, origen_type: 'LiquidacionTransferencia', origen_id: liquidacion.id, revision: 1 }
@@ -398,6 +437,18 @@ module Contabilidad
       )
       evento = contabilizacion_procesada!(evento_key, liquidacion.id, propuesta, asiento)
       [asiento, evento]
+    end
+
+    def validar_evidencia_moneda_historica!(liquidacion, detalles)
+      rol_banco = liquidacion.pierna == 'salida' ? 'banco_origen' : 'banco_destino'
+      lineas_bancarias = detalles.select do |detalle|
+        detalle.rol_contable.to_s == rol_banco &&
+          detalle.cuenta_contable_auxiliar_id.to_s == liquidacion.cuenta_contable_banco_id.to_s &&
+          detalle.entidad_type == 'CuentaBancaria' && detalle.entidad_id.to_s == liquidacion.cuenta_bancaria_id.to_s
+      end
+      unless lineas_bancarias.one? && lineas_bancarias.first.evidencia_moneda_detalle_asiento.present?
+        raise ErrorOperacion, 'No se puede revertir esta liquidación: la línea bancaria original no tiene evidencia monetaria histórica. No se reconstruye ni se infiere el snapshot.'
+      end
     end
 
     def validar_detalle_historico!(detalle)

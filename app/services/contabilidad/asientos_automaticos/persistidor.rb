@@ -109,7 +109,10 @@ module Contabilidad
         raise ErrorPersistencia, asiento.errors.full_messages.join(' ') unless asiento.valid?
 
         asiento.save!
-        detalles.each { |detalle| detalle.save! unless detalle.persisted? }
+        detalles.each do |detalle|
+          detalle.save! unless detalle.persisted?
+          crear_evidencia_moneda!(detalle, propuesta) if detalle.evidencia_moneda_solicitada.present?
+        end
         asiento
       rescue ActiveRecord::RecordInvalid => error
         raise ErrorPersistencia, error.record.errors.full_messages.join(' ')
@@ -166,6 +169,13 @@ module Contabilidad
         if line_value(linea, :cuenta_comun) == true && line_value(linea, :entidad_id).blank?
           raise ErrorPersistencia, 'Las líneas con cuenta común requieren identificar la entidad asociada.'
         end
+
+        if line_value(linea, :evidencia_moneda).present?
+          plantilla_linea_id = Integer(line_value(linea, :plantilla_linea_id), exception: false)
+          unless plantilla_linea_id&.positive?
+            raise ErrorPersistencia, 'La evidencia monetaria requiere la identidad estable de su línea de plantilla.'
+          end
+        end
       end
 
       def normalizar_monto_propuesta(value)
@@ -194,7 +204,7 @@ module Contabilidad
         credito = line_value(linea, :valor_credito)
         raise ErrorPersistencia, 'La línea debe definir débito o crédito, pero no ambos.' if debito.nil? == credito.nil?
 
-        DetalleAsientoContable.new(
+        detalle = DetalleAsientoContable.new(
           cabeza_asiento_contable: asiento,
           cuenta_contable_auxiliar_id: auxiliar.id,
           cuenta_contable_control_id: control.id,
@@ -212,6 +222,120 @@ module Contabilidad
           entidad_type: line_value(linea, :entidad_type),
           entidad_id: line_value(linea, :entidad_id)
         )
+        detalle.evidencia_moneda_solicitada = line_value(linea, :evidencia_moneda)
+        detalle.linea_plantilla_id_solicitada = line_value(linea, :plantilla_linea_id)
+        detalle
+      end
+
+      def crear_evidencia_moneda!(detalle, propuesta)
+        snapshot = detalle.evidencia_moneda_solicitada
+        raise ErrorPersistencia, 'La evidencia monetaria debe ser un objeto explícito.' unless snapshot.respond_to?(:key?)
+
+        plantilla_linea_id = Integer(detalle.linea_plantilla_id_solicitada, exception: false)
+        linea_plantilla = LineaPlantillaAsientoAutomatico.includes(:plantilla_asiento_automatico)
+          .find_by(id: plantilla_linea_id)
+        plantilla = linea_plantilla&.plantilla_asiento_automatico
+        unless plantilla_linea && plantilla&.key.to_s == proposal_value(propuesta, :plantilla_key).to_s &&
+            plantilla.version.to_s == proposal_value(propuesta, :plantilla_version).to_s
+          raise ErrorPersistencia, 'La evidencia monetaria no coincide con la línea/versión de plantilla del posting.'
+        end
+        validar_procedencia_evidencia_moneda!(detalle, propuesta, linea_plantilla, snapshot)
+
+        EvidenciaMonedaDetalleAsiento.create!(
+          detalle_asiento_contable: detalle,
+          linea_plantilla_asiento_automatico: linea_plantilla,
+          divisa_id: line_value(snapshot, :divisa_id),
+          es_moneda_funcional_snapshot: line_value(snapshot, :es_moneda_funcional_snapshot),
+          tasa_cambio_id: line_value(snapshot, :tasa_cambio_id),
+          divisa_codigo_snapshot: line_value(snapshot, :divisa_codigo_snapshot),
+          importe_divisa: line_value(snapshot, :importe_divisa),
+          tasa_aplicada: line_value(snapshot, :tasa_aplicada),
+          fecha_tasa: line_value(snapshot, :fecha_tasa),
+          fuente_tasa: line_value(snapshot, :fuente_tasa)
+        )
+      rescue ArgumentError, TypeError
+        raise ErrorPersistencia, 'La identidad de línea de plantilla para evidencia monetaria no es válida.'
+      end
+
+      def validar_procedencia_evidencia_moneda!(detalle, propuesta, linea_plantilla, snapshot)
+        evento = proposal_value(propuesta, :evento_key).to_s
+        fuente = line_value(snapshot, :fuente_tasa).to_s
+        plantilla_key = proposal_value(propuesta, :plantilla_key).to_s
+        rol = detalle.rol_contable.to_s
+        selector_banco = linea_plantilla.selector_tipo == 'cuenta_bancaria' && linea_plantilla.selector_key.to_s == rol &&
+          linea_plantilla.rol_contable_semantico(plantilla_key).to_s == rol &&
+          ((rol == 'banco_origen' && plantilla_key == 'transferencia_salida') ||
+            (rol == 'banco_destino' && plantilla_key == 'transferencia_entrada'))
+
+        if fuente == 'snapshot_operativo'
+          evento_esperado = { 'banco_origen' => 'transferencia_salida', 'banco_destino' => 'transferencia_entrada' }[rol]
+          raise ErrorPersistencia, 'La evidencia operativa solo puede pertenecer a la línea bancaria exacta de una transferencia.' unless
+            proposal_value(propuesta, :origen_type).to_s == 'Transferencia' && evento == evento_esperado && selector_banco
+
+          transferencia = Transferencia.find_by(id: proposal_value(propuesta, :origen_id))
+          raise ErrorPersistencia, 'La transferencia de origen no existe para validar su snapshot de moneda.' unless transferencia
+          banco = rol == 'banco_origen' ? transferencia.cuenta_bancaria_origen : transferencia.cuenta_bancaria_destino
+          codigo_divisa = banco&.divisa&.code.presence || banco&.divisa&.simbolo.presence || banco&.divisa&.nombre.presence
+          es_moneda_funcional = transferencia.es_moneda_funcional_snapshot
+          raise ErrorPersistencia, 'La transferencia no tiene snapshot histórico de moneda funcional.' unless [true, false].include?(es_moneda_funcional)
+          monto = BigDecimal(transferencia.monto.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+          tasa = BigDecimal(transferencia.tasa.to_s).round(10, BigDecimal::ROUND_HALF_UP)
+          coincide = banco && detalle.cuenta_contable_auxiliar_id.to_s == banco.cuenta_contable_id.to_s &&
+            banco.divisa_id.to_s == transferencia.divisa_id.to_s &&
+            line_value(snapshot, :divisa_id).to_s == transferencia.divisa_id.to_s &&
+            [true, false].include?(line_value(snapshot, :es_moneda_funcional_snapshot)) &&
+            line_value(snapshot, :es_moneda_funcional_snapshot) == es_moneda_funcional &&
+            line_value(snapshot, :tasa_cambio_id).blank? && decimal_snapshot(line_value(snapshot, :importe_divisa), 6) == monto &&
+            decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10) == tasa &&
+            line_value(snapshot, :divisa_codigo_snapshot).to_s == codigo_divisa.to_s &&
+            line_value(snapshot, :fecha_tasa).to_s == transferencia.fecha_equivalente&.to_date&.iso8601
+          raise ErrorPersistencia, 'La evidencia monetaria no coincide con los valores snapshot de la transferencia.' unless coincide
+          return
+        end
+
+        if fuente == 'reversa'
+          reversas = {
+            'transferencia_salida_reversion' => ['salida', 'banco_origen'],
+            'transferencia_entrada_reversion' => ['entrada', 'banco_destino']
+          }
+          pierna_esperada, rol_esperado = reversas[evento]
+          raise ErrorPersistencia, 'La evidencia de reversa solo puede conservar el snapshot de una línea bancaria original.' unless
+            proposal_value(propuesta, :origen_type).to_s == 'LiquidacionTransferencia' && pierna_esperada &&
+            rol == rol_esperado && selector_banco
+
+          liquidacion = LiquidacionTransferencia.includes(cabeza_asiento_contable: { detalles_asientos_contables: :evidencia_moneda_detalle_asiento })
+            .find_by(id: proposal_value(propuesta, :origen_id))
+          originales = liquidacion&.cabeza_asiento_contable&.detalles_asientos_contables&.select do |linea|
+            linea.rol_contable.to_s == rol_esperado && linea.cuenta_contable_auxiliar_id.to_s == liquidacion.cuenta_contable_banco_id.to_s
+          end || []
+          original = originales.one? ? originales.first : nil
+          evidencia_original = original&.evidencia_moneda_detalle_asiento
+          coincide = liquidacion&.pierna == pierna_esperada && evidencia_original &&
+            evidencia_original.linea_plantilla_asiento_automatico_id.to_s == linea_plantilla.id.to_s &&
+            valores_snapshot_iguales?(snapshot, evidencia_original)
+          raise ErrorPersistencia, 'La reversa no conserva exactamente la evidencia monetaria de la línea bancaria original.' unless coincide
+          return
+        end
+
+        raise ErrorPersistencia, 'La fuente de evidencia monetaria aún no está habilitada para este escritor.'
+      rescue ArgumentError, TypeError
+        raise ErrorPersistencia, 'El snapshot monetario del posting contiene un importe, tasa o fecha inválidos.'
+      end
+
+      def valores_snapshot_iguales?(snapshot, evidencia_original)
+        line_value(snapshot, :divisa_id).to_s == evidencia_original.divisa_id.to_s &&
+          line_value(snapshot, :es_moneda_funcional_snapshot) == evidencia_original.es_moneda_funcional_snapshot &&
+          line_value(snapshot, :tasa_cambio_id).to_s == evidencia_original.tasa_cambio_id.to_s &&
+          line_value(snapshot, :divisa_codigo_snapshot).to_s == evidencia_original.divisa_codigo_snapshot.to_s &&
+          decimal_snapshot(line_value(snapshot, :importe_divisa), 6) == evidencia_original.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+          decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10) == evidencia_original.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) &&
+          line_value(snapshot, :fecha_tasa).to_s == evidencia_original.fecha_tasa.iso8601
+      end
+
+      def decimal_snapshot(value, escala)
+        raise ArgumentError unless value.present?
+
+        BigDecimal(value.to_s).round(escala, BigDecimal::ROUND_HALF_UP)
       end
 
       def registrar_fallo(propuesta, identidad, clave, fingerprint, error)

@@ -550,8 +550,11 @@ module Contabilidad
       def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
         resultado = @cuenta_resolver.resolver(linea, contexto_linea)
         cuenta = resultado.fetch(:cuenta)
+        rol = rol_contable_linea(linea, evento_key)
+        evidencia_por_rol = value(contexto_linea, :evidencia_moneda_por_rol) || {}
+        evidencia_moneda = rol.present? ? (value(evidencia_por_rol, rol.to_sym) || value(evidencia_por_rol, rol)) : nil
         es_banco_liquidacion_cheque = evento_key.to_s == 'liquidacion_suplidor_cheque' &&
-          linea.rol_contable_semantico(evento_key) == 'banco_cheque_liquidacion'
+          rol == 'banco_cheque_liquidacion'
         tercero = es_banco_liquidacion_cheque ? {} : (value(contexto_linea, :tercero) || {})
         origen_detalle = value(contexto_linea, :origen_detalle) || {}
         entidad = if es_banco_liquidacion_cheque
@@ -562,7 +565,7 @@ module Contabilidad
         tercero_type, tercero_id = identity(tercero)
         origen_detalle_type, origen_detalle_id = identity(origen_detalle)
         entidad_type, entidad_id = identity(entidad)
-        {
+        propuesta = {
           orden: value(linea, :orden),
           concepto: value(linea, :concepto),
           cuenta_contable_auxiliar_id: cuenta.id,
@@ -571,7 +574,7 @@ module Contabilidad
           valor_credito: value(linea, :lado) == 'credito' ? monto : nil,
           cuenta_comun: resultado[:cuenta_comun] == true,
           forma_pago: value(linea, :selector_tipo) == 'cuenta_forma_pago' ? value(linea, :selector_key) : nil,
-          rol_contable: rol_contable_linea(linea, evento_key),
+          rol_contable: rol,
           tercero_type: tercero_type,
           tercero_id: tercero_id,
           origen_type: origen_type,
@@ -581,6 +584,11 @@ module Contabilidad
           entidad_type: entidad_type,
           entidad_id: entidad_id
         }
+        if evidencia_moneda.present?
+          propuesta[:plantilla_linea_id] = value(linea, :id)
+          propuesta[:evidencia_moneda] = evidencia_moneda
+        end
+        propuesta
       end
 
       def rol_contable_linea(linea, evento_key)
