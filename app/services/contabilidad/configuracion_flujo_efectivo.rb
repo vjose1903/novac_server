@@ -268,6 +268,10 @@ module Contabilidad
           version = Integer(item[:plantilla_version].to_s, 10)
           identidad = [item[:fuente].to_s, item[:evento].to_s, item[:rol].to_s, item[:plantilla_key].to_s, version]
           raise ErrorOperacion, 'La regla usa una identidad fuente/evento/rol/plantilla/versión inexistente; elija una opción exacta del catálogo.' unless selectores.include?(identidad)
+          if identidad[0] == 'LiquidacionTransferencia' &&
+              (politica_transferencias != 'excluir_del_flujo' || actividad != 'transferencia_interna')
+            raise ErrorOperacion, 'Las reversas de transferencias solo se pueden clasificar como internas con la política excluir_del_flujo.'
+          end
           fila.merge!(
             fuente: identidad[0], evento: identidad[1], rol: identidad[2],
             plantilla_key: identidad[3], plantilla_version: identidad[4], cuenta_contable_id: nil
@@ -453,12 +457,23 @@ module Contabilidad
     def opciones_selectores_evento
       identidades = ContabilizacionAutomatica.where.not(procesado_at: nil)
         .distinct.pluck(:origen_type, :evento_key, :plantilla_key, :plantilla_version)
+      PlantillaAsientoAutomatico.where(key: %w[transferencia_salida transferencia_entrada])
+        .where.not(publicada_at: nil).distinct.pluck(:key, :version).each do |key, version|
+        identidades << ['LiquidacionTransferencia', "#{key}_reversion", key, version]
+      end
       identidades.flat_map do |fuente, evento, key, version|
         plantilla = PlantillaAsientoAutomatico.includes(:lineas_plantillas_asientos_automaticos)
           .find_by(key: key, version: version)
         next [] unless plantilla&.publicada_at.present?
+        evento_semantico = evento
+        if fuente == 'LiquidacionTransferencia'
+          evento_base = evento.to_s.delete_suffix('_reversion')
+          next [] unless %w[transferencia_salida transferencia_entrada].include?(evento_base) &&
+            evento.to_s == "#{evento_base}_reversion" && key == evento_base
+          evento_semantico = evento_base
+        end
         plantilla.lineas_plantillas_asientos_automaticos.filter_map do |linea|
-          rol = linea.rol_contable_semantico(evento)
+          rol = linea.rol_contable_semantico(evento_semantico)
           next if rol.blank?
           {
             fuente: fuente, evento: evento, rol: rol, plantilla_key: key, plantilla_version: version,

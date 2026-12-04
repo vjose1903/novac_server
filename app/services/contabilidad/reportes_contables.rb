@@ -774,6 +774,32 @@ module Contabilidad
           muestra_truncada: transferencias[:muestra_truncada]
         }
       end
+      if politicas['transferencias_propias']&.opcion == 'excluir_del_flujo'
+        reversiones = validar_bundles_reversion_transferencia_efe(reglas, politicas, cuentas_ids, desde, hasta)
+        if reversiones[:invalidas].positive?
+          bloqueos << {
+            codigo: 'reversion_transferencia_no_validable',
+            mensaje: 'No se pueden excluir las reversiones de transferencias: el bundle de ambas piernas debe reconciliarse con postings originales y reversos exactos, procesados y dentro del rango correspondiente.',
+            cantidad: reversiones[:invalidas],
+            ids_muestra: reversiones[:muestras].flat_map { |bundle| bundle[:ids] }.uniq.first(100),
+            identidades_muestra: reversiones[:muestras].flat_map { |bundle| bundle[:identidades] }.uniq.first(100),
+            motivos_muestra: reversiones[:muestras].flat_map { |bundle| bundle[:errores].map { |error| error[:codigo] } }.uniq.first(100),
+            muestra_truncada: reversiones[:muestra_truncada]
+          }
+        end
+      elsif politicas['transferencias_propias']&.opcion == 'clasificar_por_regla'
+        reversiones_no_soportadas = reversas_transferencia_en_rango(desde, hasta)
+        if reversiones_no_soportadas.any?
+          bloqueos << {
+            codigo: 'reversion_transferencia_politica_no_soportada',
+            mensaje: 'La exclusión validada de reversiones de transferencias solo está disponible cuando la política efectiva es excluir_del_flujo.',
+            cantidad: reversiones_no_soportadas.length,
+            ids_muestra: reversiones_no_soportadas.first(100).flat_map { |item| item[:ids] }.uniq.first(100),
+            identidades_muestra: reversiones_no_soportadas.first(100).flat_map { |item| item[:identidades] },
+            muestra_truncada: reversiones_no_soportadas.length > 100
+          }
+        end
+      end
 
       advertencias = []
       advertencias << {
@@ -875,31 +901,6 @@ module Contabilidad
           mensaje: 'La versión no tiene un método EFE calculable.',
           contexto: { desde: filtros[:desde], hasta: filtros[:hasta] }
         }
-      end
-
-      if politicas['transferencias_propias']&.opcion == 'excluir_del_flujo'
-        reversiones = ReversionLiquidacionTransferencia.joins(:liquidacion_transferencia)
-          .where(fecha_efectiva: datos[:desde]..datos[:hasta])
-          .order(:id)
-          .pluck(:id, :liquidacion_transferencia_id, :fecha_efectiva,
-            'liquidaciones_transferencias.transferencia_id', :cabeza_asiento_contable_id,
-            :contabilizacion_automatica_id)
-        if reversiones.any?
-          bloqueos << {
-            codigo: 'reversion_transferencia_no_soportada',
-            mensaje: 'No se puede excluir con seguridad una reversa de transferencia hasta reconciliarla con su transferencia original y sus dos piernas de efectivo.',
-            contexto: {
-              desde: filtros[:desde], hasta: filtros[:hasta],
-              cantidad: reversiones.length,
-              ids_muestra: reversiones.first(100).flat_map { |fila| fila.compact.select { |valor| valor.is_a?(Integer) } }.uniq,
-              identidades_muestra: reversiones.first(100).map do |id, liquidacion_id, fecha, transferencia_id, asiento_id, contabilizacion_id|
-                { origen_type: 'LiquidacionTransferencia', origen_id: liquidacion_id,
-                  asiento_contable_id: asiento_id, desde: fecha&.iso8601, hasta: fecha&.iso8601 }
-              end,
-              muestra_truncada: reversiones.length > 100
-            }
-          }
-        end
       end
 
       cuentas_bancarias_excluidas = cuentas_bancarias_con_movimiento_no_configuradas(
@@ -1131,13 +1132,298 @@ module Contabilidad
       }
     end
 
+    def validar_bundles_reversion_transferencia_efe(reglas, politicas, cuentas_ids, desde, hasta)
+      eventos_reversa = %w[transferencia_salida_reversion transferencia_entrada_reversion]
+      reversas_en_rango = ReversionLiquidacionTransferencia.joins(:liquidacion_transferencia)
+        .where(fecha_efectiva: desde..hasta)
+        .pluck('liquidaciones_transferencias.transferencia_id')
+      postings_reversa = ContabilizacionAutomatica.left_joins(:cabeza_asiento_contable)
+        .where(origen_type: 'LiquidacionTransferencia', evento_key: eventos_reversa)
+        .where('(contabilizaciones_automaticas.fecha BETWEEN ? AND ? OR cabezas_asientos_contables.fecha_equivalente BETWEEN ? AND ?)',
+          desde, hasta, desde.beginning_of_day, hasta.end_of_day)
+        .pluck(:origen_id, :id, :cabeza_asiento_contable_id)
+      liquidaciones_posting = LiquidacionTransferencia.where(id: postings_reversa.map(&:first).uniq)
+        .pluck(:id, :transferencia_id)
+      transferencias_ids = (reversas_en_rango + liquidaciones_posting.map(&:last)).compact.uniq
+      bundles = []
+
+      postings_reversa.each do |liquidacion_id, posting_id, asiento_id|
+        next if liquidaciones_posting.any? { |id, _| id.to_s == liquidacion_id.to_s }
+        bundles << { ids: [liquidacion_id, posting_id, asiento_id].compact,
+          identidades: [{ origen_type: 'LiquidacionTransferencia', origen_id: liquidacion_id,
+            asiento_contable_id: asiento_id, contabilizacion_automatica_id: posting_id }],
+          errores: [{ codigo: 'reversa_sin_liquidacion' }] }
+      end
+
+      transferencias_ids.each do |transferencia_id|
+        transferencia = Transferencia.includes(:divisa).find_by(id: transferencia_id)
+        liquidaciones = LiquidacionTransferencia.where(transferencia_id: transferencia_id)
+          .includes(:divisa, :cuenta_bancaria, :cuenta_contable_banco, :cuenta_control_banco,
+            :cuenta_contable_transito, :cuenta_control_transito, :configuracion_liquidacion_transferencia,
+            :contabilizacion_automatica, :cabeza_asiento_contable,
+            reversion: [:contabilizacion_automatica, :cabeza_asiento_contable])
+          .order(:pierna).to_a
+        errores = []
+        ids = [transferencia_id]
+        identidades = []
+        por_pierna = liquidaciones.index_by(&:pierna)
+        unless transferencia && liquidaciones.length == 2 && %w[salida entrada].all? { |pierna| por_pierna.key?(pierna) }
+          errores << { codigo: 'bundle_original_incompleto' }
+        end
+        if transferencia && liquidaciones.length == 2 && !snapshot_transferencia_efe_valido?(transferencia, liquidaciones)
+          errores << { codigo: 'snapshot_transferencia_inconsistente' }
+        end
+
+        originales = {}
+        reversas = {}
+        %w[salida entrada].each do |pierna|
+          liquidacion = por_pierna[pierna]
+          unless liquidacion
+            errores << { codigo: 'liquidacion_original_ausente', pierna: pierna }
+            next
+          end
+          ids << liquidacion.id
+          original = validar_posting_liquidacion_efe(liquidacion, transferencia, nil, reglas, politicas, cuentas_ids, desde, hasta)
+          errores.concat(original[:errores].map { |error| error.merge(pierna: pierna, tipo_posting: 'original') })
+          originales[pierna] = original
+          identidades << original[:identidad] if original[:identidad]
+
+          reversion = liquidacion.reversion
+          unless reversion
+            errores << { codigo: 'reversa_ausente', pierna: pierna }
+            next
+          end
+          ids << reversion.id
+          reverso = validar_posting_liquidacion_efe(liquidacion, transferencia, reversion, reglas, politicas, cuentas_ids, desde, hasta)
+          errores.concat(reverso[:errores].map { |error| error.merge(pierna: pierna, tipo_posting: 'reversa') })
+          reversas[pierna] = reverso
+          identidades << reverso[:identidad] if reverso[:identidad]
+          ids.concat([reversion.contabilizacion_automatica_id, reversion.cabeza_asiento_contable_id])
+        end
+
+        reversas_rango = reversas.values.all? { |posting| posting[:en_rango] }
+        unless reversas_rango
+          errores << { codigo: 'bundle_reversa_fuera_de_rango_o_parcial' }
+        end
+        %w[salida entrada].each do |pierna|
+          original = originales[pierna]
+          reverso = reversas[pierna]
+          next unless original && reverso && original[:detalles] && reverso[:detalles]
+          unless detalles_reversa_espejo?(original[:detalles], reverso[:detalles])
+            errores << { codigo: 'reversa_no_invierte_pierna_original', pierna: pierna }
+          end
+        end
+
+        neto_reversas = reversas.values.filter_map { |posting| posting[:neto_efectivo] }
+        if reversas_rango && (neto_reversas.length != 2 || !neto_reversas.sum.round(6, BigDecimal::ROUND_HALF_UP).zero?)
+          errores << { codigo: 'reversas_no_compensan_efectivo' }
+        end
+        neto_originales = originales.values.filter_map { |posting| posting[:neto_efectivo] }
+        if neto_originales.length != 2 || !neto_originales.sum.round(6, BigDecimal::ROUND_HALF_UP).zero?
+          errores << { codigo: 'originales_no_compensan_efectivo' }
+        end
+
+        bundles << { ids: ids.compact.uniq, identidades: identidades.compact, errores: errores.uniq }
+      end
+
+      invalidos = bundles.select { |bundle| bundle[:errores].any? }
+      { invalidas: invalidos.length, muestras: invalidos.first(100), muestra_truncada: invalidos.length > 100 }
+    end
+
+    def validar_posting_liquidacion_efe(liquidacion, transferencia, reversion, reglas, politicas, cuentas_ids, desde, hasta)
+      evento_original = LiquidacionesTransferencias::EVENTOS.fetch(liquidacion.pierna)
+      evento_esperado = reversion ? "#{evento_original}_reversion" : evento_original
+      origen_type = reversion ? 'LiquidacionTransferencia' : 'Transferencia'
+      origen_id = reversion ? liquidacion.id : liquidacion.transferencia_id
+      evento_id = reversion&.contabilizacion_automatica_id || liquidacion.contabilizacion_automatica_id
+      asiento_id = reversion&.cabeza_asiento_contable_id || liquidacion.cabeza_asiento_contable_id
+      evento = reversion&.contabilizacion_automatica || liquidacion.contabilizacion_automatica
+      asiento = reversion&.cabeza_asiento_contable || liquidacion.cabeza_asiento_contable
+      fecha_evento_esperada = reversion&.fecha_efectiva || liquidacion.fecha_liquidacion
+      fecha_asiento = asiento&.fecha_equivalente&.to_date
+      errores = []
+      fecha_valida = evento&.fecha&.to_date == fecha_evento_esperada && fecha_asiento == fecha_evento_esperada
+      dentro_rango = fecha_valida && fecha_evento_esperada >= desde && fecha_evento_esperada <= hasta
+      errores << { codigo: 'fecha_posting_no_coincide' } unless fecha_valida
+      unless evento && evento.estado == 'procesada' && evento.procesada_historicamente? &&
+          evento.origen_type == origen_type && evento.origen_id.to_s == origen_id.to_s &&
+          evento.evento_key == evento_esperado && liquidacion.plantilla_key == evento_original &&
+          evento.plantilla_key == evento_original &&
+          evento.plantilla_version == liquidacion.plantilla_version && evento.revision == 1 &&
+          PlantillaAsientoAutomatico.where(key: evento_original, version: liquidacion.plantilla_version).where.not(publicada_at: nil).exists? &&
+          evento.cabeza_asiento_contable_id == asiento_id &&
+          evento_id.present? && asiento_id.present? && asiento&.estado? && asiento.is_validated?
+        errores << { codigo: 'posting_no_procesado_o_identidad_invalida' }
+      end
+      duplicados = ContabilizacionAutomatica.where(origen_type: origen_type, origen_id: origen_id, evento_key: evento_esperado).count
+      errores << { codigo: 'posting_duplicado', cantidad: duplicados } unless duplicados == 1
+
+      rol_banco = liquidacion.pierna == 'salida' ? 'banco_origen' : 'banco_destino'
+      detalles = asiento ? asiento.detalles_asientos_contables.order(:id).to_a : []
+      banco = detalles.select { |detalle| detalle.rol_contable == rol_banco }
+      transito = detalles.select { |detalle| detalle.rol_contable == 'cuenta_transito' }
+      unless detalles.length == 2 && banco.length == 1 && transito.length == 1
+        errores << { codigo: 'detalles_posting_no_coinciden' }
+      end
+      cash = banco.first
+      transit = transito.first
+      # Los detalles se originan en la transferencia para el posting original y en la liquidación para la reversa.
+      detalles_validos = [cash, transit].all? do |detalle|
+        next false unless detalle
+        detalle.origen_type == (reversion ? 'LiquidacionTransferencia' : 'Transferencia') &&
+          detalle.origen_id.to_s == (reversion ? liquidacion.id : liquidacion.transferencia_id).to_s &&
+          detalle.origen_detalle_type.nil? && detalle.origen_detalle_id.nil?
+      end
+      unless cash && transit && detalles_validos &&
+          cash.cuenta_contable_auxiliar_id == liquidacion.cuenta_contable_banco_id &&
+          cash.cuenta_contable_control_id == liquidacion.cuenta_control_banco_id &&
+          transit.cuenta_contable_auxiliar_id == liquidacion.cuenta_contable_transito_id &&
+          transit.cuenta_contable_control_id == liquidacion.cuenta_control_transito_id &&
+          cash.entidad_type == 'CuentaBancaria' && cash.entidad_id.to_s == liquidacion.cuenta_bancaria_id.to_s &&
+          transit.entidad_type == 'CuentaBancaria' && transit.entidad_id.to_s == liquidacion.cuenta_bancaria_id.to_s &&
+          cash.tercero_type.nil? && cash.tercero_id.nil? && transit.tercero_type.nil? && transit.tercero_id.nil?
+        errores << { codigo: 'snapshot_cuentas_o_dimensiones_no_coinciden' }
+      end
+      if transit && cuentas_ids.include?(transit.cuenta_contable_auxiliar_id)
+        errores << { codigo: 'cuenta_transito_configurada_como_efectivo', cuenta_contable_id: transit.cuenta_contable_auxiliar_id }
+      end
+
+      if cash
+        unless cuentas_ids.include?(cash.cuenta_contable_auxiliar_id)
+          errores << { codigo: 'cuenta_efectivo_no_configurada', cuenta_contable_id: cash.cuenta_contable_auxiliar_id }
+        end
+        reglas_exactas = reglas.select do |regla|
+          regla.selector_tipo == 'evento' &&
+            [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] ==
+              [origen_type, evento_esperado, cash.rol_contable, liquidacion.plantilla_key, liquidacion.plantilla_version]
+        end
+        unless reglas_exactas.one? && actividad_regla_efectiva(reglas_exactas.first, politicas) == 'transferencia_interna'
+          errores << { codigo: 'regla_transferencia_no_exacta', regla_ids: reglas_exactas.map(&:id) }
+        end
+      end
+
+      expected_bank_id = liquidacion.pierna == 'salida' ? transferencia&.cuenta_bancaria_origen_id : transferencia&.cuenta_bancaria_destino_id
+      if transferencia && (liquidacion.divisa_id != transferencia.divisa_id ||
+          liquidacion.cuenta_bancaria_id != expected_bank_id || liquidacion.cuenta_bancaria&.divisa_id != liquidacion.divisa_id)
+        errores << { codigo: 'divisa_snapshot_no_coincide' }
+      end
+      if transferencia && transferencia.monto_local.present? &&
+          (liquidacion.monto_funcional.to_d - transferencia.monto_local.to_d).round(6, BigDecimal::ROUND_HALF_UP) != 0
+        errores << { codigo: 'monto_funcional_no_coincide_con_transferencia' }
+      end
+      if cash && transit
+        debito_cash = valor_detalle_efe(cash, :valor_debito)
+        credito_cash = valor_detalle_efe(cash, :valor_credito)
+        debito_transito = valor_detalle_efe(transit, :valor_debito)
+        credito_transito = valor_detalle_efe(transit, :valor_credito)
+        debito_banco_esperado = (liquidacion.pierna == 'entrada') != reversion.present?
+        lado_banco = debito_banco_esperado ? debito_cash : credito_cash
+        lado_transito = debito_banco_esperado ? credito_transito : debito_transito
+        if (lado_banco - liquidacion.monto_funcional.to_d).round(6, BigDecimal::ROUND_HALF_UP) != 0 ||
+            (lado_transito - liquidacion.monto_funcional.to_d).round(6, BigDecimal::ROUND_HALF_UP) != 0 ||
+            [debito_cash, credito_cash, debito_transito, credito_transito].any?(&:negative?) ||
+            (debito_cash.positive? && credito_cash.positive?) || (debito_transito.positive? && credito_transito.positive?)
+          errores << { codigo: 'importes_funcionales_no_coinciden' }
+        end
+      end
+      identidad = { origen_type: origen_type, origen_id: origen_id, evento: evento_esperado,
+        contabilizacion_automatica_id: evento_id, asiento_contable_id: asiento_id,
+        desde: fecha_evento_esperada&.iso8601, hasta: fecha_evento_esperada&.iso8601,
+        plantilla_key: liquidacion.plantilla_key, plantilla_version: liquidacion.plantilla_version,
+        rol: rol_banco, cuenta_contable_id: cash&.cuenta_contable_auxiliar_id,
+        detalle_asiento_contable_id: cash&.id }
+      { errores: errores, identidad: identidad, detalles: detalles.length == 2 ? { banco: cash, transito: transit } : nil,
+        neto_efectivo: cash ? valor_detalle_efe(cash, :valor_debito) - valor_detalle_efe(cash, :valor_credito) : nil,
+        en_rango: dentro_rango }
+    end
+
+    def valor_detalle_efe(detalle, columna)
+      decimal(detalle["#{columna}_decimal"] || detalle[columna] || 0)
+    end
+
+    def snapshot_transferencia_efe_valido?(transferencia, liquidaciones)
+      return false unless liquidaciones.map(&:divisa_id).uniq.one? &&
+        liquidaciones.map { |item| item.monto_funcional.to_d.round(6, BigDecimal::ROUND_HALF_UP) }.uniq.one? &&
+        liquidaciones.map { |item| item.monto_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) }.uniq.one? &&
+        liquidaciones.map { |item| item.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) }.uniq.one? &&
+        liquidaciones.map(&:configuracion_liquidacion_transferencia_id).uniq.one? &&
+        liquidaciones.map(&:cuenta_contable_transito_id).uniq.one? &&
+        liquidaciones.map(&:cuenta_control_transito_id).uniq.one? &&
+        liquidaciones.map(&:politica_fecha_reversa_snapshot).uniq.one?
+
+      liquidaciones.all? do |liquidacion|
+        cuenta_banco_esperada = liquidacion.pierna == 'salida' ? transferencia.cuenta_bancaria_origen_id : transferencia.cuenta_bancaria_destino_id
+        configuracion = liquidacion.configuracion_liquidacion_transferencia
+        configuracion_efectiva = ConfiguracionLiquidacionTransferencia
+          .where('publicada_at IS NOT NULL AND vigente_desde <= ?', liquidacion.fecha_liquidacion)
+          .order(vigente_desde: :desc, version: :desc).first
+        liquidacion.divisa_id == transferencia.divisa_id && liquidacion.cuenta_bancaria_id == cuenta_banco_esperada &&
+          liquidacion.cuenta_bancaria&.divisa_id == transferencia.divisa_id && configuracion &&
+          configuracion.id == configuracion_efectiva&.id &&
+          configuracion.cuenta_contable_transito_id == liquidacion.cuenta_contable_transito_id &&
+          configuracion.politica_fecha_reversa == liquidacion.politica_fecha_reversa_snapshot &&
+          liquidacion.cuenta_contable_banco&.cuenta_control_id == liquidacion.cuenta_control_banco_id &&
+          liquidacion.cuenta_contable_transito&.cuenta_control_id == liquidacion.cuenta_control_transito_id &&
+          liquidacion.plantilla_key == LiquidacionesTransferencias::EVENTOS[liquidacion.pierna]
+      end
+    end
+
+    def reversas_transferencia_en_rango(desde, hasta)
+      ids_desde_auditoria = ReversionLiquidacionTransferencia.joins(:liquidacion_transferencia)
+        .where(fecha_efectiva: desde..hasta)
+        .pluck(:id, :liquidacion_transferencia_id, 'liquidaciones_transferencias.transferencia_id',
+          :contabilizacion_automatica_id, :cabeza_asiento_contable_id)
+        .map do |reversion_id, liquidacion_id, transferencia_id, posting_id, asiento_id|
+          { transferencia_id: transferencia_id, ids: [reversion_id, liquidacion_id, transferencia_id, posting_id, asiento_id].compact,
+            identidades: [{ origen_type: 'LiquidacionTransferencia', origen_id: liquidacion_id,
+              contabilizacion_automatica_id: posting_id, asiento_contable_id: asiento_id }] }
+        end
+      eventos_en_rango = ContabilizacionAutomatica.left_joins(:cabeza_asiento_contable)
+        .where(origen_type: 'LiquidacionTransferencia', evento_key: %w[transferencia_salida_reversion transferencia_entrada_reversion])
+        .where('(contabilizaciones_automaticas.fecha BETWEEN ? AND ? OR cabezas_asientos_contables.fecha_equivalente BETWEEN ? AND ?)',
+          desde, hasta, desde.beginning_of_day, hasta.end_of_day)
+        .pluck(:origen_id, :id, :cabeza_asiento_contable_id, :evento_key)
+      transfer_por_liquidacion = LiquidacionTransferencia.where(id: eventos_en_rango.map(&:first).uniq)
+        .pluck(:id, :transferencia_id).to_h
+      ids_desde_evento = eventos_en_rango.map do |liquidacion_id, posting_id, asiento_id, evento|
+        { transferencia_id: transfer_por_liquidacion[liquidacion_id],
+          ids: [liquidacion_id, posting_id, asiento_id, transfer_por_liquidacion[liquidacion_id]].compact,
+          identidades: [{ origen_type: 'LiquidacionTransferencia', origen_id: liquidacion_id,
+            evento: evento, contabilizacion_automatica_id: posting_id, asiento_contable_id: asiento_id }] }
+      end
+      (ids_desde_auditoria + ids_desde_evento).group_by do |item|
+        item[:transferencia_id] || [:huerfana, item[:identidades].first[:origen_id]]
+      end.map do |_transferencia_id, items|
+        { ids: items.flat_map { |item| item[:ids] }.uniq,
+          identidades: items.flat_map { |item| item[:identidades] }.uniq }
+      end
+    end
+
+    def detalles_reversa_espejo?(originales, reversas)
+      return false unless originales.keys.sort == reversas.keys.sort
+      originales.all? do |rol, original|
+        reverso = reversas[rol]
+        next false unless reverso
+        original.cuenta_contable_auxiliar_id == reverso.cuenta_contable_auxiliar_id &&
+          original.cuenta_contable_control_id == reverso.cuenta_contable_control_id &&
+          original.rol_contable == reverso.rol_contable &&
+          original.entidad_type == reverso.entidad_type && original.entidad_id.to_s == reverso.entidad_id.to_s &&
+          original.tercero_type == reverso.tercero_type && original.tercero_id.to_s == reverso.tercero_id.to_s &&
+          original.cuenta_comun == reverso.cuenta_comun && original.forma_pago == reverso.forma_pago &&
+          original.origen_detalle_type == reverso.origen_detalle_type && original.origen_detalle_id.to_s == reverso.origen_detalle_id.to_s &&
+          (valor_detalle_efe(original, :valor_debito) - valor_detalle_efe(reverso, :valor_credito)).round(6, BigDecimal::ROUND_HALF_UP).zero? &&
+          (valor_detalle_efe(original, :valor_credito) - valor_detalle_efe(reverso, :valor_debito)).round(6, BigDecimal::ROUND_HALF_UP).zero?
+      end
+    end
+
     def validar_transferencias_cobertura(lineas_cubiertas, reglas, politicas, cuentas_ids, desde, hasta)
       eventos_y_roles = {
         'transferencia_salida' => 'banco_origen',
         'transferencia_entrada' => 'banco_destino'
       }
       reglas_internas = reglas.select do |regla|
-        regla.selector_tipo == 'evento' && actividad_regla_efectiva(regla, politicas) == 'transferencia_interna'
+        regla.selector_tipo == 'evento' && regla.fuente == 'Transferencia' && eventos_y_roles.key?(regla.evento) &&
+          actividad_regla_efectiva(regla, politicas) == 'transferencia_interna'
       end
       selectores = reglas_internas.map { |regla| [regla.fuente, regla.evento] }.uniq
       candidatos = selectores.flat_map do |fuente, evento|
@@ -1145,7 +1431,10 @@ module Contabilidad
           .distinct.pluck(:origen_type, :origen_id)
       end.uniq
       origenes_no_soportados = lineas_cubiertas.select do |linea|
-        linea[:actividad] == 'transferencia_interna' && !eventos_y_roles.key?(linea[:evento])
+        reversa_transferencia_soportada = linea[:fuente] == 'LiquidacionTransferencia' &&
+          %w[transferencia_salida_reversion transferencia_entrada_reversion].include?(linea[:evento])
+        linea[:actividad] == 'transferencia_interna' && !eventos_y_roles.key?(linea[:evento]) &&
+          !reversa_transferencia_soportada
       end.map { |linea| [linea[:fuente], linea[:origen_id]] }.uniq
 
       evaluaciones = (candidatos + origenes_no_soportados).uniq.map do |fuente, origen_id|
@@ -1453,6 +1742,8 @@ module Contabilidad
       contexto[:muestra_truncada] = !!truncado
       identidades = extraer_identidades_contexto_efe(detalle).uniq.first(100)
       contexto[:identidades_muestra] = identidades if identidades.any?
+      motivos = detalle[:motivos_muestra] || fuente_contexto[:motivos_muestra]
+      contexto[:motivos_muestra] = Array(motivos).filter_map { |motivo| motivo.to_s if motivo.present? }.uniq.first(100) if motivos.present?
       %i[configuracion_id version cuenta_contable_id cuenta_bancaria_id divisa_id asiento_contable_id detalle_asiento_contable_id contabilizacion_automatica_id origen_type origen_id].each do |clave|
         valor = detalle[clave].presence || fuente_contexto[clave]
         contexto[clave] = valor if valor.present?
