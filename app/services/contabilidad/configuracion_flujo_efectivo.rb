@@ -42,7 +42,7 @@ module Contabilidad
       raise ErrorOperacion, 'El método debe ser directo o indirecto.' if metodo.present? && !%w[directo indirecto].include?(metodo)
       filas = normalizar_cuentas!(atributos[:cuentas] || [])
       politicas = normalizar_politicas!(atributos[:politicas] || [], metodo)
-      reglas = normalizar_reglas!(atributos[:reglas] || [], metodo)
+      reglas = normalizar_reglas!(atributos[:reglas] || [], metodo, politicas)
 
       ::ConfiguracionFlujoEfectivo.transaction do
         Contabilidad::AdvisoryLock.acquire!(LOCK_KEY)
@@ -51,14 +51,19 @@ module Contabilidad
           raise ErrorOperacion, 'La nueva fecha de vigencia debe ser posterior a la última configuración publicada.'
         end
 
-        ids_auxiliares_reales = filas.map { |fila| fila[:cuenta_contable_id] } + reglas.filter_map { |fila| fila[:cuenta_contable_id] }
+        ids_cuentas_efectivo = filas.map { |fila| fila[:cuenta_contable_id] }
+        ids_cuentas_reglas = reglas.filter_map { |fila| fila[:cuenta_contable_id] }
         ids_bases_nominales = politicas.filter_map do |fila|
           fila[:cuenta_contable_id] if fila[:politica] == 'base_ajuste_indirecto' && fila[:opcion] == 'otro_resultado'
         end
-        cuentas = validar_cuentas!(ids_auxiliares_reales + ids_bases_nominales)
-        validar_tipo_cuenta!(cuentas, ids_auxiliares_reales, 'R', 'Las cuentas de efectivo y de reglas auxiliares indirectas deben ser reales (tipo R) y auxiliares.')
+        cuentas = validar_cuentas!(ids_cuentas_efectivo + ids_cuentas_reglas + ids_bases_nominales)
+        validar_tipo_cuenta!(cuentas, ids_cuentas_efectivo, 'R', 'Las cuentas de efectivo y equivalentes deben ser reales (tipo R) y auxiliares.')
+        validar_tipos_cuenta!(cuentas, ids_cuentas_reglas, %w[R N], 'Las cuentas de ajuste indirecto deben ser reales o nominales y auxiliares.')
         validar_tipo_cuenta!(cuentas, ids_bases_nominales, 'N', 'La cuenta base de otro_resultado debe ser nominal (tipo N) y auxiliar.')
-        validar_no_duplicar_ancestros!(filas.map { |fila| cuentas.fetch(fila[:cuenta_contable_id]) }.index_by(&:id))
+        raise ErrorOperacion, 'Una cuenta de efectivo o equivalente no puede usarse también como ajuste indirecto.' if (ids_cuentas_efectivo & ids_cuentas_reglas).any?
+        raise ErrorOperacion, 'La cuenta base de otro_resultado no puede repetirse como ajuste indirecto.' if (ids_bases_nominales & ids_cuentas_reglas).any?
+        cuentas_seleccionadas = (ids_cuentas_efectivo + ids_cuentas_reglas + ids_bases_nominales).uniq.index_with { |id| cuentas.fetch(id) }
+        validar_no_duplicar_ancestros!(cuentas_seleccionadas)
 
         configuracion = ::ConfiguracionFlujoEfectivo.new(
           version: (ultima&.version || 0) + 1,
@@ -193,8 +198,9 @@ module Contabilidad
       filas
     end
 
-    def normalizar_reglas!(values, metodo)
+    def normalizar_reglas!(values, metodo, politicas)
       raise ErrorOperacion, 'reglas debe ser una lista.' unless values.is_a?(Array)
+      politica_transferencias = politicas.find { |fila| fila[:politica] == 'transferencias_propias' }&.fetch(:opcion)
       selectores = opciones_selectores_evento.map do |item|
         item.values_at(:fuente, :evento, :rol, :plantilla_key, :plantilla_version)
       end
@@ -229,10 +235,17 @@ module Contabilidad
           raise ErrorOperacion, 'El método directo solo admite reglas de evento.' unless tipo == 'evento'
         elsif metodo == 'indirecto'
           if actividad == 'operacion'
-            raise ErrorOperacion, 'La operación indirecta requiere selector de cuenta y ajuste de signo explícito.' unless tipo == 'cuenta_contable' && ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(fila[:ajuste_indirecto])
+            if tipo == 'cuenta_contable'
+              raise ErrorOperacion, 'El ajuste operativo indirecto por cuenta requiere un ajuste de signo explícito.' unless ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(fila[:ajuste_indirecto])
+            else
+              raise ErrorOperacion, 'La regla de evento operativo indirecta clasifica efectivo y no admite ajuste de signo.' if fila[:ajuste_indirecto].present?
+            end
           else
-            raise ErrorOperacion, 'Inversión y financiamiento requieren reglas de evento bruto.' unless tipo == 'evento' && fila[:ajuste_indirecto].blank?
+            raise ErrorOperacion, 'Inversión, financiamiento y transferencias propias requieren reglas de evento sin ajuste de signo.' unless tipo == 'evento' && fila[:ajuste_indirecto].blank?
           end
+        end
+        if actividad == 'transferencia_interna' && politica_transferencias != 'excluir_del_flujo'
+          raise ErrorOperacion, 'Para excluir una transferencia propia, configure explícitamente transferencias_propias como excluir_del_flujo.'
         end
         fila
       rescue ArgumentError, TypeError
@@ -351,6 +364,13 @@ module Contabilidad
       ids.uniq.each do |id|
         cuenta = cuentas.fetch(id)
         raise ErrorOperacion, mensaje unless cuenta.tipo == tipo && !cuenta.is_control
+      end
+    end
+
+    def validar_tipos_cuenta!(cuentas, ids, tipos, mensaje)
+      ids.uniq.each do |id|
+        cuenta = cuentas.fetch(id)
+        raise ErrorOperacion, mensaje unless tipos.include?(cuenta.tipo) && !cuenta.is_control
       end
     end
 
