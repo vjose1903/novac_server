@@ -25,22 +25,27 @@ class ReglaFlujoEfectivo < ApplicationRecord
   def selector_exacto
     if selector_tipo == 'evento'
       errors.add(:cuenta_contable, 'no aplica a un selector de evento.') if cuenta_contable_id.present?
-      %i[fuente evento rol].each { |campo| errors.add(campo, 'es obligatorio y debe ser un token exacto.') if public_send(campo).blank? }
+      %i[fuente evento rol plantilla_key].each { |campo| errors.add(campo, 'es obligatorio y debe ser un token exacto.') if public_send(campo).blank? }
+      errors.add(:plantilla_version, 'debe ser un entero positivo.') unless plantilla_version.to_i.positive?
       errors.add(:ajuste_indirecto, 'solo aplica a reglas operativas por cuenta del método indirecto.') if ajuste_indirecto.present?
     elsif selector_tipo == 'cuenta_contable'
       errors.add(:cuenta_contable, 'es obligatoria para el selector por auxiliar.') if cuenta_contable_id.blank?
       errors.add(:fuente, 'no aplica a selector por cuenta.') if fuente.present?
       errors.add(:evento, 'no aplica a selector por cuenta.') if evento.present?
       errors.add(:rol, 'no aplica a selector por cuenta.') if rol.present?
+      errors.add(:plantilla_key, 'no aplica a selector por cuenta.') if plantilla_key.present?
+      errors.add(:plantilla_version, 'no aplica a selector por cuenta.') if plantilla_version.present?
       errors.add(:ajuste_indirecto, 'es obligatorio para cada ajuste operativo indirecto.') if ajuste_indirecto.blank?
     end
   end
 
   def selector_evento_publicado
-    return unless selector_tipo == 'evento' && fuente.present? && evento.present? && rol.present?
-    return if Contabilidad::ConfiguracionFlujoEfectivo.new.selector_evento_disponible?(fuente: fuente, evento: evento, rol: rol)
+    return unless selector_tipo == 'evento' && fuente.present? && evento.present? && rol.present? && plantilla_key.present? && plantilla_version.to_i.positive?
+    return if Contabilidad::ConfiguracionFlujoEfectivo.new.selector_evento_disponible?(
+      fuente: fuente, evento: evento, rol: rol, plantilla_key: plantilla_key, plantilla_version: plantilla_version
+    )
 
-    errors.add(:base, 'La combinación fuente/evento/rol no existe en postings históricos; seleccione una identidad disponible.')
+    errors.add(:base, 'La identidad fuente/evento/rol/plantilla/versión no existe en postings históricos; seleccione una opción exacta disponible.')
   end
 
   def metodo_compatible

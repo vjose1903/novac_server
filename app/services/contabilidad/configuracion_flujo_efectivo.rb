@@ -159,8 +159,11 @@ module Contabilidad
       }
     end
 
-    def selector_evento_disponible?(fuente:, evento:, rol:)
-      opciones_selectores_evento.any? { |item| item.values_at(:fuente, :evento, :rol) == [fuente, evento, rol] }
+    def selector_evento_disponible?(fuente:, evento:, rol:, plantilla_key:, plantilla_version:)
+      opciones_selectores_evento.any? do |item|
+        item.values_at(:fuente, :evento, :rol, :plantilla_key, :plantilla_version) ==
+          [fuente, evento, rol, plantilla_key, plantilla_version]
+      end
     end
 
     private
@@ -192,7 +195,9 @@ module Contabilidad
 
     def normalizar_reglas!(values, metodo)
       raise ErrorOperacion, 'reglas debe ser una lista.' unless values.is_a?(Array)
-      selectores = opciones_selectores_evento.map { |item| item.values_at(:fuente, :evento, :rol) }
+      selectores = opciones_selectores_evento.map do |item|
+        item.values_at(:fuente, :evento, :rol, :plantilla_key, :plantilla_version)
+      end
       filas = values.map.with_index do |raw, index|
         item = raw.respond_to?(:to_h) ? raw.to_h.symbolize_keys : nil
         raise ErrorOperacion, "La regla #{index + 1} no es válida." unless item
@@ -206,12 +211,16 @@ module Contabilidad
           orden: orden, ajuste_indirecto: item[:ajuste_indirecto].presence
         }
         if tipo == 'evento'
-          tuple = %i[fuente evento rol].map { |campo| item[campo].to_s }
-          raise ErrorOperacion, 'La regla usa una combinación fuente/evento/rol inexistente; elija una tuple del catálogo.' unless selectores.include?(tuple)
-          fila.merge!(fuente: tuple[0], evento: tuple[1], rol: tuple[2], cuenta_contable_id: nil)
+          version = Integer(item[:plantilla_version].to_s, 10)
+          identidad = [item[:fuente].to_s, item[:evento].to_s, item[:rol].to_s, item[:plantilla_key].to_s, version]
+          raise ErrorOperacion, 'La regla usa una identidad fuente/evento/rol/plantilla/versión inexistente; elija una opción exacta del catálogo.' unless selectores.include?(identidad)
+          fila.merge!(
+            fuente: identidad[0], evento: identidad[1], rol: identidad[2],
+            plantilla_key: identidad[3], plantilla_version: identidad[4], cuenta_contable_id: nil
+          )
         elsif tipo == 'cuenta_contable'
           cuenta_id = Integer(item[:cuenta_contable_id].to_s, 10)
-          fila.merge!(cuenta_contable_id: cuenta_id, fuente: nil, evento: nil, rol: nil)
+          fila.merge!(cuenta_contable_id: cuenta_id, fuente: nil, evento: nil, rol: nil, plantilla_key: nil, plantilla_version: nil)
         else
           raise ErrorOperacion, 'selector_tipo debe ser evento o cuenta_contable.'
         end
@@ -227,9 +236,9 @@ module Contabilidad
         end
         fila
       rescue ArgumentError, TypeError
-        raise ErrorOperacion, "El orden o la cuenta de la regla #{index + 1} no es válido."
+        raise ErrorOperacion, "El orden, la cuenta o la versión de plantilla de la regla #{index + 1} no es válido."
       end
-      raise ErrorOperacion, 'No se permiten selectores repetidos ni órdenes duplicados en una versión.' unless filas.map { |fila| [fila[:selector_tipo], fila[:fuente], fila[:evento], fila[:rol], fila[:cuenta_contable_id]] }.uniq.length == filas.length && filas.map { |fila| fila[:orden] }.uniq.length == filas.length
+      raise ErrorOperacion, 'No se permiten selectores repetidos ni órdenes duplicados en una versión.' unless filas.map { |fila| [fila[:selector_tipo], fila[:fuente], fila[:evento], fila[:rol], fila[:plantilla_key], fila[:plantilla_version], fila[:cuenta_contable_id]] }.uniq.length == filas.length && filas.map { |fila| fila[:orden] }.uniq.length == filas.length
       filas
     end
 
@@ -263,9 +272,12 @@ module Contabilidad
         plantilla.lineas_plantillas_asientos_automaticos.filter_map do |linea|
           rol = linea.rol_contable_semantico(evento)
           next if rol.blank?
-          { fuente: fuente, evento: evento, rol: rol, etiqueta: [fuente, evento, rol].map { |token| token.to_s.demodulize.underscore.humanize }.join(' · ') }
+          {
+            fuente: fuente, evento: evento, rol: rol, plantilla_key: key, plantilla_version: version,
+            etiqueta: [fuente, evento, rol, "#{key} v#{version}"].map { |token| token.to_s.demodulize.underscore.humanize }.join(' · ')
+          }
         end
-      end.uniq { |item| item.values_at(:fuente, :evento, :rol) }
+      end.uniq { |item| item.values_at(:fuente, :evento, :rol, :plantilla_key, :plantilla_version) }
     end
 
     def diagnosticos_completitud(configuracion)
@@ -282,6 +294,12 @@ module Contabilidad
         diagnostics << 'La base de resultado antes de impuestos no se puede calcular con las clasificaciones disponibles.' if base&.opcion == 'resultado_antes_impuestos'
         diagnostics << 'La base de resultado operativo no se calcula porque no existe una clasificación explícita disponible.' if base&.opcion == 'resultado_operativo'
         diagnostics << 'El reporte actual aún no calcula la base seleccionada por cuenta para otro resultado.' if base&.opcion == 'otro_resultado'
+      end
+      reglas_evento_legacy = configuracion.reglas_flujo_efectivo.any? do |regla|
+        regla.selector_tipo == 'evento' && (regla.plantilla_key.blank? || !regla.plantilla_version.to_i.positive?)
+      end
+      if reglas_evento_legacy
+        diagnostics << 'Hay reglas de evento legacy sin versión exacta de plantilla; reasígnelas en una nueva configuración antes de usarlas en el EFE.'
       end
       diagnostics
     end
@@ -447,6 +465,7 @@ module Contabilidad
         reglas: configuracion.reglas_flujo_efectivo.map do |fila|
           {
             selector_tipo: fila.selector_tipo, fuente: fila.fuente, evento: fila.evento, rol: fila.rol,
+            plantilla_key: fila.plantilla_key, plantilla_version: fila.plantilla_version,
             cuenta_contable_id: fila.cuenta_contable_id,
             cuenta_contable: fila.cuenta_contable && serializar_cuenta(fila.cuenta_contable),
             actividad: fila.actividad, rubro: fila.rubro, orden: fila.orden,

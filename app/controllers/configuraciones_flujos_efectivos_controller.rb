@@ -57,7 +57,7 @@ class ConfiguracionesFlujosEfectivosController < ApplicationController
       :vigente_desde, :motivo, :metodo,
       cuentas: %i[cuenta_contable_id clasificacion restringida],
       politicas: %i[politica opcion etiqueta cuenta_contable_id],
-      reglas: %i[selector_tipo fuente evento rol cuenta_contable_id actividad rubro orden ajuste_indirecto]
+      reglas: %i[selector_tipo fuente evento rol plantilla_key plantilla_version cuenta_contable_id actividad rubro orden ajuste_indirecto]
     )
   end
 
