@@ -59,11 +59,13 @@ module Contabilidad
         cuentas = validar_cuentas!(ids_cuentas_efectivo + ids_cuentas_reglas + ids_bases_nominales)
         validar_tipo_cuenta!(cuentas, ids_cuentas_efectivo, 'R', 'Las cuentas de efectivo y equivalentes deben ser reales (tipo R) y auxiliares.')
         validar_tipos_cuenta!(cuentas, ids_cuentas_reglas, %w[R N], 'Las cuentas de ajuste indirecto deben ser reales o nominales y auxiliares.')
+        validar_clases_ajuste!(reglas, cuentas, ids_cuentas_efectivo)
         validar_tipo_cuenta!(cuentas, ids_bases_nominales, 'N', 'La cuenta base de otro_resultado debe ser nominal (tipo N) y auxiliar.')
         raise ErrorOperacion, 'Una cuenta de efectivo o equivalente no puede usarse también como ajuste indirecto.' if (ids_cuentas_efectivo & ids_cuentas_reglas).any?
         raise ErrorOperacion, 'La cuenta base de otro_resultado no puede repetirse como ajuste indirecto.' if (ids_bases_nominales & ids_cuentas_reglas).any?
         cuentas_seleccionadas = (ids_cuentas_efectivo + ids_cuentas_reglas + ids_bases_nominales).uniq.index_with { |id| cuentas.fetch(id) }
         validar_no_duplicar_ancestros!(cuentas_seleccionadas)
+        validar_asociaciones_indirectas!(metodo, politicas, reglas)
 
         configuracion = ::ConfiguracionFlujoEfectivo.new(
           version: (ultima&.version || 0) + 1,
@@ -182,6 +184,28 @@ module Contabilidad
         opcion = item[:opcion].to_s
         raise ErrorOperacion, "La opción #{opcion} no es válida para #{politica}." unless PoliticaFlujoEfectivo::OPCIONES.fetch(politica, []).include?(opcion)
         cuenta_id = item[:cuenta_contable_id].presence&.to_i
+        tratamiento_base = item[:tratamiento_base].presence
+        sin_cuenta_devengada = item.key?(:sin_cuenta_devengada) ? item[:sin_cuenta_devengada] : nil
+        confirma_sin_impacto_resultado = item.key?(:confirma_sin_impacto_resultado) ? item[:confirma_sin_impacto_resultado] : nil
+        if PoliticaFlujoEfectivo::CLASIFICABLES.include?(politica)
+          if metodo == 'directo' && (tratamiento_base.present? || !sin_cuenta_devengada.nil? || !confirma_sin_impacto_resultado.nil?)
+            raise ErrorOperacion, 'tratamiento_base, sin_cuenta_devengada y confirma_sin_impacto_resultado solo aplican al método indirecto.'
+          end
+          if tratamiento_base.present? && !PoliticaFlujoEfectivo::TRATAMIENTOS_BASE.include?(tratamiento_base)
+            raise ErrorOperacion, "El tratamiento base de #{politica} no es válido."
+          end
+          unless sin_cuenta_devengada.nil? || [true, false].include?(sin_cuenta_devengada)
+            raise ErrorOperacion, "sin_cuenta_devengada de #{politica} debe ser booleano."
+          end
+          unless confirma_sin_impacto_resultado.nil? || [true, false].include?(confirma_sin_impacto_resultado)
+            raise ErrorOperacion, "confirma_sin_impacto_resultado de #{politica} debe ser booleano."
+          end
+          if tratamiento_base != 'no_incluido_en_resultado' && !confirma_sin_impacto_resultado.nil?
+            raise ErrorOperacion, "confirma_sin_impacto_resultado solo aplica cuando #{politica} usa no_incluido_en_resultado."
+          end
+        elsif tratamiento_base.present? || !sin_cuenta_devengada.nil? || !confirma_sin_impacto_resultado.nil?
+          raise ErrorOperacion, 'tratamiento_base, sin_cuenta_devengada y confirma_sin_impacto_resultado solo aplican a políticas de intereses y dividendos.'
+        end
         if politica == 'base_ajuste_indirecto'
           raise ErrorOperacion, 'La política base_ajuste_indirecto solo aplica al método indirecto.' if metodo == 'directo'
           if opcion == 'otro_resultado'
@@ -190,7 +214,10 @@ module Contabilidad
         elsif item[:etiqueta].present? || cuenta_id.present?
           raise ErrorOperacion, 'etiqueta y cuenta_contable_id solo aplican a base_ajuste_indirecto/otro_resultado.'
         end
-        { politica: politica, opcion: opcion, etiqueta: item[:etiqueta].to_s.strip.presence, cuenta_contable_id: cuenta_id }
+        { politica: politica, opcion: opcion, etiqueta: item[:etiqueta].to_s.strip.presence,
+          cuenta_contable_id: cuenta_id, tratamiento_base: tratamiento_base,
+          sin_cuenta_devengada: sin_cuenta_devengada,
+          confirma_sin_impacto_resultado: confirma_sin_impacto_resultado }
       end
       ids = filas.map { |fila| fila[:politica] }
       extra = ids - POLITICAS_REQUERIDAS
@@ -208,16 +235,23 @@ module Contabilidad
         item = raw.respond_to?(:to_h) ? raw.to_h.symbolize_keys : nil
         raise ErrorOperacion, "La regla #{index + 1} no es válida." unless item
         tipo = item[:selector_tipo].to_s
+        actividad = item[:actividad].to_s
         politica_key = item[:politica_key].presence
-        if politica_key.present?
+        if politica_key.present? && %w[evento manual].include?(tipo)
           raise ErrorOperacion, "La política vinculada de la regla #{index + 1} no es válida." unless PoliticaFlujoEfectivo::CLASIFICABLES.include?(politica_key)
           raise ErrorOperacion, 'Las políticas de intereses/dividendos solo se pueden vincular a reglas de evento o manuales.' unless %w[evento manual].include?(tipo)
           politica = politicas.find { |fila| fila[:politica] == politica_key }
           raise ErrorOperacion, "La política #{politica_key} debe existir en el mismo snapshot." unless politica
           raise ErrorOperacion, "La política #{politica_key} debe tener una opción de operación, inversión o financiamiento." unless %w[operacion inversion financiamiento].include?(politica[:opcion])
-          actividad = item[:actividad].to_s
-        else
-          actividad = item[:actividad].to_s
+        elsif politica_key.present? && tipo == 'cuenta_contable'
+          raise ErrorOperacion, 'La política vinculada de la regla de cuenta no es válida.' unless PoliticaFlujoEfectivo::CLASIFICABLES.include?(politica_key)
+          unless %w[reclasificacion_politica saldo_devengado_politica].include?(item[:clase_ajuste].to_s)
+            raise ErrorOperacion, 'politica_key solo aplica a reclasificacion_politica o saldo_devengado_politica.'
+          end
+          politica = politicas.find { |fila| fila[:politica] == politica_key }
+          raise ErrorOperacion, "La política #{politica_key} debe existir en el mismo snapshot." unless politica
+        elsif politica_key.present?
+          raise ErrorOperacion, 'politica_key no aplica a este selector.'
         end
         raise ErrorOperacion, "La actividad de la regla #{index + 1} no es válida." unless ReglaFlujoEfectivo::ACTIVIDADES.include?(actividad)
         orden = Integer(item[:orden].to_s, 10)
@@ -225,9 +259,12 @@ module Contabilidad
         fila = {
           selector_tipo: tipo, actividad: actividad, rubro: item[:rubro].to_s.strip,
           orden: orden, ajuste_indirecto: item[:ajuste_indirecto].presence,
-          politica_key: politica_key
+          politica_key: politica_key, clase_ajuste: item[:clase_ajuste].presence,
+          cuenta_dedicada: item[:cuenta_dedicada], actividad_destino: item[:actividad_destino].presence
         }
         if tipo == 'evento'
+          raise ErrorOperacion, 'clase_ajuste solo aplica a reglas por cuenta del método indirecto.' if fila[:clase_ajuste].present?
+          raise ErrorOperacion, 'actividad_destino solo aplica a reclasificacion_no_operativa por cuenta.' if fila[:actividad_destino].present?
           version = Integer(item[:plantilla_version].to_s, 10)
           identidad = [item[:fuente].to_s, item[:evento].to_s, item[:rol].to_s, item[:plantilla_key].to_s, version]
           raise ErrorOperacion, 'La regla usa una identidad fuente/evento/rol/plantilla/versión inexistente; elija una opción exacta del catálogo.' unless selectores.include?(identidad)
@@ -239,6 +276,8 @@ module Contabilidad
           cuenta_id = Integer(item[:cuenta_contable_id].to_s, 10)
           fila.merge!(cuenta_contable_id: cuenta_id, fuente: nil, evento: nil, rol: nil, plantilla_key: nil, plantilla_version: nil)
         elsif tipo == 'manual'
+          raise ErrorOperacion, 'clase_ajuste solo aplica a reglas por cuenta del método indirecto.' if fila[:clase_ajuste].present?
+          raise ErrorOperacion, 'actividad_destino solo aplica a reclasificacion_no_operativa por cuenta.' if fila[:actividad_destino].present?
           raise ErrorOperacion, 'Una regla manual no admite cuenta, identidad automática ni ajuste indirecto.' if
             %i[cuenta_contable_id fuente evento rol plantilla_key plantilla_version ajuste_indirecto].any? { |campo| item[campo].present? }
           raise ErrorOperacion, 'Las reglas manuales no pueden ser transferencias internas.' if actividad == 'transferencia_interna'
@@ -249,17 +288,18 @@ module Contabilidad
         raise ErrorOperacion, 'El rubro es obligatorio y no puede superar 100 caracteres.' if fila[:rubro].blank? || fila[:rubro].length > 100
         if metodo == 'directo'
           raise ErrorOperacion, 'El método directo solo admite reglas de evento o manuales.' unless %w[evento manual].include?(tipo)
+          raise ErrorOperacion, 'clase_ajuste solo aplica al método indirecto.' if fila[:clase_ajuste].present?
         elsif metodo == 'indirecto'
           if actividad == 'operacion'
             if tipo == 'cuenta_contable'
-              raise ErrorOperacion, 'El ajuste operativo indirecto por cuenta requiere un ajuste de signo explícito.' unless ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(fila[:ajuste_indirecto])
-          elsif tipo == 'evento'
+              validar_regla_ajuste_normalizada!(fila, politicas, index)
+            elsif tipo == 'evento'
               raise ErrorOperacion, 'La regla de evento operativo indirecta clasifica efectivo y no admite ajuste de signo.' if fila[:ajuste_indirecto].present?
-          else
-            raise ErrorOperacion, 'La clasificación manual indirecta no admite ajuste de signo.' if fila[:ajuste_indirecto].present?
+            else
+              raise ErrorOperacion, 'La clasificación manual indirecta no admite ajuste de signo.' if fila[:ajuste_indirecto].present?
             end
           else
-          raise ErrorOperacion, 'Inversión, financiamiento y transferencias propias requieren reglas de evento o manuales sin ajuste de signo.' unless %w[evento manual].include?(tipo) && fila[:ajuste_indirecto].blank?
+            raise ErrorOperacion, 'Inversión, financiamiento y transferencias propias requieren reglas de evento o manuales sin ajuste de signo.' unless %w[evento manual].include?(tipo) && fila[:ajuste_indirecto].blank?
           end
         end
         if actividad == 'transferencia_interna' && tipo == 'manual'
@@ -283,6 +323,72 @@ module Contabilidad
       filas
     end
 
+    def validar_regla_ajuste_normalizada!(fila, politicas, index)
+      clase = fila[:clase_ajuste]
+      raise ErrorOperacion, "La clase de ajuste de la regla #{index + 1} es obligatoria." unless ReglaFlujoEfectivo::CLASES_AJUSTE.include?(clase)
+      signo = fila[:ajuste_indirecto]
+      case clase
+      when 'capital_trabajo', 'partida_no_monetaria'
+        raise ErrorOperacion, "La regla #{index + 1} requiere mantener_signo o invertir_signo." unless %w[mantener_signo invertir_signo].include?(signo)
+        raise ErrorOperacion, "La regla #{index + 1} no admite politica_key." if fila[:politica_key].present?
+      when 'sin_ajuste', 'saldo_devengado_politica'
+        raise ErrorOperacion, "La regla #{index + 1} requiere ajuste_indirecto=sin_ajuste." unless signo == 'sin_ajuste'
+      when 'reclasificacion_politica'
+        raise ErrorOperacion, "La regla #{index + 1} de reclasificación requiere una política incluida en resultado." unless
+          fila[:politica_key].present? && politicas.find { |item| item[:politica] == fila[:politica_key] }&.dig(:tratamiento_base) == 'incluido_en_resultado'
+        raise ErrorOperacion, "La regla #{index + 1} de reclasificación no admite ajuste_indirecto." if signo.present?
+      when 'reclasificacion_no_operativa'
+        raise ErrorOperacion, "La regla #{index + 1} requiere actividad_destino inversion o financiamiento." unless ReglaFlujoEfectivo::ACTIVIDADES_DESTINO.include?(fila[:actividad_destino])
+        raise ErrorOperacion, "La regla #{index + 1} de reclasificación no admite política ni ajuste_indirecto." if fila[:politica_key].present? || signo.present?
+      end
+      dedicated_required = %w[partida_no_monetaria reclasificacion_politica saldo_devengado_politica reclasificacion_no_operativa].include?(clase)
+      if dedicated_required && fila[:cuenta_dedicada] != true
+        raise ErrorOperacion, "La regla #{index + 1} requiere confirmar cuenta_dedicada=true."
+      end
+      if !dedicated_required && !fila[:cuenta_dedicada].nil?
+        raise ErrorOperacion, "La regla #{index + 1} no admite cuenta_dedicada para esta clase."
+      end
+      if clase != 'reclasificacion_no_operativa' && fila[:actividad_destino].present?
+        raise ErrorOperacion, "La regla #{index + 1} solo admite actividad_destino para reclasificacion_no_operativa."
+      end
+    end
+
+    def validar_clases_ajuste!(reglas, cuentas, cuentas_efectivo_ids)
+      reglas.select { |fila| fila[:selector_tipo] == 'cuenta_contable' }.each do |fila|
+        cuenta = cuentas.fetch(fila[:cuenta_contable_id])
+        clase = fila[:clase_ajuste]
+        next if clase.blank? # Publicaciones parciales se conservan y quedan incompletas.
+        raise ErrorOperacion, "La cuenta #{cuenta.codigo} no puede ser efectivo y ajuste indirecto." if cuentas_efectivo_ids.include?(cuenta.id)
+        if clase == 'capital_trabajo' && cuenta.tipo != 'R'
+          raise ErrorOperacion, "Capital de trabajo requiere una cuenta real R (cuenta #{cuenta.codigo})."
+        end
+        if %w[reclasificacion_politica reclasificacion_no_operativa].include?(clase) && cuenta.tipo != 'N'
+          raise ErrorOperacion, "La reclasificación requiere una cuenta nominal N (cuenta #{cuenta.codigo})."
+        end
+        if clase == 'saldo_devengado_politica' && cuenta.tipo != 'R'
+          raise ErrorOperacion, "El saldo devengado de intereses/dividendos requiere una cuenta real R (cuenta #{cuenta.codigo})."
+        end
+      end
+    end
+
+    def validar_asociaciones_indirectas!(metodo, politicas, reglas)
+      return unless metodo == 'indirecto'
+
+      PoliticaFlujoEfectivo::CLASIFICABLES.each do |key|
+        politica = politicas.find { |item| item[:politica] == key }
+        next unless politica
+        vinculadas = reglas.select { |regla| regla[:politica_key] == key }
+        cuentas_resultado = vinculadas.select { |regla| regla[:clase_ajuste] == 'reclasificacion_politica' }
+        cuentas_devengadas = vinculadas.select { |regla| regla[:clase_ajuste] == 'saldo_devengado_politica' }
+        if politica[:tratamiento_base] == 'no_incluido_en_resultado' && cuentas_resultado.any?
+          raise ErrorOperacion, "#{key} está declarada no incluida en resultado y no puede tener cuentas N de reclasificación."
+        end
+        if politica[:sin_cuenta_devengada] == true && cuentas_devengadas.any?
+          raise ErrorOperacion, "#{key} declara que no tiene cuenta devengada y no puede vincular cuentas R."
+        end
+      end
+    end
+
     def opciones_catalogo
       {
         metodos: [{ value: 'directo', label: 'Directo' }, { value: 'indirecto', label: 'Indirecto' }],
@@ -295,6 +401,44 @@ module Contabilidad
         end,
         tipos_selector: %w[evento cuenta_contable manual],
         ajustes_indirectos: ReglaFlujoEfectivo::AJUSTES_INDIRECTOS,
+        clases_ajuste_indirecto: [
+          { value: 'capital_trabajo', label: 'Capital de trabajo', tipos_cuenta: ['R'], requiere_signo: true,
+            ayuda: 'Ajusta el cambio de una cuenta real de operación; la regla define cómo tratar débito menos crédito.',
+            ejemplo: 'Un aumento de cuentas por cobrar suele reducir el efectivo operativo y se configura con invertir_signo.' },
+          { value: 'partida_no_monetaria', label: 'Partida no monetaria', tipos_cuenta: %w[R N], requiere_signo: true, requiere_cuenta_dedicada: true,
+            ayuda: 'Ajusta movimientos de un auxiliar usado exclusivamente para la partida no monetaria declarada.',
+            ejemplo: 'La depreciación acumulada o el gasto de depreciación requiere un auxiliar dedicado y el signo que corresponda.' },
+          { value: 'reclasificacion_politica', label: 'Reclasificación de interés o dividendo', tipos_cuenta: ['N'], requiere_signo: false, requiere_politica: true, requiere_cuenta_dedicada: true,
+            ayuda: 'Revierte del resultado neto el impacto de una cuenta nominal dedicada a la política vinculada.',
+            ejemplo: 'Si un gasto de intereses redujo el resultado en 100, el reporte suma 100 al resultado base y presenta el pago real según la política.' },
+          { value: 'reclasificacion_no_operativa', label: 'Ganancia o pérdida de inversión/financiamiento', tipos_cuenta: ['N'], requiere_signo: false, requiere_actividad_destino: true, requiere_cuenta_dedicada: true,
+            ayuda: 'Revierte del resultado neto el impacto de una cuenta nominal dedicada a ganancias o pérdidas asociadas a inversión o financiamiento. No clasifica ni suma el efectivo.',
+            ejemplo: 'Si una ganancia por venta de un activo aumentó el resultado en 100, el reporte resta 100 del flujo operativo; el efectivo recibido se clasifica aparte con la regla exacta de la línea de banco.' },
+          { value: 'saldo_devengado_politica', label: 'Saldo devengado por cobrar/pagar', tipos_cuenta: ['R'], requiere_signo: false, requiere_politica: true, requiere_cuenta_dedicada: true,
+            ayuda: 'Excluye esta cuenta por cobrar/pagar de los ajustes generales; el efectivo real se toma de la línea cash asociada a la política.',
+            ejemplo: 'Un aumento de intereses por pagar no se suma como capital de trabajo cuando los intereses pagados se presentan por su cash real.' },
+          { value: 'sin_ajuste', label: 'Sin ajuste', tipos_cuenta: %w[R N], requiere_signo: false,
+            ayuda: 'Declara explícitamente que este auxiliar no aporta ajuste al método indirecto.',
+            ejemplo: 'Una cuenta con actividad que ya queda reflejada en la base puede marcarse sin ajuste.' }
+        ],
+        tratamientos_base: [
+          { value: 'incluido_en_resultado', label: 'Incluido en el resultado neto',
+            ayuda: 'El interés o dividendo ya afectó el resultado neto usado como base. El método indirecto revierte ese impacto de la cuenta nominal y presenta el efectivo real según la actividad elegida.',
+            ejemplo: 'Un gasto de intereses de 100 reduce el resultado; el reporte suma 100 y presenta el pago efectivo en operación, inversión o financiamiento según su política.' },
+          { value: 'no_incluido_en_resultado', label: 'No incluido en el resultado neto',
+            ayuda: 'Seleccione solo si el concepto no afectó el resultado neto. Debe confirmar que no existe una partida nominal N de esta política que requiera reclasificación.',
+            ejemplo: 'Si el interés recibido de 80 se registró directamente contra efectivo y no pasó por ingresos, confirme que no hay cuenta N de interés que el reporte deba revertir; el efectivo real se presenta en la actividad elegida.' }
+        ],
+        confirmacion_sin_impacto_resultado: {
+          field: 'confirma_sin_impacto_resultado',
+          requerida_cuando: { tratamiento_base: 'no_incluido_en_resultado' },
+          label: 'Confirmo que no hay impacto en el resultado neto ni cuenta nominal que reclasificar',
+          ayuda: 'La confirmación es necesaria porque el resultado neto suma todas las cuentas nominales. Si existe una cuenta N del concepto, seleccione incluido en resultado y vincule la cuenta para su reverso.',
+          ejemplo: 'Marque sí solo cuando el interés o dividendo se registró sin afectar ingresos o gastos del resultado.'
+        },
+        actividades_destino_reclasificacion: ReglaFlujoEfectivo::ACTIVIDADES_DESTINO.map do |value|
+          { value: value, label: value.humanize }
+        end,
         bases_ajuste_indirecto: [
           { value: 'resultado_neto', label: 'Resultado neto', disponible: true },
           { value: 'resultado_antes_impuestos', label: 'Resultado antes de impuestos', disponible: false, motivo: 'No existe clasificación explícita para calcular esta base.' },
@@ -338,6 +482,35 @@ module Contabilidad
         diagnostics << 'La base de resultado antes de impuestos no se puede calcular con las clasificaciones disponibles.' if base&.opcion == 'resultado_antes_impuestos'
         diagnostics << 'La base de resultado operativo no se calcula porque no existe una clasificación explícita disponible.' if base&.opcion == 'resultado_operativo'
         diagnostics << 'El reporte actual aún no calcula la base seleccionada por cuenta para otro resultado.' if base&.opcion == 'otro_resultado'
+        diagnostics << 'La única base indirecta disponible es resultado_neto.' if base && base.opcion != 'resultado_neto'
+        PoliticaFlujoEfectivo::CLASIFICABLES.each do |key|
+          politica = politicas[key]
+          next unless politica
+          diagnostics << "Seleccione tratamiento_base y sin_cuenta_devengada para #{key}." if politica.tratamiento_base.blank? || politica.sin_cuenta_devengada.nil?
+          reglas_vinculadas = configuracion.reglas_flujo_efectivo.select { |regla| regla.politica_key == key }
+          if politica.tratamiento_base == 'incluido_en_resultado' && reglas_vinculadas.none? { |regla| regla.clase_ajuste == 'reclasificacion_politica' }
+            diagnostics << "Vincule al menos una cuenta nominal de resultado a #{key}."
+          end
+          if politica.tratamiento_base == 'no_incluido_en_resultado' && reglas_vinculadas.any? { |regla| regla.clase_ajuste == 'reclasificacion_politica' }
+            diagnostics << "#{key} está marcada no_incluida, pero tiene cuentas de reclasificación vinculadas."
+          end
+          if politica.tratamiento_base == 'no_incluido_en_resultado' && politica.confirma_sin_impacto_resultado != true
+            diagnostics << "Confirme que #{key} no tiene impacto en el resultado neto ni una cuenta nominal que reclasificar."
+          end
+          if politica.sin_cuenta_devengada == false && reglas_vinculadas.none? { |regla| regla.clase_ajuste == 'saldo_devengado_politica' }
+            diagnostics << "Vincule las cuentas reales por cobrar/pagar de #{key}, o confirme que no tiene cuenta devengada."
+          end
+          if politica.sin_cuenta_devengada == true && reglas_vinculadas.any? { |regla| regla.clase_ajuste == 'saldo_devengado_politica' }
+            diagnostics << "#{key} confirma que no tiene cuenta devengada, pero hay cuentas vinculadas."
+          end
+        end
+        reglas_ajuste = configuracion.reglas_flujo_efectivo.select { |regla| regla.selector_tipo == 'cuenta_contable' }
+        diagnostics << 'Cada regla por cuenta requiere una clase de ajuste indirecto.' if reglas_ajuste.any? { |regla| regla.clase_ajuste.blank? }
+        diagnostics << 'La política de partidas_no_monetarias excluir_del_estado no está disponible para cálculo.' if politicas['partidas_no_monetarias']&.opcion == 'excluir_del_estado'
+        diagnostics << 'Las reglas de partidas no monetarias, reclasificación y saldo devengado requieren cuenta_dedicada=true.' if
+          configuracion.reglas_flujo_efectivo.any? { |regla| %w[partida_no_monetaria reclasificacion_politica saldo_devengado_politica reclasificacion_no_operativa].include?(regla.clase_ajuste) && regla.cuenta_dedicada != true }
+        diagnostics << 'Las reglas reclasificacion_no_operativa requieren actividad_destino inversion o financiamiento.' if
+          configuracion.reglas_flujo_efectivo.any? { |regla| regla.clase_ajuste == 'reclasificacion_no_operativa' && !ReglaFlujoEfectivo::ACTIVIDADES_DESTINO.include?(regla.actividad_destino) }
       end
       reglas_evento_legacy = configuracion.reglas_flujo_efectivo.any? do |regla|
         regla.selector_tipo == 'evento' && (regla.plantilla_key.blank? || !regla.plantilla_version.to_i.positive?)
@@ -360,11 +533,11 @@ module Contabilidad
     end
 
     def habilita_efe_oficial?(configuracion)
-      configuracion&.metodo == 'directo' && diagnosticos_completitud(configuracion).empty?
+      %w[directo indirecto].include?(configuracion&.metodo) && diagnosticos_completitud(configuracion).empty?
     end
 
     def actividad_regla_efectiva(regla, politicas_por_key)
-      return regla.actividad if regla.politica_key.blank?
+      return regla.actividad if regla.selector_tipo == 'cuenta_contable' || regla.politica_key.blank?
 
       politicas_por_key[regla.politica_key]&.opcion
     end
@@ -520,7 +693,7 @@ module Contabilidad
         diagnosticos: diagnosticos_completitud(configuracion),
         completitud_estructural: { completa: diagnosticos_completitud(configuracion).empty?, diagnosticos: diagnosticos_completitud(configuracion) },
         cobertura_rango: { estado: 'pendiente', mensaje: 'La cobertura exacta por movimiento se consulta en GET /reportes_contables/estado_flujo_efectivo/cobertura.' },
-        habilita_efe_oficial: false,
+        habilita_efe_oficial: %w[directo indirecto].include?(configuracion.metodo) && diagnosticos_completitud(configuracion).empty?,
         cuentas: configuracion.cuentas_efectivo_configuradas.map do |fila|
           {
             cuenta_contable_id: fila.cuenta_contable_id,
@@ -532,6 +705,8 @@ module Contabilidad
         politicas: configuracion.politicas_flujo_efectivo.map do |fila|
           {
             politica: fila.politica, opcion: fila.opcion, etiqueta: fila.etiqueta,
+            tratamiento_base: fila.tratamiento_base, sin_cuenta_devengada: fila.sin_cuenta_devengada,
+            confirma_sin_impacto_resultado: fila.confirma_sin_impacto_resultado,
             cuenta_contable_id: fila.cuenta_contable_id,
             cuenta_contable: fila.cuenta_contable && serializar_cuenta(fila.cuenta_contable)
           }
@@ -546,8 +721,9 @@ module Contabilidad
             cuenta_contable_id: fila.cuenta_contable_id,
             cuenta_contable: fila.cuenta_contable && serializar_cuenta(fila.cuenta_contable),
             actividad: fila.actividad, actividad_efectiva: actividad_regla_efectiva(fila, politicas_por_key),
-            politica_key: fila.politica_key, rubro: fila.rubro, orden: fila.orden,
-            ajuste_indirecto: fila.ajuste_indirecto
+            politica_key: fila.politica_key, clase_ajuste: fila.clase_ajuste, cuenta_dedicada: fila.cuenta_dedicada,
+            actividad_destino: fila.actividad_destino,
+            rubro: fila.rubro, orden: fila.orden, ajuste_indirecto: fila.ajuste_indirecto
           }
         end,
         cuentas_efectivo: configuracion.cuentas_efectivo_configuradas.map do |fila|

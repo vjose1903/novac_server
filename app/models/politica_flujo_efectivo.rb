@@ -16,13 +16,18 @@ class PoliticaFlujoEfectivo < ApplicationRecord
     'base_ajuste_indirecto' => %w[resultado_neto resultado_antes_impuestos resultado_operativo otro_resultado]
   }.freeze
   CLASIFICABLES = %w[intereses_recibidos intereses_pagados dividendos_recibidos dividendos_pagados].freeze
+  TRATAMIENTOS_BASE = %w[incluido_en_resultado no_incluido_en_resultado].freeze
   REQUERIDAS = OPCIONES.keys.freeze
 
   validates :politica, inclusion: { in: OPCIONES.keys }, uniqueness: { scope: :configuracion_flujo_efectivo_id }
   validates :opcion, inclusion: { in: ->(record) { OPCIONES.fetch(record.politica, []) } }
   validates :etiqueta, length: { maximum: 100 }
+  validates :tratamiento_base, inclusion: { in: TRATAMIENTOS_BASE }, allow_nil: true
+  validates :sin_cuenta_devengada, inclusion: { in: [true, false] }, allow_nil: true
+  validates :confirma_sin_impacto_resultado, inclusion: { in: [true, false] }, allow_nil: true
   validate :opcion_es_computable
   validate :base_otro_resultado_completa
+  validate :tratamiento_base_solo_en_indirecto
   validate :solo_admitir_durante_publicacion
   before_update :inmutable
   before_destroy :inmutable
@@ -40,6 +45,22 @@ class PoliticaFlujoEfectivo < ApplicationRecord
     return unless politica == 'base_ajuste_indirecto' && opcion == 'otro_resultado'
     errors.add(:etiqueta, 'es obligatoria para identificar el resultado configurado.') if etiqueta.blank?
     errors.add(:cuenta_contable, 'debe ser una cuenta nominal (tipo N), auxiliar y activa.') unless cuenta_contable&.estado? && !cuenta_contable.is_control && cuenta_contable.tipo == 'N'
+  end
+
+  def tratamiento_base_solo_en_indirecto
+    if CLASIFICABLES.include?(politica)
+      if configuracion_flujo_efectivo&.metodo == 'directo' && (tratamiento_base.present? || !sin_cuenta_devengada.nil? || !confirma_sin_impacto_resultado.nil?)
+        errors.add(:tratamiento_base, 'solo aplica al método indirecto.')
+      end
+      if tratamiento_base != 'no_incluido_en_resultado' && !confirma_sin_impacto_resultado.nil?
+        errors.add(:confirma_sin_impacto_resultado, 'solo aplica cuando tratamiento_base es no_incluido_en_resultado.')
+      end
+      return
+    end
+
+    errors.add(:tratamiento_base, 'solo aplica a políticas de intereses y dividendos.') if tratamiento_base.present?
+    errors.add(:sin_cuenta_devengada, 'solo aplica a políticas de intereses y dividendos.') unless sin_cuenta_devengada.nil?
+    errors.add(:confirma_sin_impacto_resultado, 'solo aplica a políticas de intereses y dividendos.') unless confirma_sin_impacto_resultado.nil?
   end
 
   def inmutable

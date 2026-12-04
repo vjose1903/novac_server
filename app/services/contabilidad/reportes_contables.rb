@@ -459,8 +459,8 @@ module Contabilidad
         base = politicas['base_ajuste_indirecto']
         if configuracion.metodo == 'indirecto' && base.nil?
           bloqueos << { codigo: 'base_indirecta_ausente', mensaje: 'El método indirecto requiere una base explícita.' }
-        elsif configuracion.metodo == 'indirecto' && %w[resultado_antes_impuestos resultado_operativo otro_resultado].include?(base&.opcion)
-          bloqueos << { codigo: 'base_indirecta_no_calculable', mensaje: 'La base indirecta seleccionada todavía no tiene un cálculo verificable.', opcion: base.opcion }
+        elsif configuracion.metodo == 'indirecto' && base&.opcion != 'resultado_neto'
+          bloqueos << { codigo: 'base_indirecta_no_calculable', mensaje: 'La única base indirecta disponible es resultado_neto.', opcion: base&.opcion }
         end
 
         politica_fx = politicas['moneda_extranjera']
@@ -471,10 +471,10 @@ module Contabilidad
             opcion: politica_fx.opcion
           }
         end
-        if configuracion.metodo == 'indirecto' && politicas['partidas_no_monetarias']
+        if configuracion.metodo == 'indirecto' && politicas['partidas_no_monetarias']&.opcion == 'excluir_del_estado'
           bloqueos << {
-            codigo: 'partidas_no_monetarias_no_verificables',
-            mensaje: 'El sistema todavía no identifica todas las partidas no monetarias de forma uniforme para verificar la política y sus efectos.'
+            codigo: 'partidas_no_monetarias_no_soportadas',
+            mensaje: 'La opción excluir_del_estado no tiene un alcance calculable ni una presentación verificable.'
           }
         end
         politica_restringido = politicas['efectivo_restringido']&.opcion
@@ -525,7 +525,7 @@ module Contabilidad
             mensaje: 'El método directo solo admite reglas de evento; las reglas por cuenta son ajustes del método indirecto.'
           }
         end
-        if configuracion.metodo == 'indirecto' && reglas_ajuste.any? { |regla| actividad_regla_efectiva(regla, politicas) != 'operacion' }
+        if configuracion.metodo == 'indirecto' && reglas_ajuste.any? { |regla| regla.actividad != 'operacion' }
           bloqueos << {
             codigo: 'ajuste_indirecto_fuera_de_operacion',
             mensaje: 'Las reglas por cuenta solo pueden representar ajustes operativos; no clasifican movimientos de efectivo.'
@@ -542,17 +542,101 @@ module Contabilidad
             }
           end
           if configuracion.metodo == 'indirecto' && (
-            !ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(regla.ajuste_indirecto) ||
+            !ReglaFlujoEfectivo::CLASES_AJUSTE.include?(regla.clase_ajuste) ||
             cuentas_ids.include?(regla.cuenta_contable_id) ||
             regla.cuenta_contable_id == cuenta_base_indirecta_id
           )
             bloqueos << {
               codigo: 'regla_ajuste_indirecto_no_elegible',
-              mensaje: 'La regla por cuenta requiere tratamiento de signo y no puede reutilizar una cuenta de efectivo configurada ni la cuenta nominal usada como base.',
+              mensaje: 'La regla por cuenta requiere clase explícita y no puede reutilizar una cuenta de efectivo configurada ni la cuenta nominal usada como base.',
               regla_id: regla.id,
-              cuenta_contable_id: regla.cuenta_contable_id
+              cuenta_contable_id: regla.cuenta_contable_id,
+              clase_ajuste: regla.clase_ajuste
             }
           end
+          if configuracion.metodo == 'indirecto' && %w[partida_no_monetaria reclasificacion_politica saldo_devengado_politica reclasificacion_no_operativa].include?(regla.clase_ajuste) && regla.cuenta_dedicada != true
+            bloqueos << { codigo: 'cuenta_ajuste_no_dedicada', mensaje: 'La cuenta debe estar dedicada a la naturaleza o política declarada; las cuentas mezcladas requieren separación.', regla_id: regla.id, cuenta_contable_id: regla.cuenta_contable_id }
+          end
+          if configuracion.metodo == 'indirecto' && regla.clase_ajuste == 'capital_trabajo' && cuenta&.tipo != 'R'
+            bloqueos << { codigo: 'clase_ajuste_tipo_incompatible', mensaje: 'Capital de trabajo requiere una cuenta real R.', regla_id: regla.id, cuenta_contable_id: regla.cuenta_contable_id }
+          end
+          if configuracion.metodo == 'indirecto' && regla.clase_ajuste == 'reclasificacion_politica' && cuenta&.tipo != 'N'
+            bloqueos << { codigo: 'clase_ajuste_tipo_incompatible', mensaje: 'La reclasificación de políticas requiere una cuenta nominal N.', regla_id: regla.id, cuenta_contable_id: regla.cuenta_contable_id }
+          end
+          if configuracion.metodo == 'indirecto' && regla.clase_ajuste == 'saldo_devengado_politica' && cuenta&.tipo != 'R'
+            bloqueos << { codigo: 'clase_ajuste_tipo_incompatible', mensaje: 'El saldo devengado requiere una cuenta real R.', regla_id: regla.id, cuenta_contable_id: regla.cuenta_contable_id }
+          end
+          if configuracion.metodo == 'indirecto' && regla.clase_ajuste == 'reclasificacion_no_operativa' && cuenta&.tipo != 'N'
+            bloqueos << { codigo: 'clase_ajuste_tipo_incompatible', mensaje: 'La reclasificación no operativa requiere una cuenta nominal N.', regla_id: regla.id, cuenta_contable_id: regla.cuenta_contable_id }
+          end
+          if configuracion.metodo == 'indirecto'
+            politica_vinculada = politicas[regla.politica_key] if regla.politica_key.present?
+            ajuste_invalido = case regla.clase_ajuste
+            when 'capital_trabajo', 'partida_no_monetaria'
+              !%w[mantener_signo invertir_signo].include?(regla.ajuste_indirecto) || regla.politica_key.present?
+            when 'reclasificacion_politica'
+              regla.ajuste_indirecto.present? || politica_vinculada&.tratamiento_base != 'incluido_en_resultado'
+            when 'reclasificacion_no_operativa'
+              regla.ajuste_indirecto.present? || regla.politica_key.present? || !ReglaFlujoEfectivo::ACTIVIDADES_DESTINO.include?(regla.actividad_destino)
+            when 'saldo_devengado_politica'
+              regla.ajuste_indirecto != 'sin_ajuste' || politica_vinculada.blank? || politica_vinculada.sin_cuenta_devengada != false
+            when 'sin_ajuste'
+              regla.ajuste_indirecto != 'sin_ajuste' || regla.politica_key.present?
+            else
+              true
+            end
+            if ajuste_invalido
+              bloqueos << { codigo: 'clase_ajuste_configuracion_incompatible', mensaje: 'La clase de ajuste, el signo y la política vinculada no forman una combinación calculable en esta versión.', regla_id: regla.id, cuenta_contable_id: regla.cuenta_contable_id }
+            end
+          end
+        end
+
+        if configuracion.metodo == 'indirecto'
+          PoliticaFlujoEfectivo::CLASIFICABLES.each do |key|
+            politica = politicas[key]
+            next unless politica
+            vinculadas = reglas_ajuste.select { |regla| regla.politica_key == key }
+            reclasificaciones = vinculadas.select { |regla| regla.clase_ajuste == 'reclasificacion_politica' }
+            devengadas = vinculadas.select { |regla| regla.clase_ajuste == 'saldo_devengado_politica' }
+            if politica.tratamiento_base.blank? || politica.sin_cuenta_devengada.nil?
+              bloqueos << { codigo: 'politica_intereses_dividendos_incompleta', mensaje: 'La política requiere tratamiento explícito del resultado base y declaración de cuenta devengada.', politica_key: key }
+            elsif politica.tratamiento_base == 'incluido_en_resultado' && reclasificaciones.empty?
+              bloqueos << { codigo: 'cuentas_resultado_politica_ausentes', mensaje: 'Faltan cuentas nominales dedicadas para revertir del resultado los intereses/dividendos incluidos.', politica_key: key }
+            elsif politica.tratamiento_base == 'no_incluido_en_resultado' && reclasificaciones.any?
+              bloqueos << { codigo: 'cuentas_resultado_politica_incompatibles', mensaje: 'La política declara que no afecta resultado, pero tiene cuentas nominales de reclasificación.', politica_key: key, regla_ids: reclasificaciones.map(&:id) }
+            end
+            if politica.tratamiento_base == 'no_incluido_en_resultado' && politica.confirma_sin_impacto_resultado != true
+              bloqueos << { codigo: 'impacto_resultado_no_confirmado', mensaje: 'Confirme que la política no afectó el resultado neto y no tiene una cuenta nominal que requiera reclasificación.', politica_key: key }
+            end
+            if politica.sin_cuenta_devengada == false && devengadas.empty?
+              bloqueos << { codigo: 'cuenta_devengada_politica_ausente', mensaje: 'Declare cuentas reales dedicadas por cobrar/pagar o confirme que no existe una cuenta devengada.', politica_key: key }
+            elsif politica.sin_cuenta_devengada == true && devengadas.any?
+              bloqueos << { codigo: 'cuenta_devengada_politica_incompatible', mensaje: 'La política declara no tener cuenta devengada, pero hay cuentas vinculadas.', politica_key: key, regla_ids: devengadas.map(&:id) }
+            end
+          end
+          reglas_sin_clase = reglas_ajuste.select { |regla| regla.clase_ajuste.blank? }
+          if reglas_sin_clase.any?
+            bloqueos << { codigo: 'reglas_ajuste_indirecto_legacy', mensaje: 'Hay reglas por cuenta sin clase explícita; reasígnelas en un snapshot nuevo.', cantidad: reglas_sin_clase.length, regla_ids: reglas_sin_clase.map(&:id).first(100), muestra_truncada: reglas_sin_clase.length > 100 }
+          end
+        end
+      end
+
+      movimientos_cuentas_ajuste = configuracion&.metodo == 'indirecto' ? movimientos_cuentas_ajuste_efe(cuentas_ids, desde, hasta) : []
+      if configuracion&.metodo == 'indirecto'
+        reglas_por_cuenta = reglas.select { |regla| regla.selector_tipo == 'cuenta_contable' }.group_by(&:cuenta_contable_id)
+        sin_clase = movimientos_cuentas_ajuste.filter_map do |movimiento|
+          reglas_cuenta = reglas_por_cuenta[movimiento[:cuenta_contable_id]] || []
+          next if reglas_cuenta.one? && ReglaFlujoEfectivo::CLASES_AJUSTE.include?(reglas_cuenta.first.clase_ajuste)
+          movimiento
+        end
+        if sin_clase.any?
+          bloqueos << { codigo: 'cuentas_ajuste_sin_clasificar', mensaje: 'Hay auxiliares R/N con movimiento en el rango sin una única clase explícita de ajuste indirecto.', cantidad: sin_clase.length, ids_muestra: sin_clase.first(100).map { |fila| fila[:cuenta_contable_id] }, muestra_truncada: sin_clase.length > 100 }
+        end
+        sin_fecha_ajustes = movimientos_ajuste_sin_fecha_efe(cuentas_ids)
+        if sin_fecha_ajustes[:cantidad].positive?
+          bloqueos << { codigo: 'movimientos_ajuste_sin_fecha', mensaje: 'Hay movimientos GL validados en auxiliares R/N de ajuste sin fecha equivalente; no se pueden asignar con seguridad al rango.',
+            cantidad: sin_fecha_ajustes[:cantidad], ids_muestra: sin_fecha_ajustes[:ids_muestra],
+            identidades_muestra: sin_fecha_ajustes[:identidades_muestra], muestra_truncada: sin_fecha_ajustes[:muestra_truncada] }
         end
       end
 
@@ -706,6 +790,8 @@ module Contabilidad
           rol: regla.rol, plantilla_key: regla.plantilla_key, plantilla_version: regla.plantilla_version,
           cuenta_contable_id: regla.cuenta_contable_id, actividad: regla.actividad,
           actividad_efectiva: actividad_regla_efectiva(regla, politicas), politica_key: regla.politica_key,
+          clase_ajuste: regla.clase_ajuste, cuenta_dedicada: regla.cuenta_dedicada,
+          actividad_destino: regla.actividad_destino,
           rubro: regla.rubro, ajuste_indirecto: regla.ajuste_indirecto, orden: regla.orden
         }
       end
@@ -721,7 +807,11 @@ module Contabilidad
           metodo: configuracion.metodo,
           cantidad_cuentas_efectivo: cuentas_ids.length,
           cantidad_politicas: politicas.length,
-          politicas: politicas.values.sort_by(&:politica).map { |politica| { politica: politica.politica, opcion: politica.opcion, cuenta_contable_id: politica.cuenta_contable_id } },
+          politicas: politicas.values.sort_by(&:politica).map do |politica|
+            { politica: politica.politica, opcion: politica.opcion, cuenta_contable_id: politica.cuenta_contable_id,
+              tratamiento_base: politica.tratamiento_base, sin_cuenta_devengada: politica.sin_cuenta_devengada,
+              confirma_sin_impacto_resultado: politica.confirma_sin_impacto_resultado }
+          end,
           cantidad_reglas: reglas.length,
           cantidad_reglas_evento: reglas.count { |regla| regla.selector_tipo == 'evento' },
           cantidad_reglas_manuales: reglas.count { |regla| regla.selector_tipo == 'manual' },
@@ -730,6 +820,10 @@ module Contabilidad
         },
         cobertura: {
           movimientos_efectivo: lineas.length,
+          cuentas_ajuste_con_movimiento: movimientos_cuentas_ajuste.length,
+          cuentas_ajuste_clasificadas: movimientos_cuentas_ajuste.count do |movimiento|
+            reglas.count { |regla| regla.selector_tipo == 'cuenta_contable' && regla.cuenta_contable_id == movimiento[:cuenta_contable_id] && ReglaFlujoEfectivo::CLASES_AJUSTE.include?(regla.clase_ajuste) } == 1
+          end,
           clasificados: lineas_cubiertas.length,
           sin_regla: movimientos_sin_regla.count { |linea| linea[:motivo] == 'sin_regla_exacta' },
           identidad_incompleta: movimientos_sin_regla.count { |linea| linea[:motivo] == 'identidad_incompleta' },
@@ -753,6 +847,7 @@ module Contabilidad
           miembros: miembros,
           cuentas_ids: cuentas_ids,
           lineas_cubiertas: lineas_cubiertas,
+          movimientos_cuentas_ajuste: movimientos_cuentas_ajuste,
           reglas: reglas,
           politicas: politicas,
           desde: desde,
@@ -774,10 +869,10 @@ module Contabilidad
       cuentas_ids = datos[:cuentas_ids]
       lineas = datos[:lineas_cubiertas]
 
-      unless configuracion&.metodo == 'directo'
+      unless %w[directo indirecto].include?(configuracion&.metodo)
         bloqueos << {
-          codigo: 'metodo_indirecto_no_disponible',
-          mensaje: 'El método indirecto aún no cuenta con una clasificación completa y verificable para publicar cifras oficiales.',
+          codigo: 'metodo_no_disponible',
+          mensaje: 'La versión no tiene un método EFE calculable.',
           contexto: { desde: filtros[:desde], hasta: filtros[:hasta] }
         }
       end
@@ -839,6 +934,10 @@ module Contabilidad
           advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
           metadatos: metadatos_efe_oficial(cobertura, configuracion)
         }
+      end
+
+      if configuracion.metodo == 'indirecto'
+        return generar_estado_flujo_efectivo_indirecto(cobertura, datos, filtros)
       end
 
       saldos = saldos_flujo_efectivo(cuentas_ids, datos[:desde], datos[:hasta])
@@ -938,6 +1037,44 @@ module Contabilidad
             debito: importe_debito.to_d, credito: importe_credito.to_d
           }
         end
+    end
+
+    def movimientos_cuentas_ajuste_efe(cuentas_efectivo_ids, desde, hasta)
+      debito = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      relation = DetalleAsientoContable.joins(:cabeza_asiento_contable, :cuenta_contable_auxiliar)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: desde.beginning_of_day..hasta.end_of_day })
+        .where(cuentas_contables: { tipo: %w[R N], is_control: false })
+        .where("cuentas_contables.tipo <> 'N' OR (cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'cierre_nominal' AND cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'reverso_nominal')")
+      relation = relation.where.not(cuenta_contable_auxiliar_id: cuentas_efectivo_ids) if cuentas_efectivo_ids.any?
+      relation.group(:cuenta_contable_auxiliar_id, 'cuentas_contables.tipo')
+        .having("SUM(#{debito} + #{credito}) > 0")
+        .pluck(:cuenta_contable_auxiliar_id, 'cuentas_contables.tipo', Arel.sql("SUM(#{debito})"), Arel.sql("SUM(#{credito})"))
+        .map do |cuenta_id, tipo, debitos, creditos|
+          { cuenta_contable_id: cuenta_id, tipo: tipo, debitos: debitos.to_d, creditos: creditos.to_d,
+            movimiento_neto: debitos.to_d - creditos.to_d }
+        end
+    end
+
+    def movimientos_ajuste_sin_fecha_efe(cuentas_efectivo_ids)
+      relation = DetalleAsientoContable.joins(:cabeza_asiento_contable, :cuenta_contable_auxiliar)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: nil })
+        .where(cuentas_contables: { tipo: %w[R N], is_control: false })
+        .where("cuentas_contables.tipo <> 'N' OR (cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'cierre_nominal' AND cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'reverso_nominal')")
+      relation = relation.where.not(cuenta_contable_auxiliar_id: cuentas_efectivo_ids) if cuentas_efectivo_ids.any?
+      cantidad = relation.count
+      muestra = relation.order('cabezas_asientos_contables.id', 'detalles_asientos_contables.id')
+        .limit(101)
+        .pluck('detalles_asientos_contables.id', 'cabezas_asientos_contables.id', 'cuentas_contables.id')
+      {
+        cantidad: cantidad,
+        ids_muestra: muestra.first(100).flat_map(&:itself).uniq,
+        identidades_muestra: muestra.first(100).map do |detalle_id, asiento_id, cuenta_id|
+          { asiento_contable_id: asiento_id, detalle_asiento_contable_id: detalle_id,
+            cuenta_contable_id: cuenta_id, origen_type: 'AsientoContable', origen_id: asiento_id }
+        end,
+        muestra_truncada: cantidad > 100
+      }
     end
 
     def eventos_clasificacion_manual_efe(detalle_ids)
@@ -1158,8 +1295,136 @@ module Contabilidad
       end
     end
 
+    def generar_estado_flujo_efectivo_indirecto(cobertura, datos, filtros)
+      configuracion = datos[:configuracion]
+      politicas = datos[:politicas]
+      reglas = datos[:reglas]
+      cuentas_ids = datos[:cuentas_ids]
+      desde = datos[:desde]
+      hasta = datos[:hasta]
+      begin
+        resultado_neto, impactos_resultado = resultado_neto_y_impactos_por_cuenta(desde, hasta)
+      rescue ErrorConsulta => error
+        return { estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'indirecto', filtros: filtros,
+          resumen: nil, filas: [], bloqueos: [{ codigo: 'resultado_neto_no_calculable', mensaje: error.message,
+            contexto: { desde: filtros[:desde], hasta: filtros[:hasta] } }],
+          advertencias: cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' },
+          metadatos: metadatos_efe_oficial(cobertura, configuracion) }
+      end
+      reglas_por_cuenta = reglas.select { |regla| regla.selector_tipo == 'cuenta_contable' }.index_by(&:cuenta_contable_id)
+      movimientos_ajuste = Hash.new { |hash, key| hash[key] = BigDecimal('0') }
+      detalles = Hash.new(BigDecimal('0'))
+      detalles[["operacion", 'resultado_neto', 'Resultado neto', nil, nil, nil]] = resultado_neto
+
+      datos[:movimientos_cuentas_ajuste].each do |movimiento|
+        regla = reglas_por_cuenta[movimiento[:cuenta_contable_id]]
+        next unless regla
+
+        neto_gl = movimiento[:debitos] - movimiento[:creditos]
+        importe = case regla.clase_ajuste
+        when 'capital_trabajo', 'partida_no_monetaria'
+          regla.ajuste_indirecto == 'mantener_signo' ? neto_gl : -neto_gl
+        when 'reclasificacion_politica'
+          -impactos_resultado.fetch(regla.cuenta_contable_id, BigDecimal('0'))
+        when 'reclasificacion_no_operativa'
+          -impactos_resultado.fetch(regla.cuenta_contable_id, BigDecimal('0'))
+        else
+          BigDecimal('0')
+        end
+        movimientos_ajuste[regla.clase_ajuste] += importe
+        next if importe.zero?
+
+        detalles[['operacion', regla.clase_ajuste, regla.rubro, regla.politica_key, regla.cuenta_contable_id, regla.actividad_destino]] += importe
+      end
+
+      datos[:lineas_cubiertas].each do |linea|
+        actividad = linea[:actividad]
+        next if actividad == 'transferencia_interna' && politicas['transferencias_propias']&.opcion == 'excluir_del_flujo'
+        next if actividad == 'operacion' && linea[:politica_key].blank?
+
+        neto = linea[:debito].to_d - linea[:credito].to_d
+        next if neto.zero?
+        componente = linea[:politica_key].present? ? 'cash_politica' : 'flujo_inversion_financiamiento'
+        detalles[[actividad, componente, linea[:rubro], linea[:politica_key], linea[:cuenta_contable_id], nil]] += neto
+      end
+
+      cuentas_filas = CuentaContable.where(id: detalles.keys.filter_map { |key| key[4] }.uniq).index_by(&:id)
+      filas = detalles.filter_map do |(actividad, componente, rubro, politica_key, cuenta_id, actividad_destino), neto|
+        next if neto.zero?
+        fila = { actividad: actividad, componente: componente, rubro: rubro, politica_key: politica_key,
+          cuenta_contable_id: cuenta_id, actividad_destino: actividad_destino,
+          entradas: decimal([neto, BigDecimal('0')].max), salidas: decimal([-neto, BigDecimal('0')].max), neto: decimal(neto) }
+        cuenta = cuentas_filas[cuenta_id]
+        fila[:cuenta_contable] = { id: cuenta.id, codigo: cuenta.codigo, descripcion: cuenta.descripcion, label: cuenta.label } if cuenta
+        fila
+      end.sort_by { |fila| [fila[:actividad], fila[:componente], fila[:rubro].to_s, fila[:cuenta_contable_id].to_i] }
+      flujo_operacion = filas.sum(BigDecimal('0')) { |fila| fila[:actividad] == 'operacion' ? fila[:neto].to_d : BigDecimal('0') }
+      flujo_inversion = filas.sum(BigDecimal('0')) { |fila| fila[:actividad] == 'inversion' ? fila[:neto].to_d : BigDecimal('0') }
+      flujo_financiamiento = filas.sum(BigDecimal('0')) { |fila| fila[:actividad] == 'financiamiento' ? fila[:neto].to_d : BigDecimal('0') }
+      flujo_neto = flujo_operacion + flujo_inversion + flujo_financiamiento
+      saldos = saldos_flujo_efectivo(cuentas_ids, desde, hasta)
+      saldo_inicial = saldos.values.sum(BigDecimal('0')) { |saldo| saldo[:saldo_inicial] }
+      saldo_final_mayor = saldos.values.sum(BigDecimal('0')) { |saldo| saldo[:saldo_final] }
+      efecto_cambiario = BigDecimal('0')
+      saldo_final_esperado = saldo_inicial + flujo_neto + efecto_cambiario
+      diferencia = (saldo_final_esperado - saldo_final_mayor).round(6, BigDecimal::ROUND_HALF_UP)
+      advertencias = cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' }
+
+      if !diferencia.zero?
+        return { estado: 'bloqueado', preparado_para_estado_oficial: false, metodo: 'indirecto', filtros: filtros,
+          resumen: nil, filas: [], bloqueos: [{ codigo: 'conciliacion_efectivo_no_cuadra',
+            mensaje: 'El saldo final esperado del EFE indirecto no coincide con el saldo final del mayor.',
+            contexto: { desde: filtros[:desde], hasta: filtros[:hasta], cantidad: cuentas_ids.length } }],
+          advertencias: advertencias, metadatos: metadatos_efe_oficial(cobertura, configuracion) }
+      end
+
+      resumen = {
+        base_resultado_neto: decimal(resultado_neto),
+        ajustes_partidas_no_monetarias: decimal(movimientos_ajuste['partida_no_monetaria']),
+        cambios_capital_trabajo: decimal(movimientos_ajuste['capital_trabajo']),
+        reclasificaciones_politicas: decimal(movimientos_ajuste['reclasificacion_politica']),
+        flujo_operacion: decimal(flujo_operacion), flujo_inversion: decimal(flujo_inversion),
+        flujo_financiamiento: decimal(flujo_financiamiento), flujo_neto: decimal(flujo_neto),
+        reclasificaciones_no_operativas: decimal(movimientos_ajuste['reclasificacion_no_operativa']),
+        saldo_inicial: decimal(saldo_inicial), efecto_cambiario: decimal(efecto_cambiario),
+        saldo_final_esperado: decimal(saldo_final_esperado), saldo_final_mayor: decimal(saldo_final_mayor),
+        diferencia: decimal(diferencia)
+      }
+      { estado: 'disponible', preparado_para_estado_oficial: true, metodo: 'indirecto', filtros: filtros,
+        resumen: resumen, filas: filas, bloqueos: [], advertencias: advertencias,
+        metadatos: metadatos_efe_oficial(cobertura, configuracion) }
+    end
+
+    def resultado_neto_y_impactos_por_cuenta(desde, hasta)
+      filtros = { desde: desde, hasta: hasta, cuenta_ids: nil, entidad_type: nil, entidad_id: nil }
+      if movimientos_nominales_sin_fecha(filtros).exists?
+        raise ErrorConsulta, 'Hay movimientos nominales validados sin fecha equivalente; no se puede determinar el resultado neto base del método indirecto.'
+      end
+      relacion = movimientos_base(filtros).where(cuentas_contables: { tipo: 'N' })
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'cierre_nominal'")
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'reverso_nominal'")
+        .where(cabezas_asientos_contables: { fecha_equivalente: desde.beginning_of_day..hasta.end_of_day })
+      agrupados = movimientos_nominales_por_fecha(relacion)
+      ids = agrupados.map { |fila| fila['cuenta_id'].to_i }.uniq
+      cuentas = CuentaContable.all.index_by(&:id)
+      ancestros_ids = ids.flat_map { |id| ids_ancestros(id, cuentas) }.uniq
+      clasificaciones = ClasificacionFinancieraCuenta.where(cuenta_contable_id: ids + ancestros_ids)
+        .order(:vigente_desde, :id).group_by(&:cuenta_contable_id)
+      impactos = Hash.new(BigDecimal('0'))
+      agrupados.each do |fila|
+        cuenta = cuentas[fila['cuenta_id'].to_i]
+        categoria = resolver_categoria_historica(cuenta, fila['fecha'].to_date, cuentas, clasificaciones)
+        raise ErrorConsulta, "La cuenta nominal #{cuenta.codigo} no tiene una clasificación de Estado de Resultados vigente." unless categoria
+        validar_categoria_origen!(cuenta, categoria)
+        importe = importe_estado_resultados(categoria, fila['debitos'].to_d, fila['creditos'].to_d)
+        factor = %w[contraingreso costo gasto gasto_financiero otros_gastos].include?(categoria) ? -1 : 1
+        impactos[cuenta.id] += importe * factor
+      end
+      [impactos.values.sum(BigDecimal('0')), impactos]
+    end
+
     def actividad_regla_efectiva(regla, politicas)
-      return regla.actividad if regla.politica_key.blank?
+      return regla.actividad if regla.selector_tipo == 'cuenta_contable' || regla.politica_key.blank?
 
       politicas[regla.politica_key]&.opcion
     end
