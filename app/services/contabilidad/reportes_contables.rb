@@ -393,6 +393,274 @@ module Contabilidad
       }
     end
 
+    def estado_flujo_efectivo_cobertura(params)
+      filtros = normalizar_filtros_flujo_efectivo!(params)
+      desde = filtros[:desde]
+      hasta = filtros[:hasta]
+      configuraciones = ConfiguracionFlujoEfectivo.where.not(publicada_at: nil)
+        .order(vigente_desde: :asc, version: :asc).to_a
+      configuracion = configuraciones.select { |item| item.vigente_desde <= desde }
+        .max_by { |item| [item.vigente_desde, item.version] }
+      cambios_en_rango = configuraciones.select { |item| item.vigente_desde > desde && item.vigente_desde <= hasta }
+      bloqueos = []
+
+      unless configuracion
+        bloqueos << { codigo: 'configuracion_ausente', mensaje: 'No existe configuración EFE vigente al inicio del rango.' }
+      end
+      if cambios_en_rango.any?
+        bloqueos << {
+          codigo: 'configuracion_cambia_en_rango',
+          mensaje: 'La configuración EFE cambia dentro del rango; divida el rango por versión.',
+          versiones: cambios_en_rango.map { |item| { id: item.id, version: item.version, vigente_desde: item.vigente_desde.iso8601 } }
+        }
+      end
+
+      configuracion = ConfiguracionFlujoEfectivo.includes(
+        cuentas_efectivo_configuradas: :cuenta_contable,
+        politicas_flujo_efectivo: :cuenta_contable,
+        reglas_flujo_efectivo: :cuenta_contable
+      ).find(configuracion.id) if configuracion
+      miembros = configuracion&.cuentas_efectivo_configuradas&.to_a || []
+      politicas = configuracion&.politicas_flujo_efectivo&.index_by(&:politica) || {}
+      reglas = configuracion&.reglas_flujo_efectivo&.to_a || []
+      cuentas_ids = miembros.map(&:cuenta_contable_id).uniq
+
+      if configuracion
+        politica_requerida = PoliticaFlujoEfectivo::REQUERIDAS - (configuracion.metodo == 'directo' ? ['base_ajuste_indirecto'] : [])
+        politicas_faltantes = politica_requerida - politicas.keys
+        unless %w[directo indirecto].include?(configuracion.metodo)
+          bloqueos << {
+            codigo: 'metodo_no_soportado',
+            mensaje: 'El método de la versión EFE no es directo ni indirecto.'
+          }
+        end
+        if configuracion.metodo.blank? || politicas_faltantes.any?
+          bloqueos << {
+            codigo: 'configuracion_incompleta',
+            mensaje: 'Falta seleccionar el método o una o más políticas obligatorias.',
+            metodo: configuracion.metodo,
+            politicas_faltantes: politicas_faltantes
+          }
+        end
+        politicas_invalidas = politicas.values.reject do |politica|
+          PoliticaFlujoEfectivo::OPCIONES.fetch(politica.politica, []).include?(politica.opcion)
+        end
+        if politicas_invalidas.any?
+          bloqueos << {
+            codigo: 'politicas_no_soportadas',
+            mensaje: 'Una o más políticas guardadas no tienen una opción reconocida por el contrato EFE.',
+            politicas: politicas_invalidas.map { |politica| { id: politica.id, politica: politica.politica, opcion: politica.opcion } }
+          }
+        end
+        if cuentas_ids.empty?
+          bloqueos << { codigo: 'sin_cuentas_efectivo_configuradas', mensaje: 'La versión no tiene cuentas de efectivo o equivalentes configuradas.' }
+        end
+
+        base = politicas['base_ajuste_indirecto']
+        if configuracion.metodo == 'indirecto' && base.nil?
+          bloqueos << { codigo: 'base_indirecta_ausente', mensaje: 'El método indirecto requiere una base explícita.' }
+        elsif configuracion.metodo == 'indirecto' && %w[resultado_antes_impuestos resultado_operativo otro_resultado].include?(base&.opcion)
+          bloqueos << { codigo: 'base_indirecta_no_calculable', mensaje: 'La base indirecta seleccionada todavía no tiene un cálculo verificable.', opcion: base.opcion }
+        end
+
+        if politicas['moneda_extranjera']
+          bloqueos << {
+            codigo: 'politica_moneda_extranjera_no_calculable',
+            mensaje: 'No existe información uniforme de divisa y tasa por movimiento GL para calcular el efecto cambiario.'
+          }
+        end
+        if configuracion.metodo == 'indirecto' && politicas['partidas_no_monetarias']
+          bloqueos << {
+            codigo: 'partidas_no_monetarias_no_verificables',
+            mensaje: 'El sistema todavía no identifica todas las partidas no monetarias de forma uniforme para verificar la política y sus efectos.'
+          }
+        end
+        politica_restringido = politicas['efectivo_restringido']&.opcion
+        if miembros.any?(&:restringida) && politica_restringido != 'incluir_con_efectivo'
+          bloqueos << {
+            codigo: 'efectivo_restringido_pendiente',
+            mensaje: 'El rango contiene efectivo restringido; solo la política incluir_con_efectivo puede evaluarse mientras no exista presentación separada o exclusión calculable.'
+          }
+        end
+
+        legacy = reglas.select do |regla|
+          regla.selector_tipo == 'evento' && (regla.plantilla_key.blank? || !regla.plantilla_version.to_i.positive?)
+        end
+        if legacy.any?
+          bloqueos << {
+            codigo: 'reglas_evento_legacy',
+            mensaje: 'Hay reglas de evento sin identidad exacta de plantilla y versión; reasígnelas en un snapshot nuevo.',
+            cantidad: legacy.length
+          }
+        end
+        politica_transferencias = politicas['transferencias_propias']&.opcion
+        reglas_transferencia_invalidas = reglas.select { |regla| regla.actividad == 'transferencia_interna' }
+          .reject { politica_transferencias == 'excluir_del_flujo' }
+        if reglas_transferencia_invalidas.any?
+          bloqueos << {
+            codigo: 'reglas_transferencia_incompatibles',
+            mensaje: 'Las reglas Transferencia interna requieren la política explícita excluir_del_flujo.',
+            cantidad: reglas_transferencia_invalidas.length
+          }
+        end
+        reglas_ajuste = reglas.select { |regla| regla.selector_tipo == 'cuenta_contable' }
+        cuenta_base_indirecta_id = base&.opcion == 'otro_resultado' ? base.cuenta_contable_id : nil
+        if configuracion.metodo == 'directo' && reglas_ajuste.any?
+          bloqueos << {
+            codigo: 'ajustes_por_cuenta_no_aplicables',
+            mensaje: 'El método directo solo admite reglas de evento; las reglas por cuenta son ajustes del método indirecto.'
+          }
+        end
+        if configuracion.metodo == 'indirecto' && reglas_ajuste.any? { |regla| regla.actividad != 'operacion' }
+          bloqueos << {
+            codigo: 'ajuste_indirecto_fuera_de_operacion',
+            mensaje: 'Las reglas por cuenta solo pueden representar ajustes operativos; no clasifican movimientos de efectivo.'
+          }
+        end
+        reglas_ajuste.each do |regla|
+          cuenta = regla.cuenta_contable
+          unless cuenta&.estado? && !cuenta.is_control && %w[R N].include?(cuenta.tipo)
+            bloqueos << {
+              codigo: 'cuenta_ajuste_indirecto_no_elegible',
+              mensaje: 'Una regla de ajuste indirecto apunta a una cuenta inactiva, control o de tipo incompatible.',
+              regla_id: regla.id,
+              cuenta_contable_id: regla.cuenta_contable_id
+            }
+          end
+          if configuracion.metodo == 'indirecto' && (
+            !ReglaFlujoEfectivo::AJUSTES_INDIRECTOS.include?(regla.ajuste_indirecto) ||
+            cuentas_ids.include?(regla.cuenta_contable_id) ||
+            regla.cuenta_contable_id == cuenta_base_indirecta_id
+          )
+            bloqueos << {
+              codigo: 'regla_ajuste_indirecto_no_elegible',
+              mensaje: 'La regla por cuenta requiere tratamiento de signo y no puede reutilizar una cuenta de efectivo configurada ni la cuenta nominal usada como base.',
+              regla_id: regla.id,
+              cuenta_contable_id: regla.cuenta_contable_id
+            }
+          end
+        end
+      end
+
+      asientos_sin_fecha = diagnostico_asientos_sin_fecha(cuentas_ids)
+      if asientos_sin_fecha[:cantidad_lineas].positive?
+        bloqueos << {
+          codigo: 'asientos_sin_fecha',
+          mensaje: 'Hay líneas GL validadas en cuentas de efectivo sin fecha equivalente.',
+          cantidad_lineas: asientos_sin_fecha[:cantidad_lineas],
+          cantidad_asientos: asientos_sin_fecha[:cantidad_asientos],
+          asientos_ids_muestra: asientos_sin_fecha[:asientos_ids_muestra],
+          muestra_truncada: asientos_sin_fecha[:muestra_truncada]
+        }
+      end
+
+      pendientes = metadatos_pendientes_fallidos(filtros)
+      if pendientes[:pendientes].positive? || pendientes[:procesando].positive? || pendientes[:fallidos].positive?
+        bloqueos << {
+          codigo: 'contabilizaciones_pendientes_o_fallidas',
+          mensaje: 'Hay contabilizaciones pendientes, en proceso o fallidas en el rango; no se puede confirmar cobertura del mayor.',
+          pendientes: pendientes[:pendientes], procesando: pendientes[:procesando], fallidos: pendientes[:fallidos]
+        }
+      end
+
+      reglas_por_identidad = reglas.select { |regla| regla.selector_tipo == 'evento' }
+        .group_by { |regla| [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] }
+      lineas = cobertura_lineas_efectivo(cuentas_ids, desde, hasta)
+      movimientos_sin_regla = []
+      lineas_cubiertas = []
+      por_actividad = Hash.new(0)
+      lineas.each do |linea|
+        identidad = [linea[:fuente], linea[:evento], linea[:rol], linea[:plantilla_key], linea[:plantilla_version]]
+        reglas_aplicables = identidad.any?(&:blank?) ? [] : reglas_por_identidad.fetch(identidad, [])
+        motivo = if identidad.any?(&:blank?)
+          'identidad_incompleta'
+        elsif reglas_aplicables.empty?
+          'sin_regla_exacta'
+        elsif reglas_aplicables.length > 1
+          'regla_ambigua'
+        end
+        if motivo
+          movimientos_sin_regla << linea.merge(motivo: motivo)
+          next
+        end
+
+        regla = reglas_aplicables.first
+        linea_con_regla = linea.merge(regla_id: regla.id, actividad: regla.actividad)
+        lineas_cubiertas << linea_con_regla
+        por_actividad[regla.actividad] += 1
+      end
+
+      if movimientos_sin_regla.any?
+        bloqueos << {
+          codigo: 'movimientos_sin_regla_exacta',
+          mensaje: 'Hay movimientos GL de efectivo sin una regla exacta e inequívoca; no se infiere su actividad.',
+          cantidad: movimientos_sin_regla.length,
+          muestra: movimientos_sin_regla.first(100).map { |linea| serializar_movimiento_cobertura(linea) },
+          muestra_truncada: movimientos_sin_regla.length > 100
+        }
+      end
+
+      transferencias = validar_transferencias_cobertura(lineas_cubiertas, reglas, cuentas_ids, desde, hasta)
+      if transferencias[:invalidas].positive?
+        bloqueos << {
+          codigo: 'transferencias_internas_no_balanceadas',
+          mensaje: 'No se encontraron ambas piernas de transferencia con identidad exacta, dentro del rango y en cuentas de efectivo configuradas que neteen cero.',
+          cantidad: transferencias[:invalidas],
+          origenes: transferencias[:origenes_muestra],
+          muestra_truncada: transferencias[:muestra_truncada]
+        }
+      end
+
+      advertencias = []
+      advertencias << {
+        codigo: 'efe_sin_calculo_financiero',
+        mensaje: 'Este evaluador solo valida cobertura; no calcula importes ni prepara un Estado de Flujo de Efectivo oficial.'
+      }
+      advertencias << { codigo: 'rango_sin_movimientos', mensaje: 'No hay movimientos GL en cuentas de efectivo configuradas en el rango.' } if lineas.empty? && cuentas_ids.any?
+
+      estado = bloqueos.any? ? 'bloqueada' : 'cobertura_completa_pendiente_calculo'
+      reglas_serializadas = reglas.sort_by { |regla| [regla.orden, regla.id] }.map do |regla|
+        {
+          id: regla.id, selector_tipo: regla.selector_tipo, fuente: regla.fuente, evento: regla.evento,
+          rol: regla.rol, plantilla_key: regla.plantilla_key, plantilla_version: regla.plantilla_version,
+          cuenta_contable_id: regla.cuenta_contable_id, actividad: regla.actividad,
+          rubro: regla.rubro, ajuste_indirecto: regla.ajuste_indirecto, orden: regla.orden
+        }
+      end
+      {
+        alcance: 'Evaluador read-only de cobertura de reglas EFE sobre líneas GL de efectivo; no es un Estado de Flujo de Efectivo oficial.',
+        estado_cobertura: estado,
+        preparado_para_estado_oficial: false,
+        filtros: { periodo_fiscal_id: filtros[:periodo_fiscal]&.id, desde: desde.iso8601, hasta: hasta.iso8601 },
+        configuracion: configuracion && {
+          id: configuracion.id,
+          version: configuracion.version,
+          vigente_desde: configuracion.vigente_desde.iso8601,
+          metodo: configuracion.metodo,
+          cantidad_cuentas_efectivo: cuentas_ids.length,
+          cantidad_politicas: politicas.length,
+          politicas: politicas.values.sort_by(&:politica).map { |politica| { politica: politica.politica, opcion: politica.opcion, cuenta_contable_id: politica.cuenta_contable_id } },
+          cantidad_reglas: reglas.length,
+          cantidad_reglas_evento: reglas.count { |regla| regla.selector_tipo == 'evento' },
+          cantidad_ajustes_por_cuenta: reglas.count { |regla| regla.selector_tipo == 'cuenta_contable' },
+          reglas: reglas_serializadas
+        },
+        cobertura: {
+          movimientos_efectivo: lineas.length,
+          clasificados: lineas_cubiertas.length,
+          sin_regla: movimientos_sin_regla.count { |linea| linea[:motivo] == 'sin_regla_exacta' },
+          identidad_incompleta: movimientos_sin_regla.count { |linea| linea[:motivo] == 'identidad_incompleta' },
+          reglas_ambiguas: movimientos_sin_regla.count { |linea| linea[:motivo] == 'regla_ambigua' },
+          por_actividad: por_actividad,
+          transferencias_internas_revisadas: transferencias[:revisadas],
+          transferencias_internas_invalidas: transferencias[:invalidas]
+        },
+        bloqueos: bloqueos,
+        advertencias: advertencias,
+        asientos_pendientes_fallidos: pendientes
+      }
+    end
+
     private
 
     def normalizar_filtros_flujo_efectivo!(params)
@@ -413,6 +681,141 @@ module Contabilidad
       asientos = relation.distinct.order(:cabeza_asiento_contable_id).limit(101).pluck(:cabeza_asiento_contable_id)
       { cantidad_lineas: cantidad_lineas, cantidad_asientos: relation.distinct.count(:cabeza_asiento_contable_id),
         asientos_ids_muestra: asientos.first(100), muestra_truncada: asientos.length > 100 }
+    end
+
+    def cobertura_lineas_efectivo(cuenta_ids, desde, hasta)
+      return [] if cuenta_ids.empty?
+
+      debito = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric'
+      credito = 'COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'
+      DetalleAsientoContable.left_joins(cabeza_asiento_contable: :contabilizacion_automatica)
+        .where(cuenta_contable_auxiliar_id: cuenta_ids)
+        .where(cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: desde..hasta })
+        .order('cabezas_asientos_contables.fecha_equivalente ASC', 'cabezas_asientos_contables.id ASC', 'detalles_asientos_contables.id ASC')
+        .pluck(
+          'detalles_asientos_contables.id', 'cabezas_asientos_contables.id', 'cabezas_asientos_contables.fecha_equivalente',
+          'detalles_asientos_contables.cuenta_contable_auxiliar_id', 'detalles_asientos_contables.rol_contable',
+          'contabilizaciones_automaticas.id', 'contabilizaciones_automaticas.origen_type', 'contabilizaciones_automaticas.origen_id',
+          'contabilizaciones_automaticas.evento_key', 'contabilizaciones_automaticas.plantilla_key',
+          'contabilizaciones_automaticas.plantilla_version', Arel.sql(debito), Arel.sql(credito)
+        ).map do |detalle_id, asiento_id, fecha, cuenta_id, rol, contabilizacion_id, fuente, origen_id, evento, plantilla_key, plantilla_version, importe_debito, importe_credito|
+          {
+            detalle_id: detalle_id, asiento_id: asiento_id, fecha: fecha, cuenta_contable_id: cuenta_id,
+            rol: rol, contabilizacion_automatica_id: contabilizacion_id, fuente: fuente, origen_id: origen_id, evento: evento,
+            plantilla_key: plantilla_key, plantilla_version: plantilla_version,
+            debito: importe_debito.to_d, credito: importe_credito.to_d
+          }
+        end
+    end
+
+    def serializar_movimiento_cobertura(linea)
+      {
+        detalle_asiento_contable_id: linea[:detalle_id], asiento_contable_id: linea[:asiento_id],
+        fecha_equivalente: linea[:fecha]&.iso8601, cuenta_contable_id: linea[:cuenta_contable_id],
+        identidad: {
+          fuente: linea[:fuente], evento: linea[:evento], rol: linea[:rol],
+          plantilla_key: linea[:plantilla_key], plantilla_version: linea[:plantilla_version]
+        },
+        motivo: linea[:motivo]
+      }
+    end
+
+    def validar_transferencias_cobertura(lineas_cubiertas, reglas, cuentas_ids, desde, hasta)
+      eventos_y_roles = {
+        'transferencia_salida' => 'banco_origen',
+        'transferencia_entrada' => 'banco_destino'
+      }
+      reglas_internas = reglas.select do |regla|
+        regla.selector_tipo == 'evento' && regla.actividad == 'transferencia_interna'
+      end
+      selectores = reglas_internas.map { |regla| [regla.fuente, regla.evento] }.uniq
+      candidatos = selectores.flat_map do |fuente, evento|
+        ContabilizacionAutomatica.where(origen_type: fuente, evento_key: evento, fecha: desde..hasta)
+          .distinct.pluck(:origen_type, :origen_id)
+      end.uniq
+      origenes_no_soportados = lineas_cubiertas.select do |linea|
+        linea[:actividad] == 'transferencia_interna' && !eventos_y_roles.key?(linea[:evento])
+      end.map { |linea| [linea[:fuente], linea[:origen_id]] }.uniq
+
+      evaluaciones = (candidatos + origenes_no_soportados).uniq.map do |fuente, origen_id|
+        errores = []
+        registros = ContabilizacionAutomatica.where(origen_type: fuente, origen_id: origen_id,
+          evento_key: eventos_y_roles.keys).includes(:cabeza_asiento_contable).to_a
+        importes_firmados = []
+        identidades_evento = []
+
+        unless fuente == 'Transferencia'
+          errores << { codigo: 'origen_transferencia_no_soportado' }
+        end
+
+        eventos_y_roles.each do |evento, rol_efectivo|
+          registros_evento = registros.select { |registro| registro.evento_key == evento }
+          if registros_evento.empty?
+            errores << { codigo: 'pierna_ausente', evento: evento }
+            next
+          elsif registros_evento.length != 1
+            errores << { codigo: 'pierna_ambigua', evento: evento, contabilizaciones_automaticas_ids: registros_evento.map(&:id) }
+            next
+          end
+
+          registro = registros_evento.first
+          asiento = registro.cabeza_asiento_contable
+          fecha_asiento = asiento&.fecha_equivalente&.to_date
+          dentro_rango = registro.fecha.present? && registro.fecha >= desde && registro.fecha <= hasta &&
+            fecha_asiento.present? && fecha_asiento >= desde && fecha_asiento <= hasta
+          unless dentro_rango
+            errores << {
+              codigo: 'pierna_fuera_de_rango', evento: evento, contabilizacion_automatica_id: registro.id,
+              fecha_contabilizacion: registro.fecha&.iso8601, fecha_asiento: fecha_asiento&.iso8601
+            }
+          end
+          unless registro.estado == 'procesada' && registro.procesado_at.present? && asiento&.estado? && asiento.is_validated?
+            errores << { codigo: 'pierna_no_validada', evento: evento, contabilizacion_automatica_id: registro.id, asiento_contable_id: asiento&.id }
+          end
+
+          detalles = asiento ? asiento.detalles_asientos_contables.where(rol_contable: rol_efectivo).to_a : []
+          if detalles.length != 1
+            errores << { codigo: 'linea_efectivo_ausente_o_ambigua', evento: evento, asiento_contable_id: asiento&.id, rol: rol_efectivo, cantidad: detalles.length }
+            next
+          end
+
+          detalle = detalles.first
+          identidad = [registro.origen_type, registro.evento_key, detalle.rol_contable, registro.plantilla_key, registro.plantilla_version]
+          reglas_exactas = reglas.select do |regla|
+            regla.selector_tipo == 'evento' &&
+              [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] == identidad
+          end
+          unless reglas_exactas.length == 1 && reglas_exactas.first.actividad == 'transferencia_interna'
+            errores << { codigo: 'regla_transferencia_no_exacta', evento: evento, contabilizacion_automatica_id: registro.id, rol: rol_efectivo }
+          end
+          unless cuentas_ids.include?(detalle.cuenta_contable_auxiliar_id)
+            errores << { codigo: 'cuenta_efectivo_no_configurada', evento: evento, contabilizacion_automatica_id: registro.id,
+              asiento_contable_id: asiento&.id, detalle_asiento_contable_id: detalle.id,
+              cuenta_contable_id: detalle.cuenta_contable_auxiliar_id }
+          end
+
+          identidades_evento << {
+            evento: evento, contabilizacion_automatica_id: registro.id, asiento_contable_id: asiento&.id,
+            detalle_asiento_contable_id: detalle.id, cuenta_contable_id: detalle.cuenta_contable_auxiliar_id,
+            fecha_contabilizacion: registro.fecha&.iso8601, fecha_asiento: fecha_asiento&.iso8601,
+            plantilla_key: registro.plantilla_key, plantilla_version: registro.plantilla_version, rol: detalle.rol_contable
+          }
+          debito = detalle[:valor_debito_decimal] || detalle[:valor_debito] || 0
+          credito = detalle[:valor_credito_decimal] || detalle[:valor_credito] || 0
+          importes_firmados << debito.to_d - credito.to_d
+        end
+
+        neto_cero = importes_firmados.length == eventos_y_roles.length &&
+          importes_firmados.sum.round(6, BigDecimal::ROUND_HALF_UP).zero?
+        errores << { codigo: 'piernas_no_netearon_cero' } unless neto_cero
+        {
+          origen_type: fuente, origen_id: origen_id, eventos: identidades_evento,
+          errores: errores.uniq
+        }
+      end
+      invalidas = evaluaciones.select { |evaluacion| evaluacion[:errores].any? }
+      { revisadas: evaluaciones.length, invalidas: invalidas.length,
+        origenes_muestra: invalidas.first(100), muestra_truncada: invalidas.length > 100 }
     end
 
     def saldos_flujo_efectivo(cuenta_ids, desde, hasta)
