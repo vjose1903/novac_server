@@ -3,6 +3,7 @@ class CuentaContable < ApplicationRecord
   belongs_to :cuenta_control,   class_name: 'CuentaContable', optional: true
 
   attribute :cuentas_contables
+  attr_accessor :contexto_divisa_banco
   validates :descripcion,               presence: { message: "Descripción no puede estar vacío" }, uniqueness: { scope: [:estado, :nivel, :cuenta_control], case_sensitive: false, message: ->(object, data) { "La cuenta #{object.descripcion} ya está registrada" } }, if: :estado
   validates :is_control,               inclusion: { in: [ true, false ], :message => "Debe de especificar si es control o auxiliar." }
   validate :bloquear_cambio_estructura_o_tipo_con_asientos_validados,
@@ -20,6 +21,81 @@ class CuentaContable < ApplicationRecord
   def self.models_includes
     includes = [ :grupo_cuenta, :cuenta_control ]
     return includes
+  end
+
+  # Contexto operativo para captura nueva. Las protecciones de historia legacy
+  # usan vinculo_bancario_existente? y no dependen del estado actual.
+  def self.asignar_contexto_divisa_banco!(cuentas)
+    registros = cuentas.respond_to?(:to_a) ? cuentas.to_a : Array(cuentas)
+    ids = registros.map(&:id).compact.uniq
+    ids_por_cuenta = Hash.new { |hash, key| hash[key] = [] }
+    divisas_funcionales = Divisa.where(estado: true, is_principal: true).pluck(:id)
+    divisa_funcional_id = divisas_funcionales.one? ? divisas_funcionales.first : nil
+    divisa_funcional_codigo = divisa_funcional_id && Divisa.find_by(id: divisa_funcional_id)&.code
+    vinculos_prima_sin_moneda_funcional = []
+
+    if ids.any?
+      CuentaBancaria.joins(:divisa)
+        .where(estado: true, divisas: { estado: true })
+        .where('cuentas_bancarias.cuenta_contable_id IN (:ids) OR cuentas_bancarias.cuenta_contable_prima_id IN (:ids)', ids: ids)
+        .pluck(:cuenta_contable_id, :cuenta_contable_prima_id, 'divisas.id', 'divisas.code')
+        .each do |cuenta_id, cuenta_prima_id, divisa_id, divisa_codigo|
+          ids_por_cuenta[cuenta_id] << [divisa_id, divisa_codigo] if ids.include?(cuenta_id)
+          if ids.include?(cuenta_prima_id)
+            if divisa_funcional_id
+              ids_por_cuenta[cuenta_prima_id] << [divisa_funcional_id, divisa_funcional_codigo]
+            else
+              vinculos_prima_sin_moneda_funcional << cuenta_prima_id
+            end
+          end
+        end
+    end
+
+    registros.each do |cuenta|
+      divisas = ids_por_cuenta[cuenta.id].compact.uniq { |divisa_id, _codigo| divisa_id }
+      cuenta.contexto_divisa_banco = if divisas.empty? && !vinculos_prima_sin_moneda_funcional.include?(cuenta.id)
+        { estado: 'sin_vinculo', divisa_id: nil, divisa_codigo: nil, es_moneda_funcional: nil }
+      elsif divisas.one? && !vinculos_prima_sin_moneda_funcional.include?(cuenta.id)
+        { estado: 'unica_divisa', divisa_id: divisas.first[0], divisa_codigo: divisas.first[1],
+          es_moneda_funcional: divisa_funcional_id.nil? ? nil : divisas.first[0].to_s == divisa_funcional_id.to_s }
+      else
+        { estado: 'ambiguo', divisa_id: nil, divisa_codigo: nil, es_moneda_funcional: nil }
+      end
+    end
+
+    registros
+  end
+
+  def self.vinculo_bancario_existente?(cuenta_ids)
+    ids = Array(cuenta_ids).compact.uniq
+    return false if ids.empty?
+
+    CuentaBancaria.where(cuenta_contable_id: ids)
+      .or(CuentaBancaria.where(cuenta_contable_prima_id: ids)).exists?
+  end
+
+  def self.detalles_legacy_sin_evidencia?(cuenta_ids)
+    ids = Array(cuenta_ids).compact.uniq
+    return false if ids.empty?
+
+    DetalleAsientoContable.left_joins(:evidencia_moneda_detalle_asiento)
+      .where(cuenta_contable_auxiliar_id: ids, evidencia_moneda_detalle_asientos: { id: nil }).exists?
+  end
+
+  def self.detalles_gl_existentes?(cuenta_ids)
+    ids = Array(cuenta_ids).compact.uniq
+    return false if ids.empty?
+
+    DetalleAsientoContable.where(cuenta_contable_auxiliar_id: ids).exists?
+  end
+
+  def self.bloquear_vinculos_bancarios!(cuenta_ids)
+    ids = Array(cuenta_ids).compact.uniq
+    return if ids.empty?
+
+    CuentaBancaria.where(cuenta_contable_id: ids)
+      .or(CuentaBancaria.where(cuenta_contable_prima_id: ids))
+      .order(:id).lock.load
   end
 
   # ============================================================================================================================================
@@ -65,6 +141,8 @@ class CuentaContable < ApplicationRecord
     cuentas_filtered      = [*fathers_tree, *cuentas_selected]
 
     cuentas_filtered      = cuentas_filtered.select { | cuenta | !cuenta.nil? }.sort_by! { | item | item.codigo }
+
+    asignar_contexto_divisa_banco!(cuentas_filtered) if parametros_opcionales[:contexto_divisa_banco]
 
     if !cuentas_filtered.empty? && cuentas_filtered.length > 0
 

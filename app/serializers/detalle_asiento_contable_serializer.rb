@@ -37,6 +37,21 @@ class DetalleAsientoContableSerializer < ActiveModel::Serializer
       configuracion_version: regla.configuracion_flujo_efectivo.version
     }
   end
+
+  def evidencia_moneda
+    evidencia = object.evidencia_moneda_detalle_asiento
+    return nil unless evidencia
+
+    {
+      divisa_id: evidencia.divisa_id,
+      divisa_codigo_snapshot: evidencia.divisa_codigo_snapshot,
+      importe_divisa: evidencia.importe_divisa,
+      tasa_aplicada: evidencia.tasa_aplicada,
+      fecha_tasa: evidencia.fecha_tasa,
+      fuente_tasa: evidencia.fuente_tasa,
+      es_moneda_funcional_snapshot: evidencia.es_moneda_funcional_snapshot
+    }
+  end
 end
 
 class DetalleAsientoContableSerializer
@@ -50,7 +65,7 @@ class DetalleAsientoContableSerializer
       :cuenta_contable_control, :cuenta_contable_control_id,
       :cuenta_comun, :forma_pago, :rol_contable, :tercero_type, :tercero_id, :origen_type, :origen_id,
       :origen_detalle_type, :origen_detalle_id, :entidad_type, :entidad_id,
-      :regla_flujo_efectivo_id, :regla_flujo_efectivo
+      :regla_flujo_efectivo_id, :regla_flujo_efectivo, :evidencia_moneda
     ]
   end
 end

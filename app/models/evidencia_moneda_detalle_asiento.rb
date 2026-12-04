@@ -4,7 +4,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   FUENTES_TASA = %w[snapshot_operativo tasa_documento manual reversa apertura].freeze
 
   belongs_to :detalle_asiento_contable
-  belongs_to :linea_plantilla_asiento_automatico, class_name: 'LineaPlantillaAsientoAutomatico'
+  belongs_to :linea_plantilla_asiento_automatico, class_name: 'LineaPlantillaAsientoAutomatico', optional: true
   belongs_to :divisa
   belongs_to :tasa_cambio, optional: true
 
@@ -13,11 +13,52 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   validates :importe_divisa, :tasa_aplicada, numericality: { greater_than: 0 }
   validates :fuente_tasa, inclusion: { in: FUENTES_TASA }
   validates :detalle_asiento_contable_id, uniqueness: true
+  validate :validar_linea_plantilla_segun_fuente
+  validate :bloquear_evidencia_de_apertura
+  validate :tasa_funcional_es_uno
   validate :importe_funcional_coincide_con_detalle
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
 
   private
+
+  def validar_linea_plantilla_segun_fuente
+    if fuente_tasa == 'manual'
+      errors.add(:linea_plantilla_asiento_automatico, 'no aplica a evidencia manual.') if linea_plantilla_asiento_automatico_id.present?
+    elsif linea_plantilla_asiento_automatico_id.blank?
+      errors.add(:linea_plantilla_asiento_automatico, 'es obligatoria para evidencia automática, reversa o documental.')
+    end
+  end
+
+  def bloquear_evidencia_de_apertura
+    return unless fuente_tasa == 'apertura'
+
+    errors.add(:fuente_tasa, 'la evidencia de apertura aún no está habilitada.')
+  end
+
+  def tasa_funcional_es_uno
+    return unless es_moneda_funcional_snapshot == true && tasa_aplicada.present?
+    return if tasa_aplicada.to_d == BigDecimal('1')
+
+    errors.add(:tasa_aplicada, 'debe ser 1 para la moneda funcional.')
+  end
+
+  def validar_escalas_y_rangos
+    validar_decimal(:importe_divisa, 6, DetalleAsientoContable::MAX_VALOR_DECIMAL)
+    validar_decimal(:tasa_aplicada, 10, BigDecimal('9999999999.9999999999'))
+  end
+
+  def validar_decimal(atributo, escala, maximo)
+    valor = self[atributo]
+    return if valor.blank?
+
+    decimal = BigDecimal(valor.to_s)
+    unless decimal.finite? && decimal.positive? && decimal <= maximo && decimal.round(escala, BigDecimal::ROUND_HALF_UP) == decimal
+      errors.add(atributo, "debe ser positivo y usar como máximo #{escala} decimales dentro del rango permitido.")
+    end
+  rescue ArgumentError, TypeError, FloatDomainError
+    errors.add(atributo, 'debe ser un decimal válido.')
+  end
 
   def importe_funcional_coincide_con_detalle
     detalle = detalle_asiento_contable
@@ -31,6 +72,8 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
       errors.add(:base, 'El importe y la tasa en divisa no coinciden con el importe funcional del detalle GL.')
     end
   end
+
+  before_validation :validar_escalas_y_rangos
 
   def rechazar_mutacion
     errors.add(:base, 'La evidencia monetaria es append-only y no se puede modificar ni eliminar.')

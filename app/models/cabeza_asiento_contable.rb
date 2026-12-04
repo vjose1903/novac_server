@@ -12,9 +12,11 @@ class CabezaAsientoContable < ApplicationRecord
   before_destroy :proteger_asiento_cierre_anual
   before_validation :bloquear_cambio_en_conciliacion_cerrada, if: :afecta_movimientos_gl?
   before_save :asegurar_lock_conciliacion_gl, if: :afecta_movimientos_gl?
+  before_save :proteger_refecha_con_detalles_monetarios_sin_evidencia, if: :cambio_fecha_equivalente?
   before_destroy :bloquear_borrado_en_conciliacion_cerrada, prepend: true
   before_update :proteger_asiento_conciliado
   before_destroy :proteger_asiento_conciliado
+  before_update :proteger_desactivacion_detalles_monetarios, if: -> { will_save_change_to_estado? && estado == false }
 
   # ============================================================================================================================================
   def self.models_includes
@@ -32,6 +34,8 @@ class CabezaAsientoContable < ApplicationRecord
   def self.create_update_asiento_contable(params, actor: nil)
     res = Response.new
     CabezaAsientoContable.transaction do
+      Contabilidad::AdvisoryLock.acquire!('divisa-moneda-funcional')
+      Contabilidad::AdvisoryLock.acquire!('cuenta-bancaria-mapping')
       existing = if params[:id].present?
         CabezaAsientoContable.lock.find_by(id: params[:id])
       end
@@ -82,14 +86,33 @@ class CabezaAsientoContable < ApplicationRecord
       cabeza_asiento_contable.get_sequence
       cabeza_asiento_contable.valid?
       detalles_recibidos = nil
+      bloqueo_detalles_a_quitar = nil
 
       if cabeza_asiento_contable.errors.empty?
         dependencias = [{modelo: DetalleAsientoContable, key_object: 'detalles_asientos_contables', padre: cabeza_asiento_contable}]
         res = crear_actualizar_dependencias(dependencias, params) do |key_object, dependencia_data|
           if key_object == 'detalles_asientos_contables'
-            detalles_recibidos = dependencia_data
-            cabeza_asiento_contable.detalles_asientos_contables = dependencia_data
+            ids_recibidos = dependencia_data.filter_map(&:id)
+            detalles_a_quitar = if existing
+              DetalleAsientoContable.where(cabeza_asiento_contable_id: existing.id)
+                .includes(:evidencia_moneda_detalle_asiento, :cuenta_contable_auxiliar)
+                .where.not(id: ids_recibidos).to_a
+            else
+              []
+            end
+            detalle_protegido = detalles_a_quitar.find { |detalle| detalle_no_se_puede_quitar_por_moneda?(detalle) }
+            if detalle_protegido
+              bloqueo_detalles_a_quitar = 'No se puede quitar una línea con evidencia monetaria ni una línea bancaria legacy sin evidencia del asiento.'
+            else
+              detalles_recibidos = dependencia_data
+              cabeza_asiento_contable.detalles_asientos_contables = dependencia_data
+            end
           end
+        end
+
+        if bloqueo_detalles_a_quitar
+          res.add_msg(bloqueo_detalles_a_quitar)
+          res.set_status(HTTP_STATUS_CODE[:conflict])
         end
 
         balance_result = res.status_valid ? cabeza_asiento_contable.validate_detalles_amount : res
@@ -125,9 +148,9 @@ class CabezaAsientoContable < ApplicationRecord
     respuesta.add_msg(error.message)
     respuesta.set_status(HTTP_STATUS_CODE[:conflict])
     respuesta
-  rescue ActiveRecord::RecordInvalid => error
+  rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => error
     respuesta = Response.new
-    respuesta.add_msgs(error.record.errors.full_messages)
+    respuesta.add_msgs(error.record&.errors&.full_messages.presence || [error.message])
     respuesta.set_status(HTTP_STATUS_CODE[:conflict])
     respuesta
 
@@ -138,6 +161,7 @@ class CabezaAsientoContable < ApplicationRecord
     data = { deleted: false, disabled: false }.with_indifferent_access
 
     transaction do
+      Contabilidad::AdvisoryLock.acquire!('cuenta-bancaria-mapping')
       locked = CabezaAsientoContable.lock.find_by(id: asiento.id)
       unless locked
         res.add_msg('No se encontró el asiento contable solicitado.')
@@ -147,6 +171,13 @@ class CabezaAsientoContable < ApplicationRecord
 
       if automatico_o_procesado?(locked)
         res.add_msg('Los asientos automáticos no se pueden eliminar ni desactivar.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        transaction_rollback
+      end
+
+      bloqueo_monetario = locked.bloqueo_monetario_destruccion
+      if bloqueo_monetario
+        res.add_msg(bloqueo_monetario)
         res.set_status(HTTP_STATUS_CODE[:conflict])
         transaction_rollback
       end
@@ -211,6 +242,12 @@ class CabezaAsientoContable < ApplicationRecord
     end
   end
 
+  def self.detalle_no_se_puede_quitar_por_moneda?(detalle)
+    return true if detalle.evidencia_moneda_detalle_asiento.present?
+
+    CuentaContable.vinculo_bancario_existente?([detalle.cuenta_contable_auxiliar_id])
+  end
+
   def proteger_asiento_cierre_anual
     return unless cierre_anual_id_in_database.present?
 
@@ -224,6 +261,14 @@ class CabezaAsientoContable < ApplicationRecord
       .where(detalles_asientos_contables: { cabeza_asiento_contable_id: id }, conciliaciones_bancarias: { estado: 'cerrada' }).exists?
 
     errors.add(:base, 'El asiento contiene líneas GL conciliadas en una conciliación cerrada y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
+
+  def proteger_desactivacion_detalles_monetarios
+    mensaje = bloqueo_monetario_destruccion
+    return unless mensaje
+
+    errors.add(:base, mensaje)
     throw(:abort)
   end
 
@@ -269,6 +314,45 @@ class CabezaAsientoContable < ApplicationRecord
 
   def afecta_movimientos_gl?
     new_record? || will_save_change_to_fecha_equivalente? || will_save_change_to_estado? || will_save_change_to_is_validated?
+  end
+
+  def cambio_fecha_equivalente?
+    persisted? && will_save_change_to_fecha_equivalente?
+  end
+
+  def proteger_refecha_con_detalles_monetarios_sin_evidencia
+    Contabilidad::AdvisoryLock.acquire!('cuenta-bancaria-mapping')
+    registros = DetalleAsientoContable.where(cabeza_asiento_contable_id: id)
+      .includes(:evidencia_moneda_detalle_asiento, :cuenta_contable_auxiliar).index_by(&:id)
+    if association(:detalles_asientos_contables).loaded?
+      detalles_asientos_contables.each { |detalle| registros[detalle.id] = detalle if detalle.id }
+    end
+    detalles = registros.values
+    detalles += detalles_asientos_contables.to_a.select(&:new_record?) if association(:detalles_asientos_contables).loaded?
+
+    detalles.each do |detalle|
+      evidencia = detalle.evidencia_moneda_detalle_asiento
+      if evidencia.present?
+        next unless evidencia.persisted?
+
+        errors.add(:fecha_equivalente, 'No se puede cambiar la fecha de un asiento con evidencia monetaria inmutable.')
+        throw(:abort)
+      end
+
+      if CuentaContable.vinculo_bancario_existente?([detalle.cuenta_contable_auxiliar_id])
+        errors.add(:fecha_equivalente, 'No se puede cambiar la fecha de un asiento con líneas bancarias legacy sin evidencia histórica; use una reversa autorizada.')
+        throw(:abort)
+      end
+    end
+  end
+
+  def bloqueo_monetario_destruccion
+    detalles = detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento, :cuenta_contable_auxiliar).to_a
+    return 'El asiento contiene evidencia monetaria inmutable y no se puede eliminar ni desactivar; use una reversa.' if detalles.any? { |detalle| detalle.evidencia_moneda_detalle_asiento.present? }
+
+    return nil unless detalles.any? { |detalle| CuentaContable.vinculo_bancario_existente?([detalle.cuenta_contable_auxiliar_id]) }
+
+    'El asiento contiene líneas legacy vinculadas a cuentas bancarias sin evidencia histórica y no se puede eliminar ni desactivar.'
   end
 
   # ============================================================================================================================================

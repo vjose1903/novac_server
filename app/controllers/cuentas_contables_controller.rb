@@ -13,6 +13,8 @@ class CuentasContablesController < ApplicationController
 
       cuentas        = CuentaContable.all.order('codigo ASC').where("#{get_parametros_opcionales[:"only_aux"] ? 'is_control=false' : ''} #{get_parametros_opcionales[:"only_control"] ? 'is_control=true' : ''}").includes(CuentaContable.models_includes)
 
+      cuentas = CuentaContable.asignar_contexto_divisa_banco!(cuentas.to_a) if get_parametros_opcionales[:contexto_divisa_banco]
+
       cuentas_send   = get_parametros_opcionales[:"iterator"] ? CatalogoCuenta::CuentaContable.iterator(cuentas, get_parametros_opcionales) : serialize_parser(cuentas, get_parametros_opcionales)
 
       return Response.new(params, nil, cuentas_send, nil).send_response self
@@ -57,6 +59,8 @@ class CuentasContablesController < ApplicationController
         only_control:          params.has_key?(:only_control) ? params[:only_control].to_boolean                  : false,
         include_fathers_tree:  params.has_key?(:include_fathers_tree) ? params[:include_fathers_tree].to_boolean  : false,
         label:                 params.has_key?(:label) ? params[:label].to_boolean                                : false,
+        contexto_divisa_banco: params.has_key?(:only_aux) && params[:only_aux].to_boolean &&
+          params.has_key?(:label) && params[:label].to_boolean,
       }
     end
 

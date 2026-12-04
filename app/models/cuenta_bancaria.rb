@@ -1,4 +1,7 @@
 class CuentaBancaria < ApplicationRecord
+  before_update :proteger_vinculo_gl_legacy, if: :cambia_vinculo_gl?
+  before_destroy :proteger_borrado_vinculo_gl_legacy
+
   belongs_to :banco
   belongs_to :tipo_cuenta_bancaria
   belongs_to :divisa
@@ -29,6 +32,44 @@ class CuentaBancaria < ApplicationRecord
     info
   end
 
+  def legacy_gl_sin_evidencia?
+    ids = [cuenta_contable_id, cuenta_contable_prima_id]
+    ids.concat([cuenta_contable_id_in_database, cuenta_contable_prima_id_in_database]) if persisted?
+    CuentaContable.detalles_legacy_sin_evidencia?(ids)
+  end
+
+  def tiene_detalles_gl?
+    ids = [cuenta_contable_id, cuenta_contable_prima_id]
+    ids.concat([cuenta_contable_id_in_database, cuenta_contable_prima_id_in_database]) if persisted?
+    CuentaContable.detalles_gl_existentes?(ids)
+  end
+
+  def cambia_vinculo_gl?
+    will_save_change_to_banco_id? || will_save_change_to_divisa_id? ||
+      will_save_change_to_cuenta_contable_id? || will_save_change_to_cuenta_contable_prima_id? ||
+      will_save_change_to_estado?
+  end
+
+  def proteger_vinculo_gl_legacy
+    Contabilidad::AdvisoryLock.acquire!('cuenta-bancaria-mapping')
+    if will_save_change_to_estado? && estado == false && tiene_detalles_gl?
+      errors.add(:base, 'No se puede desactivar esta cuenta bancaria porque tiene movimientos GL; conserve la relación para el historial y la conciliación.')
+      throw(:abort)
+    end
+    return unless legacy_gl_sin_evidencia?
+
+    errors.add(:base, 'No se puede cambiar ni desactivar el vínculo bancario porque existen movimientos GL legacy sin evidencia monetaria.')
+    throw(:abort)
+  end
+
+  def proteger_borrado_vinculo_gl_legacy
+    Contabilidad::AdvisoryLock.acquire!('cuenta-bancaria-mapping')
+    return unless tiene_detalles_gl?
+
+    errors.add(:base, 'No se puede eliminar esta cuenta bancaria porque tiene movimientos GL; conserve la relación para el historial y la conciliación.')
+    throw(:abort)
+  end
+
   # ============================================================================================================================================
 
   def self.create_update_cuenta_bancaria(params, banco, is_save=false)
@@ -38,8 +79,9 @@ class CuentaBancaria < ApplicationRecord
 
     if !banco.nil? && banco.estado
       CuentaBancaria.transaction do
+        Contabilidad::AdvisoryLock.acquire!('cuenta-bancaria-mapping')
 
-        cuenta_bancaria                            = CuentaBancaria.where(:id => params[:id]).first_or_create
+        cuenta_bancaria                            = CuentaBancaria.lock.where(:id => params[:id]).first_or_create
         cuenta_bancaria_original                   = cuenta_bancaria.attributes.with_indifferent_access if params.obj_has?(:id)
 
         cuenta_bancaria.banco_id                   = params[:banco_id]                    if params.obj_has?(:banco_id)
@@ -74,7 +116,7 @@ class CuentaBancaria < ApplicationRecord
             cuenta_bancaria.secuencia_documento    = dependency_data if key_object == 'secuencia_documento'
           }
 
-          if res.status_valid && (!is_save || (is_save && cuenta_bancaria.save!))
+          if res.status_valid && (!is_save || (is_save && cuenta_bancaria.save))
             res.set_data(cuenta_bancaria)
           end
         end
