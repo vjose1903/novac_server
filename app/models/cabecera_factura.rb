@@ -255,6 +255,7 @@ class CabeceraFactura < ApplicationRecord
 
     if dgii_job_id && res.status_valid
       DgiiSendWorker.process_direct_initial_job!(dgii_job_id) if dgii_route == :direct
+      DgiiSendWorker.prepare_contingency_initial_job!(dgii_job_id) if dgii_route == :contingency_prepare
       job = DgiiSendJob.find(dgii_job_id)
       res.set_data(job.document,
         { all: true, movimientos_viaje: true, dgii_send_job_id: true, dgii_print_mode: true })

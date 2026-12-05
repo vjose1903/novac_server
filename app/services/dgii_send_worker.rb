@@ -7,7 +7,7 @@ class DgiiSendWorker
   RETRY_INTERVAL = 5.minutes
   DIRECT_SEND_ATTEMPTS = 3
   DIRECT_VALIDATION_ATTEMPTS = 15
-  DIRECT_VALIDATION_SECONDS = 25
+  DIRECT_VALIDATION_SECONDS = 30
 
   def self.run_forever
     @stopping = false
@@ -63,6 +63,15 @@ class DgiiSendWorker
     return { status: 'queued' } unless job&.status == 'sending' && job.stage == 'direct_preparing'
 
     new(job, job.lease_token).send(:send_direct_initial).tap do
+      sync_contingency_mode
+    end
+  end
+
+  def self.prepare_contingency_initial_job!(job_id)
+    job = DgiiSendJob.find_by(id: job_id)
+    return { status: 'queued' } unless job&.status == 'sending' && job.stage == 'preparing'
+
+    new(job, job.lease_token).send(:prepare_contingency_initial).tap do
       sync_contingency_mode
     end
   end
@@ -258,6 +267,30 @@ class DgiiSendWorker
         last_error_message: 'El envío directo continuará automáticamente en la cola.')
     end
     { status: @job.status, message: @job.last_error_message }
+  end
+
+  def prepare_contingency_initial
+    @transmission_started = false
+    document = @job.document
+    unless document
+      defer_preparation_failure('DOCUMENT_NOT_FOUND', 'No se encontró el documento asociado; se reintentará en 5 minutos.', contingency: true)
+      return { status: @job.status }
+    end
+
+    @job.with_active_lease!(@lease_token) { document.update_columns(dgii_send_status: 'sending') }
+    prepared = prepare_payload(document) do |code, message|
+      defer_preparation_failure(code, message, contingency: true)
+    end
+    return { status: @job.status } unless prepared
+
+    finish(status: 'queued', stage: 'ready_to_transmit', sequence_status: 'reserved',
+      next_attempt_at: Time.current, attempt_stage: 'preparing')
+    { status: @job.status }
+  rescue StandardError => error
+    Rails.logger.error({ event: 'dgii_contingency_preparation_error', job_id: @job.id, code: error.class.name }.to_json)
+    defer_preparation_failure(error.class.name,
+      'No se pudo preparar el e-CF para la contingencia; se reintentará en 5 minutos.', contingency: true) unless @finished
+    { status: @job.status }
   end
 
   def wait_for_direct_validation(response, data)
