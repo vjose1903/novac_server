@@ -79,11 +79,19 @@ module Contabilidad
               raise ReglaIncompletaError, ['El pago a suplidor requiere un solo cheque y exactamente una contrapartida configurada.']
             end
           else
-            formas_mapeadas = lineas.select { |linea| ambito(linea) == 'pago' }.map { |linea| value(linea, :selector_key).to_s }
-            formas_usadas = pagos_contexto.select { |pago| BigDecimal(pago.monto.to_s).positive? }.map(&:forma_pago).uniq
-            faltantes = formas_usadas - formas_mapeadas
-            if faltantes.any?
-              raise ReglaIncompletaError, ["Falta mapear una cuenta contable para estas formas de pago: #{faltantes.join(', ')}."]
+            if evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true
+              lineas_fx = lineas.select { |linea| ambito(linea) == 'pago' && value(linea, :selector_key) == 'banco_recibo_fx' }
+              unless pagos_contexto.one? && lineas_fx.one?
+                raise ReglaIncompletaError, ['El cobro FX requiere un solo tender y una línea bancaria FX única en la plantilla.']
+              end
+            else
+              formas_mapeadas = lineas.select { |linea| ambito(linea) == 'pago' && value(linea, :selector_tipo) == 'cuenta_forma_pago' }
+                .map { |linea| value(linea, :selector_key).to_s }
+              formas_usadas = pagos_contexto.select { |pago| BigDecimal(pago.monto.to_s).positive? }.map(&:forma_pago).uniq
+              faltantes = formas_usadas - formas_mapeadas
+              if faltantes.any?
+                raise ReglaIncompletaError, ["Falta mapear una cuenta contable para estas formas de pago: #{faltantes.join(', ')}."]
+              end
             end
           end
         end
@@ -100,6 +108,14 @@ module Contabilidad
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           when 'pago'
+            if value(linea, :selector_tipo) == 'cuenta_bancaria' && value(linea, :selector_key) == 'banco_recibo_fx'
+              monto = resolver_importe!(linea, importes, nil, BigDecimal('1'))
+              next [] if omitir_linea?(linea, monto)
+
+              [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
+            elsif evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true
+              next []
+            else
             monto_pago = if evento_key.to_s == 'pago_suplidor_cheque'
               pagos_contexto.sum { |pago| BigDecimal(pago.monto.to_s) }
             else
@@ -110,13 +126,21 @@ module Contabilidad
             next [] if omitir_linea?(linea, monto)
 
             [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
+            end
           when 'aplicacion'
+            if evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true &&
+                !(value(linea, :selector_key) == 'cuenta_por_cobrar_fx' &&
+                  value(linea, :importe_key) == 'valor_funcional_cxc_liberado')
+              next []
+            end
             detalles_contexto.map do |detalle|
-              monto = resolver_importe!(linea, importes, detalle, conversion_factor)
+              valores_detalle = valor_importes_detalle(importes_por_detalle, detalle)
+              monto = resolver_importe!(linea, importes, detalle, conversion_factor, valores_detalle)
               next if omitir_linea?(linea, monto)
 
               factura_origen = detalle.cabecera_factura
               contexto_linea = contexto.merge(
+                recibo: value(contexto, :recibo),
                 entidad: value(contexto, :entidad),
                 tercero: value(contexto, :tercero),
                 origen_detalle: detalle,
@@ -172,11 +196,31 @@ module Contabilidad
 
       def resolver_importe!(linea, importes, detalle = nil, conversion_factor = BigDecimal('1'), valores_detalle = nil)
         fuente = value(linea, :importe_key).to_s
+        if fuente == 'ganancia_perdida_realizada'
+          diferencia_cruda = value(importes, :diferencia_realizada)
+          diferencia = begin
+            diferencia_cruda.blank? ? BigDecimal('0') : BigDecimal(diferencia_cruda.to_s)
+          rescue ArgumentError, TypeError, FloatDomainError
+            raise ReglaIncompletaError, ['La diferencia realizada no es un importe decimal válido.']
+          end
+          raise ReglaIncompletaError, ['La diferencia realizada debe ser finita.'] unless diferencia.finite?
+
+          monto = case value(linea, :selector_key).to_s
+          when 'ganancia_realizada' then [diferencia, BigDecimal('0')].max
+          when 'perdida_realizada' then [-diferencia, BigDecimal('0')].max
+          else
+            raise ReglaIncompletaError, ["El rol #{value(linea, :selector_key)} no corresponde a ganancia o pérdida FX."]
+          end
+          return BigDecimal('0') if monto.zero? && value(linea, :omitir_si_cero) == true
+          raise ReglaIncompletaError, ["El importe de la línea #{value(linea, :orden)} debe ser mayor que cero."] unless monto.positive?
+
+          return monto
+        end
         monto = @importe_resolver.resolver(
           key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle,
           valores_detalle: valores_detalle,
           omitir_si_cero: value(linea, :omitir_si_cero) == true
-        ) * (fuente == 'valor_funcional' ? BigDecimal('1') : conversion_factor)
+        ) * (fuente.start_with?('valor_funcional') ? BigDecimal('1') : conversion_factor)
         if monto.zero? && value(linea, :omitir_si_cero) == true
           return BigDecimal('0')
         end
@@ -550,9 +594,13 @@ module Contabilidad
       def crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
         resultado = @cuenta_resolver.resolver(linea, contexto_linea)
         cuenta = resultado.fetch(:cuenta)
-        rol = rol_contable_linea(linea, evento_key)
+        rol_semantico = rol_contable_linea(linea, evento_key)
         evidencia_por_rol = value(contexto_linea, :evidencia_moneda_por_rol) || {}
-        evidencia_moneda = rol.present? ? (value(evidencia_por_rol, rol.to_sym) || value(evidencia_por_rol, rol)) : nil
+        evidencia_moneda = rol_semantico.present? ?
+          (value(evidencia_por_rol, rol_semantico.to_sym) || value(evidencia_por_rol, rol_semantico)) : nil
+        # Keep the ledger/reporting role stable while the FX template distinguishes
+        # the book-value CxC line from the legacy nominal application line.
+        rol = rol_semantico == 'cuenta_por_cobrar_fx' ? 'cuenta_por_cobrar' : rol_semantico
         factura_fx = value(contexto_linea, :factura_fx)
         if evidencia_moneda.nil? && factura_fx && evento_key.to_s == 'factura_venta_credito'
           evidencia_moneda = Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.evidencia_para_linea(

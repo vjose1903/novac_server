@@ -83,7 +83,7 @@ class RecibosIngreso < ApplicationRecord
       recibo.balance_cliente       = params[:balance_cliente]
       recibo.estado                = params.has_key?(:estado) ? params[:estado] : true
 
-      res_valid = bloquear_facturas_recibo!(params[:detalle_recibos], recibo.cliente_id)
+      res_valid = bloquear_facturas_recibo!(params[:detalle_recibos], recibo.cliente_id, pagos: pagos)
       unless res_valid.status_valid
         res.add_msgs(res_valid.get_msgs.to_a)
         res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -115,7 +115,7 @@ class RecibosIngreso < ApplicationRecord
 
           contabilizacion_exitosa = true
           mensajes_contabilidad = begin
-            res_valid.status_valid ? contabilizar_recibo_si_aplica!(recibo) : []
+          res_valid.status_valid ? contabilizar_recibo_si_aplica!(recibo, pagos_fx: pagos) : []
           rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
             Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
             Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
@@ -302,11 +302,27 @@ class RecibosIngreso < ApplicationRecord
     return res
   end
 
-  private_class_method def self.contabilizar_recibo_si_aplica!(recibo)
+  private_class_method def self.contabilizar_recibo_si_aplica!(recibo, pagos_fx: [])
     return [] unless system_has_contabilidad == true
 
     fecha = recibo.fecha_equivalente&.to_date
     raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['El recibo no tiene una fecha efectiva válida para contabilizar.'] unless fecha
+
+    facturas_fx = recibo.detalle_recibos.includes(:cabecera_factura).filter_map do |detalle|
+      factura = detalle.cabecera_factura
+      factura if factura_fx_en_recibo?(factura)
+    end
+    if facturas_fx.any?
+      if facturas_fx.length != 1 || recibo.detalle_recibos.size != 1
+        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['El primer flujo de cobros FX admite una sola factura por recibo.']
+      end
+      begin
+        asiento = Contabilidad::MonedaExtranjera::CobroRecibo.new.procesar!(recibo: recibo, pagos_fx: pagos_fx)
+      rescue Contabilidad::MonedaExtranjera::CobroRecibo::Error => error
+        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, [error.message]
+      end
+      return ["Asiento automático ##{asiento.id} creado para el cobro FX del recibo de ingreso."]
+    end
 
     plantillas = PlantillaAsientoAutomatico.vigente('recibo_ingreso', fecha).limit(2).to_a
     if plantillas.empty?
@@ -346,7 +362,7 @@ class RecibosIngreso < ApplicationRecord
     ["Asiento automático ##{asiento.id} creado para el recibo de ingreso."]
   end
 
-  private_class_method def self.bloquear_facturas_recibo!(detalles, cliente_id)
+  private_class_method def self.bloquear_facturas_recibo!(detalles, cliente_id, pagos: [])
     res = Response.new
     aplicaciones = Array(detalles)
     if aplicaciones.empty?
@@ -373,10 +389,20 @@ class RecibosIngreso < ApplicationRecord
       return res
     end
 
-    if facturas.any? { |factura| factura.divisa.present? && factura.divisa.is_principal == false }
-      res.add_msg('Los recibos de facturas en moneda extranjera permanecen bloqueados hasta completar el registro monetario, el asiento y su reversa compensatoria.')
-      res.set_status(HTTP_STATUS_CODE[:conflict])
-      return res
+    if facturas.any? { |factura| factura_fx_en_recibo?(factura) }
+      if facturas.length != 1 || aplicaciones.length != 1
+        res.add_msg('El primer flujo de cobros FX admite una sola factura por recibo.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+      begin
+        Contabilidad::FeatureGateMonedaExtranjera.asegurar_recibo_fx_habilitado!
+        Contabilidad::FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: 'cobro')
+      rescue Contabilidad::FeatureGateMonedaExtranjera::Error => error
+        res.add_msg(error.message)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
     end
 
     if system_has_contabilidad == true
@@ -393,6 +419,13 @@ class RecibosIngreso < ApplicationRecord
       end
     end
     res
+  end
+
+  private_class_method def self.factura_fx_en_recibo?(factura)
+    return false unless factura&.divisa_id.present?
+
+    divisa = factura.divisa
+    divisa.blank? || !divisa.estado? || !divisa.is_principal
   end
 
   private def proteger_snapshot_fx_recibo

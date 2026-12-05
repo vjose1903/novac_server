@@ -1,7 +1,7 @@
 class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   self.table_name = 'evidencias_moneda_detalles_asientos'
 
-  FUENTES_TASA = %w[snapshot_operativo tasa_documento manual reversa apertura].freeze
+  FUENTES_TASA = %w[snapshot_operativo tasa_documento manual reversa apertura recibo_fx valor_en_libros].freeze
 
   belongs_to :detalle_asiento_contable
   belongs_to :linea_plantilla_asiento_automatico, class_name: 'LineaPlantillaAsientoAutomatico', optional: true
@@ -77,6 +77,11 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
 
     importe_gl = detalle.valor_debito.presence || detalle.valor_credito
     return if importe_gl.blank?
+
+    # For a CxC release, the stored rate is the carrying ratio of the ledger
+    # balance. The authoritative functional amount is the exact book value
+    # checked by Persistidor against the locked subledger, not amount × rounded rate.
+    return if fuente_tasa == 'valor_en_libros'
 
     convertido = (importe_divisa.to_d * tasa_aplicada.to_d).round(6, BigDecimal::ROUND_HALF_UP)
     esperado = convertido + ajuste_redondeo_funcional.to_d

@@ -3,7 +3,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
   EVENTOS = %w[factura cobro nota_credito revaluacion reversa].freeze
   LADOS = %w[debito credito].freeze
-  FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual reversa].freeze
+  FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual valor_en_libros reversa].freeze
 
   belongs_to :cabecera_factura
   belongs_to :cliente
@@ -47,6 +47,13 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
   def calculo_funcional_coincide
     return if importe_divisa.blank? || tasa_aplicada.blank? || importe_funcional.blank?
+
+    if evento == 'cobro' && fuente_tasa == 'valor_en_libros'
+      carrying = (BigDecimal(importe_funcional.to_s) / BigDecimal(importe_divisa.to_s)).round(10, BigDecimal::ROUND_HALF_UP)
+      errors.add(:tasa_aplicada, 'debe reflejar el tipo carrying calculado desde el saldo funcional y original del subledger.') unless
+        BigDecimal(tasa_aplicada.to_s).round(10, BigDecimal::ROUND_HALF_UP) == carrying
+      return
+    end
 
     calculado = if evento == 'factura' && cabecera_factura&.total_funcional_decimal.present?
       BigDecimal(cabecera_factura.total_funcional_decimal.to_s).round(6, BigDecimal::ROUND_HALF_UP)
@@ -114,7 +121,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   end
 
   def escritura_fx_permanence_bloqueada
-    Contabilidad::FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!
+    Contabilidad::FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: evento)
   rescue Contabilidad::FeatureGateMonedaExtranjera::Error => error
     errors.add(:base, error.message)
   end

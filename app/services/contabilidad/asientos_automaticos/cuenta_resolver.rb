@@ -19,6 +19,8 @@ module Contabilidad
           resolver_cuenta_origen(linea, contexto)
         when 'cuenta_bancaria'
           resolver_cuenta_bancaria(linea, contexto)
+        when 'cuenta_politica_fx'
+          resolver_cuenta_politica_fx(linea, contexto)
         else
           raise CuentaNoResueltaError, "Selector de cuenta desconocido: #{linea.selector_tipo}."
         end
@@ -69,6 +71,8 @@ module Contabilidad
       end
 
       def resolver_cuenta_bancaria(linea, contexto)
+        return resolver_cuenta_bancaria_recibo_fx(linea, contexto) if
+          linea.plantilla_asiento_automatico&.key == 'recibo_ingreso' && linea.selector_key == 'banco_recibo_fx'
         return resolver_cuenta_bancaria_pago_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
         return resolver_cuenta_bancaria_liquidacion_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
@@ -148,7 +152,7 @@ module Contabilidad
         if linea.selector_key == 'cuenta_por_pagar' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
           return resolver_cuenta_por_pagar_historica(linea, contexto, factura)
         end
-        unless linea.selector_key == 'cuenta_por_cobrar'
+        unless %w[cuenta_por_cobrar cuenta_por_cobrar_fx].include?(linea.selector_key)
           raise CuentaNoResueltaError, "El rol de cuenta de origen #{linea.selector_key} no está permitido para este evento."
         end
 
@@ -164,7 +168,8 @@ module Contabilidad
           raise CuentaNoResueltaError, "La factura #{factura.id} no tiene una contabilización de crédito procesada; no se puede liquidar CxC automáticamente."
         end
 
-        detalles = asiento.detalles_asientos_contables.where(rol_contable: linea.selector_key).to_a
+        rol_historico = linea.selector_key == 'cuenta_por_cobrar_fx' ? 'cuenta_por_cobrar' : linea.selector_key
+        detalles = asiento.detalles_asientos_contables.where(rol_contable: rol_historico).to_a
         unless detalles.one? && detalles.first.valor_debito.present? && detalles.first.valor_credito.blank?
           raise CuentaNoResueltaError, "La factura #{factura.id} no tiene una única línea histórica de CxC identificable."
         end
@@ -176,6 +181,46 @@ module Contabilidad
         end
 
         [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_politica_fx(linea, contexto)
+        recibo = contexto[:recibo] || contexto['recibo']
+        politica = contexto[:politica_moneda_extranjera] || contexto['politica_moneda_extranjera']
+        configuracion = politica.configuracion_moneda_extranjera if politica.is_a?(PoliticaMonedaExtranjera)
+        unless linea.plantilla_asiento_automatico&.key == 'recibo_ingreso' && recibo.is_a?(RecibosIngreso) &&
+            recibo.persisted? && politica.is_a?(PoliticaMonedaExtranjera) && politica.persisted? &&
+            politica.evento_key == 'recibo_ingreso' &&
+            configuracion&.publicada_at.present? && configuracion.version.to_s == contexto[:configuracion_moneda_extranjera]&.version.to_s &&
+            configuracion.vigente_desde <= recibo.fecha_equivalente.to_date
+          raise CuentaNoResueltaError, 'La línea FX requiere la política publicada e inmutable del recibo.'
+        end
+        cuenta = case linea.selector_key.to_s
+        when 'ganancia_realizada' then politica.cuenta_ganancia_realizada
+        when 'perdida_realizada' then politica.cuenta_perdida_realizada
+        end
+        unless cuenta&.persisted? && cuenta.estado? && !cuenta.is_control && cuenta.tipo == TipoGrupo.nominal
+          raise CuentaNoResueltaError, "La política FX no tiene una cuenta nominal activa para #{linea.selector_key}."
+        end
+        [cuenta, nil, false]
+      end
+
+      def resolver_cuenta_bancaria_recibo_fx(linea, contexto)
+        recibo = contexto[:recibo] || contexto['recibo']
+        tender = contexto[:tender_recibo_divisa] || contexto['tender_recibo_divisa']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        unless linea.ambito == 'pago' && linea.importe_key == 'valor_funcional_recibido' &&
+            recibo.is_a?(RecibosIngreso) && recibo.persisted? && tender.is_a?(TenderReciboDivisa) && tender.persisted? &&
+            tender.recibos_ingreso_id == recibo.id && banco.is_a?(CuentaBancaria) && banco.persisted? &&
+            banco.id == tender.cuenta_bancaria_id && linea.selector_key == 'banco_recibo_fx'
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere el banco snapshot del tender FX persistido."
+        end
+        unless banco.estado? && banco.divisa_id.to_s == tender.divisa_id.to_s &&
+            banco.cuenta_contable_id.to_s == tender.cuenta_contable_id.to_s
+          raise CuentaNoResueltaError, 'El banco debe permanecer activo y coincidir con el snapshot de cuenta y divisa del tender FX.'
+        end
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, 'La cuenta contable del tender FX')
+        [cuenta, nil, false]
       end
 
       def resolver_cuenta_transitoria_cheque(linea, contexto)

@@ -84,6 +84,9 @@ class DetalleRecibo < ApplicationRecord
     res = Response.new
 
     cabecera_factura = self.cabecera_factura
+    if cabecera_factura&.divisa&.is_principal == false
+      return res
+    end
     resultCliente    = Cliente.calculate_balance_cliente(cabecera_factura.cliente_id, params[:deposito], "-", true)
 
     unless resultCliente.status_valid

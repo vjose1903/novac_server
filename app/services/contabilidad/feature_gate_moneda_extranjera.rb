@@ -2,6 +2,9 @@ module Contabilidad
   module FeatureGateMonedaExtranjera
     VENTAS_FX_HABILITADAS = false
     PARTIDAS_CXC_FX_HABILITADAS = false
+    PARTIDAS_CXC_FACTURAS_FX_HABILITADAS = false
+    PARTIDAS_CXC_COBROS_FX_HABILITADAS = false
+    RECIBOS_FX_HABILITADOS = false
 
     MENSAJE_VENTA_BLOQUEADA = 'Las facturas de venta en moneda extranjera todavía no están habilitadas. Configure el subledger de clientes y los medios de pago en moneda extranjera antes de emitirlas.'.freeze
 
@@ -25,10 +28,24 @@ module Contabilidad
       VENTAS_FX_HABILITADAS ? nil : MENSAJE_VENTA_BLOQUEADA
     end
 
-    def asegurar_partida_cxc_fx_habilitada!
-      return true if PARTIDAS_CXC_FX_HABILITADAS
+    def asegurar_partida_cxc_fx_habilitada!(evento: nil)
+      habilitada = case evento.to_s
+      when 'factura'
+        PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      when 'cobro'
+        PARTIDAS_CXC_COBROS_FX_HABILITADAS
+      else
+        PARTIDAS_CXC_FX_HABILITADAS
+      end
+      return true if habilitada
 
-      raise Error, 'La escritura del subledger de cuentas por cobrar en moneda extranjera todavía no está habilitada.'
+      raise Error, "La escritura del subledger de cuentas por cobrar FX para #{evento.presence || 'este evento'} todavía no está habilitada."
+    end
+
+    def asegurar_recibo_fx_habilitado!
+      return true if RECIBOS_FX_HABILITADOS
+
+      raise Error, 'La contabilización de recibos FX permanece bloqueada hasta completar y revisar su reversa compensatoria.'
     end
 
     def obtener_parametro(params, key)

@@ -4,7 +4,7 @@ module Contabilidad
       class Error < StandardError; end
 
       def registrar_factura!(factura:)
-        FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!
+        FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: 'factura')
         validar_factura!(factura)
 
         clave = "factura_cxc_fx:#{factura.id}:factura:1"

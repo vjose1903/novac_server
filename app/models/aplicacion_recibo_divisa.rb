@@ -85,6 +85,13 @@ class AplicacionReciboDivisa < ApplicationRecord
   def valor_funcional_liberado_coincide
     return if importe_aplicado_divisa.blank? || tasa_carrying_aplicada.blank? || importe_funcional_liberado.blank?
 
+    if partida_cuenta_cobrar_divisa&.fuente_tasa == 'valor_en_libros'
+      esperado = BigDecimal(partida_cuenta_cobrar_divisa.importe_funcional.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+      registrado = BigDecimal(importe_funcional_liberado.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+      errors.add(:importe_funcional_liberado, 'debe coincidir exactamente con el valor en libros liberado del subledger.') unless esperado == registrado
+      return
+    end
+
     calculado = (BigDecimal(importe_aplicado_divisa.to_s) * BigDecimal(tasa_carrying_aplicada.to_s)).round(6, BigDecimal::ROUND_HALF_UP)
     registrado = BigDecimal(importe_funcional_liberado.to_s).round(6, BigDecimal::ROUND_HALF_UP)
     errors.add(:importe_funcional_liberado, 'debe coincidir con el importe aplicado valorizado al carrying rate.') unless calculado == registrado

@@ -361,9 +361,96 @@ module Contabilidad
           return
         end
 
+        if fuente == 'recibo_fx'
+          validar_evidencia_tender_fx_recibo!(detalle, propuesta, linea_plantilla, snapshot, rol)
+          return
+        end
+
+        if fuente == 'valor_en_libros'
+          validar_evidencia_cxc_fx_recibo!(detalle, propuesta, linea_plantilla, snapshot, rol)
+          return
+        end
+
         raise ErrorPersistencia, 'La fuente de evidencia monetaria aún no está habilitada para este escritor.'
       rescue ArgumentError, TypeError
         raise ErrorPersistencia, 'El snapshot monetario del posting contiene un importe, tasa o fecha inválidos.'
+      end
+
+      def validar_evidencia_tender_fx_recibo!(detalle, propuesta, linea, snapshot, rol)
+        recibo = RecibosIngreso.find_by(id: proposal_value(propuesta, :origen_id))
+        tender = recibo&.tenders_recibo_divisas&.includes(:cuenta_bancaria)&.first
+        esperado = rol == 'banco_recibo_fx' && proposal_value(propuesta, :origen_type).to_s == 'RecibosIngreso' &&
+          proposal_value(propuesta, :evento_key).to_s == 'recibo_ingreso' && linea.ambito == 'pago' &&
+          linea.selector_tipo == 'cuenta_bancaria' && linea.selector_key == 'banco_recibo_fx' &&
+          linea.rol_contable_semantico.to_s == 'banco_recibo_fx'
+        raise ErrorPersistencia, 'La evidencia de tasa recibida solo corresponde al rol de banco FX del recibo.' unless esperado && recibo && tender
+
+        cuenta_bancaria = tender.cuenta_bancaria
+        divisa = tender.divisa
+        tasa = BigDecimal(tender.tasa_aplicada.to_s).round(10, BigDecimal::ROUND_HALF_UP)
+        monto = BigDecimal(tender.importe_divisa.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+        moneda_funcional = tender.divisa_funcional
+        coincide = tender.recibos_ingreso_id.to_s == recibo.id.to_s && cuenta_bancaria&.estado? &&
+          detalle.cuenta_contable_auxiliar_id.to_s == tender.cuenta_contable_id.to_s &&
+          divisa&.estado? && divisa.is_principal == false &&
+          line_value(snapshot, :divisa_id).to_s == tender.divisa_id.to_s &&
+          line_value(snapshot, :es_moneda_funcional_snapshot) == false && line_value(snapshot, :tasa_cambio_id).to_s == tender.tasa_cambio_id.to_s &&
+          line_value(snapshot, :divisa_codigo_snapshot).to_s == tender.divisa_codigo_snapshot.to_s &&
+          decimal_snapshot(line_value(snapshot, :importe_divisa), 6) == monto &&
+          decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10) == tasa &&
+          line_value(snapshot, :fecha_tasa).to_s == tender.fecha_tasa&.iso8601 &&
+          moneda_funcional&.estado? && moneda_funcional.is_principal &&
+          moneda_funcional.id.to_s == tender.divisa_funcional_id.to_s &&
+          decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6).zero?
+        raise ErrorPersistencia, 'La evidencia del tender FX no coincide con el snapshot persisted de tasa y banco.' unless coincide
+      end
+
+      def validar_evidencia_cxc_fx_recibo!(detalle, propuesta, linea, snapshot, rol)
+        recibo = RecibosIngreso.find_by(id: proposal_value(propuesta, :origen_id))
+        origen = if detalle.origen_detalle_type == 'DetalleRecibo'
+          DetalleRecibo.find_by(id: detalle.origen_detalle_id, recibos_ingreso_id: recibo&.id)
+        end
+        factura = origen&.cabecera_factura
+        permitido = rol == 'cuenta_por_cobrar' && propuesta_valor_fx?(propuesta) &&
+          linea.ambito == 'aplicacion' && linea.selector_tipo == 'cuenta_origen' &&
+          linea.selector_key == 'cuenta_por_cobrar_fx' && linea.importe_key == 'valor_funcional_cxc_liberado' &&
+          linea.rol_contable_semantico.to_s == 'cuenta_por_cobrar_fx'
+        raise ErrorPersistencia, 'La evidencia de CxC en libros solo corresponde al rol histórico de aplicación FX.' unless permitido && origen && factura
+
+        eventos = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id)
+          .where('fecha_operacion <= ?', proposal_value(propuesta, :fecha).to_date)
+          .where.not(evento: 'cobro', origen_type: 'RecibosIngreso', origen_id: recibo.id)
+          .order(:fecha_operacion, :id).to_a
+        saldo_divisa = BigDecimal('0')
+        saldo_funcional = BigDecimal('0')
+        eventos.each do |partida|
+          signo = partida.lado == 'debito' ? BigDecimal('1') : BigDecimal('-1')
+          saldo_divisa += signo * BigDecimal(partida.importe_divisa.to_s)
+          saldo_funcional += signo * BigDecimal(partida.importe_funcional.to_s)
+        end
+        importe_aplicado = BigDecimal(origen.deposito.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+        raise ErrorPersistencia, 'El subledger no contiene un saldo FX positivo antes de aplicar el recibo.' unless saldo_divisa.positive? && saldo_funcional.positive? && importe_aplicado.positive? && importe_aplicado <= saldo_divisa
+        liberado = if importe_aplicado.round(6, BigDecimal::ROUND_HALF_UP) == saldo_divisa.round(6, BigDecimal::ROUND_HALF_UP)
+          saldo_funcional.round(6, BigDecimal::ROUND_HALF_UP)
+        else
+          (importe_aplicado / saldo_divisa * saldo_funcional).round(6, BigDecimal::ROUND_HALF_UP)
+        end
+        carrying = (liberado / importe_aplicado).round(10, BigDecimal::ROUND_HALF_UP)
+        coincide = factura.divisa_id.to_s == line_value(snapshot, :divisa_id).to_s &&
+          line_value(snapshot, :es_moneda_funcional_snapshot) == false &&
+          line_value(snapshot, :tasa_cambio_id).blank? &&
+          line_value(snapshot, :divisa_codigo_snapshot).to_s == factura.divisa_codigo_snapshot.to_s &&
+          decimal_snapshot(line_value(snapshot, :importe_divisa), 6) == importe_aplicado &&
+          decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10) == carrying &&
+          line_value(snapshot, :fecha_tasa).to_s == proposal_value(propuesta, :fecha).to_date.iso8601 &&
+          decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6).zero? &&
+          (detalle.valor_credito.to_d.round(6, BigDecimal::ROUND_HALF_UP) == liberado)
+        raise ErrorPersistencia, 'La evidencia de CxC no coincide con el saldo funcional histórico del subledger.' unless coincide
+      end
+
+      def propuesta_valor_fx?(propuesta)
+        proposal_value(propuesta, :origen_type).to_s == 'RecibosIngreso' &&
+          proposal_value(propuesta, :evento_key).to_s == 'recibo_ingreso'
       end
 
       def valores_snapshot_iguales?(snapshot, evidencia_original)

@@ -66,8 +66,33 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         depositos.one? && depositos.first.selector_tipo == 'cuenta_origen' && depositos.first.selector_key == 'cuenta_por_cobrar'
       errores << 'La plantilla de recibo debe tener exactamente una línea de mora en una cuenta fija.' unless
         moras.one? && moras.first.selector_tipo == 'cuenta_fija' && moras.first.omitir_si_cero == true
-      errores << 'La plantilla de recibo solo admite líneas por aplicación y por forma de pago.' if
-        lineas.any? { |linea| !%w[aplicacion pago].include?(linea.ambito) }
+      roles_fx = %w[cuenta_por_cobrar_fx banco_recibo_fx ganancia_realizada perdida_realizada]
+      lineas_fx = lineas.select { |linea| roles_fx.include?(linea.rol_contable_semantico) }
+      errores << 'La plantilla de recibo solo admite líneas por aplicación/pago y líneas documento de ganancia/pérdida FX explícitas.' if
+        lineas.any? do |linea|
+          next false if %w[aplicacion pago].include?(linea.ambito)
+
+          %w[ganancia_realizada perdida_realizada].exclude?(linea.rol_contable_semantico) ||
+            linea.ambito != 'documento' || linea.selector_tipo != 'cuenta_politica_fx'
+        end
+      if lineas_fx.any?
+        por_rol = lineas_fx.group_by(&:rol_contable_semantico)
+        errores << 'La plantilla FX de recibos requiere exactamente una línea de cada rol: CxC histórica, banco, ganancia y pérdida.' unless
+          roles_fx.all? { |rol| por_rol[rol]&.one? } && por_rol.keys.sort == roles_fx.sort
+        linea_cxc_fx = por_rol['cuenta_por_cobrar_fx']&.first
+        linea_banco_fx = por_rol['banco_recibo_fx']&.first
+        linea_ganancia = por_rol['ganancia_realizada']&.first
+        linea_perdida = por_rol['perdida_realizada']&.first
+        errores << 'La plantilla FX de recibos debe acreditar el valor en libros de CxC desde el origen histórico.' if
+          linea_cxc_fx && (linea_cxc_fx.ambito != 'aplicacion' || linea_cxc_fx.lado != 'credito' || linea_cxc_fx.importe_key != 'valor_funcional_cxc_liberado' || linea_cxc_fx.omitir_si_cero != true)
+        errores << 'La plantilla FX de recibos debe debitar el importe funcional recibido en el banco del tender.' if
+          linea_banco_fx && (linea_banco_fx.ambito != 'pago' || linea_banco_fx.lado != 'debito' || linea_banco_fx.importe_key != 'valor_funcional_recibido' || linea_banco_fx.omitir_si_cero != true)
+        errores << 'La ganancia/pérdida realizada debe usar las cuentas nominales de la política FX y omitirse cuando no aplique.' if
+          [linea_ganancia, linea_perdida].compact.any? do |linea|
+            linea.ambito != 'documento' || linea.selector_tipo != 'cuenta_politica_fx' ||
+              linea.importe_key != 'ganancia_perdida_realizada' || linea.omitir_si_cero != true
+          end
+      end
     end
     if key == 'pago_suplidor_cheque'
       cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar' }

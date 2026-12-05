@@ -19,7 +19,11 @@ class MetodoDePago < ApplicationRecord
       raise ArgumentError, 'La forma de pago no es válida.' unless FORMAS_PERMITIDAS.include?(forma_pago)
       raise ArgumentError, 'El monto de cada forma de pago debe ser mayor o igual a cero.' if monto.negative?
 
-      { forma_pago: forma_pago, monto: monto }
+      metadata_fx = %i[divisa_id tasa_aplicada tasa_cambio_id cuenta_bancaria_id].each_with_object({}) do |campo, attrs|
+        valor = pago[campo] || pago[campo.to_s]
+        attrs[campo] = valor if valor.present?
+      end
+      { forma_pago: forma_pago, monto: monto }.merge(metadata_fx)
     end
     raise ArgumentError, 'Debe indicar al menos una forma de pago.' if lineas.empty?
     total_documento = BigDecimal(total.to_s).round(2)
@@ -82,6 +86,8 @@ class MetodoDePago < ApplicationRecord
 
   def self.reemplazar!(documento, lineas)
     documento.metodos_de_pago.destroy_all
-    lineas.each { |pago| documento.metodos_de_pago.create!(pago) }
+    lineas.map do |pago|
+      documento.metodos_de_pago.create!(forma_pago: valor(pago, :forma_pago), monto: valor(pago, :monto))
+    end
   end
 end
