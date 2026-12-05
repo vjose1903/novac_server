@@ -27,8 +27,39 @@ class RecibosIngresosController < ApplicationController
       return render json: { data: nil, msg: ['No tiene permiso para crear recibos y previsualizar asientos contables.'] }, status: :forbidden
     end
 
+    if params[:opciones_fx].to_s == 'true'
+      fecha_efectiva = RecibosIngreso.fecha_efectiva_para(params)
+      fecha = fecha_efectiva.to_date
+      divisa = Divisa.find_by(id: params[:divisa_id])
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Seleccione una divisa extranjera activa.'] unless divisa&.estado && !divisa.is_principal
+      configuracion = ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
+        .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
+        .order(vigente_desde: :desc, version: :desc).first
+      politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'recibo_ingreso' }
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['No hay política FX de recibos publicada y vigente para la fecha seleccionada.'] unless politica
+
+      cuentas_bancarias = CuentaBancaria.includes(:cuenta_contable)
+        .where(estado: true, divisa_id: divisa.id).order(:id).filter_map do |cuenta_bancaria|
+          cuenta = cuenta_bancaria.cuenta_contable
+          control = cuenta&.cuenta_control
+          next unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+            cuenta.grupo_cuenta&.grupo.to_i == 1 && control&.estado? && control.is_control == true &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+
+          { id: cuenta_bancaria.id, divisa_id: cuenta_bancaria.divisa_id, descripcion: cuenta_bancaria.info_completa,
+            cuenta_contable_id: cuenta.id, cuenta_contable_codigo: cuenta.codigo }
+        end
+      render json: { data: {
+        fecha: fecha_efectiva.iso8601, fecha_equivalente: fecha_efectiva.iso8601,
+        divisa_id: divisa.id, divisa_codigo: divisa.code.presence || divisa.simbolo || divisa.nombre,
+        fuente_tasa: politica.fuente_tasa, configuracion_id: configuracion.id,
+        configuracion_version: configuracion.version, cuentas_bancarias: cuentas_bancarias
+      }, msg: [] }, status: :ok
+      return
+    end
+
     atributos = preview_recibo_params
-    fecha = CuadreCaja.blocks_documents_today? ? CabeceraFactura.calculateNextDay : DateTime.now
+    fecha = RecibosIngreso.fecha_efectiva_para(atributos)
     plantillas = PlantillaAsientoAutomatico.vigente('recibo_ingreso', fecha).where.not(publicada_at: nil)
       .includes(:lineas_plantillas_asientos_automaticos).to_a
     raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['No hay una plantilla publicada y vigente para previsualizar el recibo.'] if plantillas.empty?
@@ -41,7 +72,8 @@ class RecibosIngresosController < ApplicationController
     )
     render json: { data: data, msg: [] }, status: :ok
   rescue ActionController::ParameterMissing, Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
-    Contabilidad::AsientosAutomaticos::CuentaNoResueltaError, Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError => error
+    Contabilidad::AsientosAutomaticos::CuentaNoResueltaError, Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
+    Date::Error, ArgumentError => error
     render json: { data: nil, msg: Array(error.respond_to?(:errores) ? error.errores.presence || error.message : error.message) }, status: :unprocessable_entity
   end
 
@@ -147,9 +179,9 @@ class RecibosIngresosController < ApplicationController
 
   def preview_recibo_params
     params.permit(
-      :cliente_id, :bruto, :mora, :total, :forma_pago, :devuelta,
+      :opciones_fx, :divisa_id, :cliente_id, :bruto, :mora, :total, :forma_pago, :devuelta, :fecha_equivalente,
       detalle_recibos: %i[cabecera_factura_id pago_total deposito mora descripcion pago_a_tiempo],
-      metodos_de_pago: %i[forma_pago monto]
+      metodos_de_pago: %i[forma_pago monto divisa_id tasa_aplicada tasa_cambio_id cuenta_bancaria_id]
     ).to_h.symbolize_keys
   end
 

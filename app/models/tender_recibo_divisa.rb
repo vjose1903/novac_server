@@ -9,11 +9,13 @@ class TenderReciboDivisa < ApplicationRecord
   belongs_to :tasa_cambio, optional: true
   belongs_to :configuracion_moneda_extranjera, optional: true
   belongs_to :divisa_funcional, class_name: 'Divisa'
+  belongs_to :cuenta_bancaria, class_name: 'CuentaBancaria'
+  belongs_to :cuenta_contable, class_name: 'CuentaContable'
   has_many :distribuciones_tenders_aplicaciones_divisas,
     class_name: 'DistribucionTenderAplicacionDivisa', dependent: :restrict_with_error
 
   validates :divisa_codigo_snapshot, :divisa_funcional_codigo_snapshot, :fecha_operacion,
-    :fecha_tasa, :idempotency_key, presence: true
+    :fecha_tasa, :idempotency_key, :cuenta_contable_codigo_snapshot, presence: true
   validates :idempotency_key, uniqueness: true
   validates :metodo_de_pago_id, uniqueness: true
   validates :fuente_tasa, inclusion: { in: FUENTES_TASA }
@@ -27,6 +29,7 @@ class TenderReciboDivisa < ApplicationRecord
   validate :snapshot_configuracion_coincide
   validate :tasa_referenciada_coincide_con_fuente
   validate :importe_funcional_coincide
+  validate :cuenta_bancaria_y_gl_coinciden
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
 
@@ -88,6 +91,25 @@ class TenderReciboDivisa < ApplicationRecord
     errors.add(:importe_funcional, 'debe coincidir con el importe en divisa convertido a moneda funcional.') unless calculado == registrado
   rescue ArgumentError, TypeError
     errors.add(:importe_funcional, 'no tiene un valor decimal válido.')
+  end
+
+  def cuenta_bancaria_y_gl_coinciden
+    return unless cuenta_bancaria && cuenta_contable && divisa
+
+    unless cuenta_bancaria.estado? && cuenta_bancaria.divisa_id == divisa_id &&
+        cuenta_bancaria.cuenta_contable_id == cuenta_contable_id
+      errors.add(:cuenta_bancaria, 'debe estar activa, usar la divisa del tender y conservar su cuenta contable principal.')
+    end
+
+    cuenta = cuenta_contable
+    control = cuenta.cuenta_control
+    unless cuenta.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+        cuenta.grupo_cuenta&.grupo.to_i == 1 && control&.estado? && control.is_control == true &&
+        control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+      errors.add(:cuenta_contable, 'debe ser la cuenta auxiliar activa de activo vinculada al banco.')
+    end
+    errors.add(:cuenta_contable_codigo_snapshot, 'no coincide con la cuenta contable del banco.') unless
+      cuenta.codigo.to_s == cuenta_contable_codigo_snapshot.to_s
   end
 
   def rechazar_mutacion

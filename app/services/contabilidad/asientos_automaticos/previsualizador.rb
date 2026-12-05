@@ -238,6 +238,16 @@ module Contabilidad
           raise ReglaIncompletaError, ['Los métodos de pago deben coincidir exactamente con el total del recibo.']
         end
 
+        bloquear_preview_fx_incompleto!(
+          facturas: facturas.values,
+          detalles: detalles_payload,
+          pagos: Array(atributos[:metodos_de_pago]),
+          fecha: fecha_efectiva,
+          total: recibo.total,
+          mora: recibo.mora,
+          devuelta: recibo.devuelta
+        )
+
         recibo.metodos_de_pago = pagos
         periodo = estado_periodo(fecha_efectiva)
         detalles_por_id = detalles.index_by { |detalle| detalle.id.to_s }
@@ -377,6 +387,78 @@ module Contabilidad
         return if resultado.status_valid
 
         raise ReglaIncompletaError, resultado.get_msgs
+      end
+
+      def bloquear_preview_fx_incompleto!(facturas:, detalles:, pagos:, fecha:, total:, mora:, devuelta:)
+        facturas_fx = facturas.select { |factura| factura.divisa.present? && factura.divisa.is_principal == false }
+        return if facturas_fx.empty?
+
+        unless facturas.length == 1 && facturas_fx.one? && detalles.length == 1 && pagos.length == 1 &&
+            BigDecimal((mora || 0).to_s).zero? && BigDecimal((devuelta || 0).to_s).zero?
+          raise ReglaIncompletaError, ['El primer alcance de recibos FX admite una factura y un tender de la misma divisa, sin mora, sobrepago, anticipo ni pago mixto.']
+        end
+
+        factura = facturas_fx.first
+        detalle = detalles.first
+        pago = pagos.first
+        unless %w[Cheque Tarjeta Transferencia].include?(campo(pago, :forma_pago).to_s)
+          raise ReglaIncompletaError, ['El primer alcance de recibos FX requiere Cheque, Tarjeta o Transferencia; efectivo requiere una cuenta de caja por divisa, aún no configurada.']
+        end
+        pago_divisa_id = campo(pago, :divisa_id)
+        banco_id = campo(pago, :cuenta_bancaria_id)
+        raise ReglaIncompletaError, ['El tender debe usar la misma divisa extranjera de la factura.'] unless pago_divisa_id.to_s == factura.divisa_id.to_s
+        raise ReglaIncompletaError, ['Seleccione una cuenta bancaria receptora activa para el tender FX.'] unless banco_id.to_s.match?(/\A\d+\z/)
+
+        banco = CuentaBancaria.includes(:divisa, :cuenta_contable).where(estado: true).find_by(id: banco_id.to_i)
+        unless banco && banco.divisa_id.to_s == factura.divisa_id.to_s && banco.cuenta_contable_id.present?
+          raise ReglaIncompletaError, ['La cuenta bancaria receptora debe estar activa, usar la misma divisa de la factura y tener cuenta contable.']
+        end
+        cuenta = banco.cuenta_contable
+        control = cuenta&.cuenta_control
+        unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+            cuenta.grupo_cuenta&.grupo.to_i == 1 && control&.estado? && control.is_control == true &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+          raise ReglaIncompletaError, ['La cuenta contable bancaria debe ser un auxiliar activo de activo con control vigente.']
+        end
+
+        deposito = BigDecimal((campo(detalle, :deposito) || 0).to_s).round(6, BigDecimal::ROUND_HALF_UP)
+        mora_detalle = BigDecimal((campo(detalle, :mora) || 0).to_s)
+        monto_pago = BigDecimal((campo(pago, :monto) || 0).to_s).round(6, BigDecimal::ROUND_HALF_UP)
+        total_fx = BigDecimal(total.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+        raise ReglaIncompletaError, ['El primer alcance FX no admite mora y el tender debe cubrir exactamente el depósito y total, sin excedente.'] unless
+          mora_detalle.zero? && deposito.positive? && deposito == monto_pago && deposito == total_fx
+
+        fecha = fecha.to_date
+        configuracion = ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
+          .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
+          .order(vigente_desde: :desc, version: :desc).first
+        politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'recibo_ingreso' }
+        raise ReglaIncompletaError, ['No hay política FX de recibos publicada y vigente para la fecha de operación.'] unless politica
+
+        if politica.fuente_tasa == 'tasa_cambio_por_fecha'
+          tasas = TasaCambio.where(divisa_id: factura.divisa_id, fecha_equivalente: fecha).limit(2).to_a
+          raise ReglaIncompletaError, ['Debe existir una única tasa registrada para la divisa y fecha del recibo.'] unless tasas.one?
+          tasa_registrada = BigDecimal(tasas.first.valor.to_s)
+          raise ReglaIncompletaError, ['La tasa histórica del recibo debe ser finita y positiva.'] unless tasa_registrada.finite? && tasa_registrada.positive?
+          tasa_enviada = campo(pago, :tasa_aplicada)
+          if tasa_enviada.present? && BigDecimal(tasa_enviada.to_s).round(10, BigDecimal::ROUND_HALF_UP) != tasa_registrada.round(10, BigDecimal::ROUND_HALF_UP)
+            raise ReglaIncompletaError, ['La tasa enviada no coincide con la tasa histórica configurada para el recibo.']
+          end
+        elsif politica.fuente_tasa == 'captura_manual'
+          tasa = BigDecimal(campo(pago, :tasa_aplicada).to_s)
+          raise ReglaIncompletaError, ['Capture una tasa manual positiva con hasta 10 decimales y no envíe una referencia a tasa de catálogo.'] unless
+            tasa.finite? && tasa.positive? && tasa.round(10, BigDecimal::ROUND_HALF_UP) == tasa && campo(pago, :tasa_cambio_id).blank?
+        end
+
+        raise ReglaIncompletaError, ['La captura FX fue validada, pero la contabilización del recibo permanece bloqueada hasta completar writer, ledger y reversa compensatoria.']
+      rescue ArgumentError, TypeError, FloatDomainError
+        raise ReglaIncompletaError, ['La captura del tender FX contiene una tasa o importe no válido.']
+      end
+
+      def campo(objeto, key)
+        return objeto[key] || objeto[key.to_s] if objeto.respond_to?(:key?)
+
+        nil
       end
 
       def estado_periodo(fecha)

@@ -60,7 +60,7 @@ class RecibosIngreso < ApplicationRecord
 
       # Despues de un cuadre cerrado, recibos/facturas/notas comparten
       # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-      fecha_equivalente            = params[:fecha_equivalente] ? params[:fecha_equivalente] : today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now
+      fecha_equivalente            = fecha_efectiva_para(params, today_cuadre: today_cuadre)
 
       recibo.user_id               = get_current_user[:id]
       recibo.fecha_equivalente     = fecha_equivalente
@@ -156,6 +156,13 @@ class RecibosIngreso < ApplicationRecord
     end
 
     return res
+  end
+
+  def self.fecha_efectiva_para(params, today_cuadre: CuadreCaja.blocks_documents_today?)
+    fecha = params[:fecha_equivalente] || params['fecha_equivalente']
+    return fecha.to_datetime if fecha.present?
+
+    today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now
   end
 
   # =========================================================================================================================================================
@@ -362,6 +369,12 @@ class RecibosIngreso < ApplicationRecord
       factura.estado && factura.tipo.to_s.downcase == 'venta' && factura.cliente_id.to_s == cliente_id.to_s
     end
       res.add_msg('Cada factura aplicada debe existir, estar activa y pertenecer al cliente del recibo.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    if facturas.any? { |factura| factura.divisa.present? && factura.divisa.is_principal == false }
+      res.add_msg('Los recibos de facturas en moneda extranjera permanecen bloqueados hasta completar el registro monetario, el asiento y su reversa compensatoria.')
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
