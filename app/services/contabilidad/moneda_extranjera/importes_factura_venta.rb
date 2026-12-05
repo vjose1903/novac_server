@@ -159,7 +159,41 @@ module Contabilidad
       end
 
       def venta_fx?(factura)
-        factura&.tipo.to_s.casecmp('venta').zero? && factura.divisa_id.present? && factura.divisa&.estado && !factura.divisa.is_principal
+        factura&.tipo.to_s.casecmp('venta').zero? && factura.divisa_id.present? &&
+          (venta_fx_historica?(factura) || (factura.divisa&.estado && !factura.divisa.is_principal))
+      end
+
+      # Classifies from immutable document evidence, not the mutable active/principal
+      # flags on Divisa. This keeps already-posted FX invoices readable after a
+      # currency is disabled or later becomes the functional currency.
+      def venta_fx_historica?(factura)
+        return false unless factura&.tipo.to_s.casecmp('venta').zero? && factura.divisa_id.present?
+
+        tasa = BigDecimal(factura.tasa_aplicada.to_s) if factura.tasa_aplicada.present?
+        evidencia_fx = factura.configuracion_moneda_extranjera_id.present? ||
+          factura.configuracion_moneda_extranjera_version.present? || factura.fuente_tasa_fx.present? ||
+          factura.divisa_funcional_id.present? || factura.divisa_funcional_codigo_snapshot.present? ||
+          (tasa.present? && tasa != BigDecimal('1')) ||
+          (factura.divisa_codigo_snapshot.present? && factura.divisa_funcional_codigo_snapshot.present? &&
+            factura.divisa_codigo_snapshot.to_s.casecmp(factura.divisa_funcional_codigo_snapshot.to_s) != 0)
+        evidencia_fx
+      rescue ArgumentError, TypeError, FloatDomainError
+        # A malformed marked snapshot is still classified as FX so callers fail
+        # closed while validating it instead of silently treating it as domestic.
+        factura.configuracion_moneda_extranjera_id.present? || factura.fuente_tasa_fx.present? ||
+          factura.divisa_funcional_id.present? || factura.divisa_funcional_codigo_snapshot.present?
+      end
+
+      def venta_fx_snapshot_completo?(factura)
+        return false unless venta_fx_historica?(factura)
+
+        factura.divisa_codigo_snapshot.present? && factura.fuente_tasa_fx.present? &&
+          factura.configuracion_moneda_extranjera_id.present? && factura.configuracion_moneda_extranjera_version.present? &&
+          factura.divisa_funcional_id.present? && factura.divisa_funcional_codigo_snapshot.present? &&
+          factura.tasa_fecha_aplicada&.to_date == factura.fecha_equivalente&.to_date &&
+          decimal_positivo!(factura.tasa_aplicada, 'tasa aplicada').positive?
+      rescue Error, NoMethodError, ArgumentError, TypeError
+        false
       end
 
       def decimal_funcional!(value, label)

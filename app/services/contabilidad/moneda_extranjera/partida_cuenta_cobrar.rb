@@ -60,7 +60,7 @@ module Contabilidad
       def validar_factura!(factura)
         raise Error, 'La partida inicial CxC FX solo admite factura de venta a crédito.' unless
           factura&.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('crédito').zero? &&
-            factura.cliente_id.present? && factura.divisa&.estado && !factura.divisa.is_principal
+            factura.cliente_id.present? && ImportesFacturaVenta.new.venta_fx_snapshot_completo?(factura)
 
         TasaFacturaVenta.new.validar_snapshot!(factura: factura)
         ImportesFacturaVenta.new.importes_documento(factura)

@@ -34,6 +34,14 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
 
+  def snapshot_factura_coincide?
+    return false unless evento == 'factura' && cabecera_factura
+
+    inconsistencias_snapshot_factura.empty?
+  rescue ArgumentError, TypeError, FloatDomainError
+    false
+  end
+
   private
 
   def calculo_funcional_coincide
@@ -49,8 +57,12 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   end
 
   def snapshot_factura_coincide
+    errors.add(:base, 'La partida inicial no coincide con el snapshot FX inmutable de la factura.') unless snapshot_factura_coincide?
+  end
+
+  def inconsistencias_snapshot_factura
     factura = cabecera_factura
-    return unless factura
+    return [:cabecera_factura] unless factura
 
     comparaciones = {
       cliente_id: [cliente_id, factura.cliente_id],
@@ -62,17 +74,35 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
       fecha_operacion: [fecha_operacion, factura.fecha_equivalente&.to_date],
       fecha_tasa: [fecha_tasa, factura.tasa_fecha_aplicada&.to_date],
       fuente_tasa: [fuente_tasa, factura.fuente_tasa_fx],
+      tasa_aplicada: [tasa_aplicada, factura.tasa_aplicada],
       importe_divisa: [importe_divisa, factura.total_divisa_decimal],
       importe_funcional: [importe_funcional, factura.total_funcional_decimal]
     }
-    inconsistentes = comparaciones.any? do |campo, (registrado, snapshot)|
-      if %i[importe_divisa importe_funcional].include?(campo)
-        registrado.present? && snapshot.present? && BigDecimal(registrado.to_s).round(6) != BigDecimal(snapshot.to_s).round(6)
-      else
-        registrado.to_s != snapshot.to_s
-      end
+    requeridos = %i[
+      cliente_id divisa_id configuracion_moneda_extranjera_id configuracion_moneda_extranjera_version
+      divisa_codigo_snapshot fecha_operacion fecha_tasa fuente_tasa tasa_aplicada importe_divisa importe_funcional
+    ]
+    incompletos = requeridos.select do |campo|
+      registrado, snapshot = comparaciones.fetch(campo)
+      registrado.blank? || snapshot.blank?
     end
-    errors.add(:base, 'La partida inicial no coincide con el snapshot FX inmutable de la factura.') if inconsistentes
+    inconsistencias = comparaciones.filter_map do |campo, (registrado, snapshot)|
+      coincide = if %i[importe_divisa importe_funcional].include?(campo)
+        registrado.present? && snapshot.present? &&
+          BigDecimal(registrado.to_s).round(6, BigDecimal::ROUND_HALF_UP) ==
+            BigDecimal(snapshot.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+      elsif campo == :tasa_aplicada
+        registrado.present? && snapshot.present? &&
+          BigDecimal(registrado.to_s).round(10, BigDecimal::ROUND_HALF_UP) ==
+            BigDecimal(snapshot.to_s).round(10, BigDecimal::ROUND_HALF_UP)
+      elsif %i[fecha_operacion fecha_tasa].include?(campo)
+        registrado.present? && snapshot.present? && registrado.to_date == snapshot.to_date
+      else
+        registrado.to_s == snapshot.to_s
+      end
+      campo unless coincide
+    end
+    incompletos + inconsistencias
   end
 
   def version_configuracion_coincide

@@ -160,10 +160,8 @@ module Contabilidad
       end
 
       def snapshot_completo?(factura)
-        snapshot = factura.cliente_id.present? && factura.divisa.present? && !factura.divisa.is_principal &&
-          factura.divisa_codigo_snapshot.present? && factura.tasa_aplicada.to_d.positive? &&
-          factura.tasa_fecha_aplicada&.to_date == factura.fecha_equivalente&.to_date &&
-          factura.configuracion_moneda_extranjera_id.present? && factura.configuracion_moneda_extranjera_version.present? &&
+        snapshot = factura.cliente_id.present? && factura.divisa.present? &&
+          ImportesFacturaVenta.new.venta_fx_snapshot_completo?(factura) &&
           factura.total_divisa_decimal.present? && factura.total_funcional_decimal.present?
         snapshot && TasaFacturaVenta.new.validar_snapshot!(factura: factura)
       rescue TasaFacturaVenta::Error
@@ -177,14 +175,21 @@ module Contabilidad
         inicial = iniciales.first
         detalle = inicial.detalle_asiento_contable
         contabilizacion = detalle&.cabeza_asiento_contable&.contabilizacion_automatica
-        detalle.present? && contabilizacion&.procesada? && contabilizacion.evento_key == 'factura_venta_credito' &&
+        inicial.snapshot_factura_coincide? && inicial.revision == 1 &&
+          inicial.idempotency_key == "factura_cxc_fx:#{factura.id}:factura:1" &&
+          inicial.origen_type == 'CabeceraFactura' && inicial.origen_id == factura.id &&
+          inicial.origen_detalle_type.blank? && inicial.origen_detalle_id.blank? && inicial.partida_origen_id.nil? &&
+          detalle.present? && contabilizacion&.procesada? && contabilizacion.evento_key == 'factura_venta_credito' &&
           contabilizacion.origen_type == 'CabeceraFactura' && contabilizacion.origen_id == factura.id &&
           detalle.rol_contable.to_s == 'cuenta_por_cobrar' &&
           detalle.tercero_type == 'Cliente' && detalle.tercero_id == factura.cliente_id &&
           detalle.origen_type == 'CabeceraFactura' && detalle.origen_id == factura.id &&
           detalle.cuenta_contable_auxiliar_id.present? &&
-          BigDecimal(inicial.importe_divisa.to_s).round(6) == BigDecimal(factura.total_divisa_decimal.to_s).round(6) &&
-          BigDecimal(inicial.importe_funcional.to_s).round(6) == BigDecimal(factura.total_funcional_decimal.to_s).round(6)
+          BigDecimal(detalle.valor_debito.to_s).round(6, BigDecimal::ROUND_HALF_UP) ==
+            BigDecimal(factura.total_funcional_decimal.to_s).round(6, BigDecimal::ROUND_HALF_UP) &&
+          BigDecimal((detalle.valor_credito || 0).to_s).round(6, BigDecimal::ROUND_HALF_UP).zero?
+      rescue ArgumentError, TypeError, FloatDomainError
+        false
       end
 
       def saldo_partidas(eventos)

@@ -325,8 +325,8 @@ module Contabilidad
 
           factura = CabeceraFactura.find_by(id: proposal_value(propuesta, :origen_id))
           unless factura&.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('Crédito').zero? &&
-              factura.divisa&.estado && !factura.divisa.is_principal
-            raise ErrorPersistencia, 'La evidencia de factura requiere una venta a crédito con divisa extranjera activa.'
+              Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.venta_fx_snapshot_completo?(factura)
+            raise ErrorPersistencia, 'La evidencia de factura requiere una venta a crédito con snapshot FX histórico completo.'
           end
           unless linea_plantilla.rol_contable_semantico(plantilla_key).to_s == rol
             raise ErrorPersistencia, 'La evidencia debe estar enlazada a la línea exacta del rol contable de la factura.'
