@@ -251,7 +251,8 @@ module Contabilidad
           importe_divisa: line_value(snapshot, :importe_divisa),
           tasa_aplicada: line_value(snapshot, :tasa_aplicada),
           fecha_tasa: line_value(snapshot, :fecha_tasa),
-          fuente_tasa: line_value(snapshot, :fuente_tasa)
+          fuente_tasa: line_value(snapshot, :fuente_tasa),
+          ajuste_redondeo_funcional: line_value(snapshot, :ajuste_redondeo_funcional) || 0
         )
       rescue ArgumentError, TypeError
         raise ErrorPersistencia, 'La identidad de línea de plantilla para evidencia monetaria no es válida.'
@@ -314,6 +315,49 @@ module Contabilidad
             evidencia_original.linea_plantilla_asiento_automatico_id.to_s == linea_plantilla.id.to_s &&
             valores_snapshot_iguales?(snapshot, evidencia_original)
           raise ErrorPersistencia, 'La reversa no conserva exactamente la evidencia monetaria de la línea bancaria original.' unless coincide
+          return
+        end
+
+        if fuente == 'tasa_documento'
+          raise ErrorPersistencia, 'La evidencia de factura solo está habilitada para ventas a crédito en moneda extranjera.' unless
+            proposal_value(propuesta, :origen_type).to_s == 'CabeceraFactura' && evento == 'factura_venta_credito' &&
+            %w[cuenta_por_cobrar ingreso_ventas descuento_ventas itbis_ventas].include?(rol)
+
+          factura = CabeceraFactura.find_by(id: proposal_value(propuesta, :origen_id))
+          unless factura&.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('Crédito').zero? &&
+              factura.divisa&.estado && !factura.divisa.is_principal
+            raise ErrorPersistencia, 'La evidencia de factura requiere una venta a crédito con divisa extranjera activa.'
+          end
+          unless linea_plantilla.rol_contable_semantico(plantilla_key).to_s == rol
+            raise ErrorPersistencia, 'La evidencia debe estar enlazada a la línea exacta del rol contable de la factura.'
+          end
+
+          origen_detalle = if detalle.origen_detalle_type == 'DetalleFactura'
+            DetalleFactura.find_by(id: detalle.origen_detalle_id, cabecera_factura_id: factura.id)
+          elsif detalle.origen_detalle_type.blank? && detalle.origen_detalle_id.blank?
+            nil
+          else
+            raise ErrorPersistencia, 'La línea GL referencia un detalle que no pertenece a la factura.'
+          end
+          if linea_plantilla.ambito == 'detalle' && !origen_detalle
+            raise ErrorPersistencia, 'La evidencia de una línea por detalle requiere el detalle exacto de la factura.'
+          elsif linea_plantilla.ambito == 'documento' && origen_detalle
+            raise ErrorPersistencia, 'La evidencia de una línea de documento no puede enlazarse a un detalle.'
+          end
+
+          expected = Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.evidencia_para_linea(
+            linea: linea_plantilla, factura: factura, detalle: origen_detalle
+          )
+          coincide = expected &&
+            line_value(snapshot, :divisa_id).to_s == expected[:divisa_id].to_s &&
+            line_value(snapshot, :es_moneda_funcional_snapshot) == false &&
+            line_value(snapshot, :tasa_cambio_id).to_s == expected[:tasa_cambio_id].to_s &&
+            line_value(snapshot, :divisa_codigo_snapshot).to_s == expected[:divisa_codigo_snapshot].to_s &&
+            decimal_snapshot(line_value(snapshot, :importe_divisa), 6) == decimal_snapshot(expected[:importe_divisa], 6) &&
+            decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10) == decimal_snapshot(expected[:tasa_aplicada], 10) &&
+            line_value(snapshot, :fecha_tasa).to_s == expected[:fecha_tasa].to_date.iso8601 &&
+            decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6) == expected[:ajuste_redondeo_funcional].to_d
+          raise ErrorPersistencia, 'La evidencia monetaria no coincide con el snapshot decimal de factura y detalle.' unless coincide
           return
         end
 

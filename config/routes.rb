@@ -376,6 +376,7 @@ Rails.application.routes.draw do
   get "reportes_contables/estado_flujo_efectivo/diagnostico" => "reportes_contables#estado_flujo_efectivo_diagnostico"
   get "reportes_contables/estado_flujo_efectivo/cobertura" => "reportes_contables#estado_flujo_efectivo_cobertura"
   get "reportes_contables/estado_flujo_efectivo" => "reportes_contables#estado_flujo_efectivo"
+  get "reportes_contables/cuentas_cobrar_divisas" => "reportes_contables#cuentas_cobrar_divisas"
   get "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#index"
   put "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#update"
 

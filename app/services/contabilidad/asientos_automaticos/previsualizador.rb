@@ -26,6 +26,22 @@ module Contabilidad
 
         fecha = factura.fecha_equivalente&.to_date
         raise ReglaIncompletaError, ['La factura no tiene una fecha equivalente persistida válida.'] unless fecha
+        importes_fx = nil
+        importes_por_detalle_fx = {}
+        es_venta_fx = evento_key == 'factura_venta_credito' &&
+          Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
+        if es_venta_fx
+          raise ReglaIncompletaError, ['Las ventas FX de contado permanecen bloqueadas hasta completar los tenders en moneda extranjera.'] unless evento_key == 'factura_venta_credito'
+          begin
+            Contabilidad::MonedaExtranjera::TasaFacturaVenta.new.validar_snapshot!(factura: factura)
+            importes_fx = Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new
+            importes_por_detalle_fx = importes_fx.importes_por_detalle(factura)
+            importes_fx = importes_fx.importes_documento(factura)
+          rescue Contabilidad::MonedaExtranjera::ImportesFacturaVenta::Error,
+            Contabilidad::MonedaExtranjera::TasaFacturaVenta::Error => error
+            raise ReglaIncompletaError, [error.message]
+          end
+        end
         factor_conversion = evento_key == 'factura_venta_costo_ventas' ? BigDecimal('1') : factor_conversion_para!(factura, evento_key, fecha)
 
         tercero = evento_key.start_with?('factura_venta') ? factura.cliente : factura.suplidor
@@ -46,13 +62,16 @@ module Contabilidad
           origen_id: factura.id,
           revision: 1,
           conversion_factor: factor_conversion,
-          importes_por_detalle: importes_por_detalle,
+          importes_por_detalle: es_venta_fx ? importes_por_detalle_fx : importes_por_detalle,
           importes: {
-            total: factura.total_factura,
-            itbis: factura.itbis,
-            descuento_valor: factura.descuento
+            total: es_venta_fx ? importes_fx[:total] : factura.total_factura,
+            itbis: es_venta_fx ? importes_fx[:itbis] : factura.itbis,
+            descuento_valor: es_venta_fx ? importes_fx[:descuento_valor] : factura.descuento
           },
-          contexto: { tercero: tercero, entidad: tercero, detalles: detalles, pagos: factura.metodos_de_pago.to_a },
+          contexto: {
+            tercero: tercero, entidad: tercero, detalles: detalles, pagos: factura.metodos_de_pago.to_a,
+            factura_fx: es_venta_fx ? factura : nil
+          },
           previsualizacion: true
         )
 
@@ -82,7 +101,8 @@ module Contabilidad
             pagos: factura.metodos_de_pago.order(:id).map { |pago| { forma_pago: pago.forma_pago, monto: decimal(pago.monto) } }
           },
           conversion: {
-            moneda_funcional_factor: decimal(factor_conversion),
+            moneda_funcional_factor: decimal(es_venta_fx ? factura.tasa_aplicada : factor_conversion),
+            moneda_contabilizacion_factor: decimal(factor_conversion),
             divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
             tasa_cambio_id: factura.tasa_cambio_id,
             tasa_fecha_aplicada: factura.tasa_fecha_aplicada
@@ -302,12 +322,16 @@ module Contabilidad
       end
 
       def factor_conversion_para!(factura, evento_key, fecha)
+        return BigDecimal('1') if evento_key == 'factura_venta_costo_ventas'
+
         if evento_key.start_with?('factura_venta')
-          if factura.divisa_id.present? && (!factura.divisa&.estado || !factura.divisa.is_principal)
-            raise ReglaIncompletaError, ['Las ventas en moneda extranjera no se contabilizan hasta conservar su tasa histórica por factura.']
+          if Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
+            raise ReglaIncompletaError, ['La contabilización de ventas FX solo está integrada para crédito en esta etapa.'] unless evento_key == 'factura_venta_credito'
+            Contabilidad::MonedaExtranjera::TasaFacturaVenta.new.validar_snapshot!(factura: factura)
+            return BigDecimal('1')
           end
           if factura.tasa_aplicada.present? && factura.tasa_aplicada.to_d != BigDecimal('1')
-            raise ReglaIncompletaError, ['La venta conserva una tasa distinta de 1; este flujo requiere el snapshot histórico de moneda de ventas.']
+            raise ReglaIncompletaError, ['La venta funcional debe conservar tasa igual a 1.']
           end
           return BigDecimal('1')
         end

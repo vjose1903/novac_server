@@ -553,6 +553,14 @@ module Contabilidad
         rol = rol_contable_linea(linea, evento_key)
         evidencia_por_rol = value(contexto_linea, :evidencia_moneda_por_rol) || {}
         evidencia_moneda = rol.present? ? (value(evidencia_por_rol, rol.to_sym) || value(evidencia_por_rol, rol)) : nil
+        factura_fx = value(contexto_linea, :factura_fx)
+        if evidencia_moneda.nil? && factura_fx && evento_key.to_s == 'factura_venta_credito'
+          evidencia_moneda = Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.evidencia_para_linea(
+            linea: linea,
+            factura: factura_fx,
+            detalle: value(contexto_linea, :origen_detalle)
+          )
+        end
         es_banco_liquidacion_cheque = evento_key.to_s == 'liquidacion_suplidor_cheque' &&
           rol == 'banco_cheque_liquidacion'
         tercero = es_banco_liquidacion_cheque ? {} : (value(contexto_linea, :tercero) || {})

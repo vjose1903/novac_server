@@ -43,6 +43,21 @@ class ReportesContablesController < ApplicationController
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 
+  def cuentas_cobrar_divisas
+    resultado = ActiveRecord::Base.transaction(isolation: :repeatable_read) do
+      Contabilidad::MonedaExtranjera::CuentasCobrarDivisas.new.reporte(
+        as_of: params[:as_of].presence || Date.current.iso8601,
+        cliente_id: params[:cliente_id],
+        divisa_id: params[:divisa_id],
+        page: params[:page] || 1,
+        per_page: params[:per_page] || 20
+      )
+    end
+    render json: { data: resultado, msg: [] }, status: :ok
+  rescue Contabilidad::MonedaExtranjera::CuentasCobrarDivisas::Error => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
   private
 
   def consultar_reporte(nombre)
@@ -59,7 +74,8 @@ class ReportesContablesController < ApplicationController
       'balance_general' => 'read_balance_general',
       'estado_flujo_efectivo_diagnostico' => 'read_estado_flujo_efectivo',
       'estado_flujo_efectivo_cobertura' => 'read_estado_flujo_efectivo',
-      'estado_flujo_efectivo' => 'read_estado_flujo_efectivo'
+      'estado_flujo_efectivo' => 'read_estado_flujo_efectivo',
+      'cuentas_cobrar_divisas' => 'read_cuentas_cobrar_divisas'
     }.fetch(action_name)
     unless current_user
       render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized

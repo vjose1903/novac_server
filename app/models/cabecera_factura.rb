@@ -46,6 +46,8 @@ class CabeceraFactura < ApplicationRecord
   validates :tipo_factura,              presence: { :message => 'El tipo de la factura no puede estar vacio.' }
   validate :fecha_equivalente_no_modificable_despues_dgii, on: :update
   validate :bloquear_venta_en_moneda_extranjera
+  before_update :proteger_snapshot_monetario_fx
+  before_destroy :proteger_borrado_snapshot_monetario_fx
 
   # Callbacks
   after_create :generar_identificador
@@ -71,6 +73,29 @@ class CabeceraFactura < ApplicationRecord
       factura_actual: persisted? ? self : nil
     )
     errors.add(:base, mensaje) if mensaje
+  end
+
+  def proteger_snapshot_monetario_fx
+    return unless total_funcional_decimal_in_database.present?
+
+    campos = %w[
+      divisa_id tasa_cambio_id tasa_aplicada tasa_fecha_aplicada divisa_codigo_snapshot
+      configuracion_moneda_extranjera_id configuracion_moneda_extranjera_version fuente_tasa_fx
+      divisa_funcional_id divisa_funcional_codigo_snapshot total_divisa_decimal itbis_divisa_decimal
+      descuento_divisa_decimal total_funcional_decimal itbis_funcional_decimal descuento_funcional_decimal
+      total_funcional_redondeo_decimal itbis_funcional_redondeo_decimal descuento_funcional_redondeo_decimal
+    ]
+    return unless campos.any? { |campo| will_save_change_to_attribute?(campo) }
+
+    errors.add(:base, 'El snapshot monetario de una factura FX es inmutable; registre una nota de crédito o un evento compensatorio.')
+    throw(:abort)
+  end
+
+  def proteger_borrado_snapshot_monetario_fx
+    return unless total_funcional_decimal_in_database.present?
+
+    errors.add(:base, 'No se puede eliminar una factura con snapshot FX; use el flujo de nota de crédito.')
+    throw(:abort)
   end
 
   public
@@ -272,9 +297,6 @@ class CabeceraFactura < ApplicationRecord
 
     return set_error_response(Response.new, "El número de factura ya existe.") if factura_existente?(params, data_secuencias)
 
-    res_balance = validar_balance_credito(params)
-    return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
-
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
     cabecera_factura.inventario_costeo_configuracion_snapshot = configuracion_costeo_snapshot
     if cabecera_factura.is_adelantada?
@@ -325,6 +347,18 @@ class CabeceraFactura < ApplicationRecord
     cabecera_factura.update_column(:identificador, cabecera_factura.make_identificador)
     MetodoDePago.reemplazar!(cabecera_factura, pagos) if pagos
 
+    begin
+      Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.capturar!(factura: cabecera_factura)
+    rescue Contabilidad::MonedaExtranjera::ImportesFacturaVenta::Error => error
+      return set_error_response(Response.new, error.message)
+    end
+
+    res_balance = validar_balance_credito(
+      params,
+      total_funcional: cabecera_factura.total_funcional_decimal
+    )
+    return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
+
     res_valid = finalizar_cabecera_factura(cabecera_factura, data_secuencias)
 
     return set_error_response(res, res_valid.get_msgs.to_a) unless res_valid.status_valid
@@ -336,17 +370,23 @@ class CabeceraFactura < ApplicationRecord
     end
 
     mensajes_contabilidad = begin
-      contabilizar_venta_si_aplica!(cabecera_factura) + contabilizar_compra_si_aplica!(cabecera_factura) +
+      mensajes = contabilizar_venta_si_aplica!(cabecera_factura) + contabilizar_compra_si_aplica!(cabecera_factura) +
         contabilizar_costo_venta_si_aplica!(cabecera_factura) +
         Contabilidad::AsientosAutomaticos::ReclasificacionConduceFacturado.procesar_asignaciones_factura!(
           factura: cabecera_factura, actor: cabecera_factura.user
         )
+      if Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(cabecera_factura) &&
+          cabecera_factura.condicion.to_s.casecmp('crédito').zero?
+        Contabilidad::MonedaExtranjera::PartidaCuentaCobrar.new.registrar_factura!(factura: cabecera_factura)
+      end
+      mensajes
     rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
       Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
       Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
       Contabilidad::AsientosAutomaticos::PeriodoCerradoError,
       Contabilidad::AsientosAutomaticos::ErrorPersistencia,
       Contabilidad::AsientosAutomaticos::ConflictoIdempotenciaError,
+      Contabilidad::MonedaExtranjera::PartidaCuentaCobrar::Error,
       Inventario::SalidaValorizada::Error,
       Inventario::FuenteAsientoInventarioCompra::Error,
       ActiveRecord::RecordInvalid,
@@ -520,10 +560,11 @@ class CabeceraFactura < ApplicationRecord
     errores << mensaje
   end
 
-  private_class_method def self.validar_balance_credito(params)
+  private_class_method def self.validar_balance_credito(params, total_funcional: nil)
     return Response.new unless requiere_validacion_credito?(params)
 
-    Cliente.calculate_balance_cliente(params[:cliente_id], params[:total_factura], '+')
+    total = total_funcional.presence || params[:total_factura]
+    Cliente.calculate_balance_cliente(params[:cliente_id], total, '+')
   end
 
   private_class_method def self.requiere_costeo_compra?(params)
@@ -574,8 +615,9 @@ class CabeceraFactura < ApplicationRecord
   private_class_method def self.snapshot_divisa_compra(params, factura = nil, fecha_efectiva = nil)
     tipo = obtener_parametro(params, :tipo).presence || factura&.tipo
     unless tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
-      return [{}, nil] unless factura&.divisa_id.present?
+      return snapshot_divisa_venta(params, factura, fecha_efectiva) if tipo.to_s.downcase == TiposFacturasDescripcion.venta.downcase
 
+      return [{}, nil] unless factura&.divisa_id.present?
       return [{ divisa_id: nil, tasa_cambio_id: nil, tasa_aplicada: nil, tasa_fecha_aplicada: nil, divisa_codigo_snapshot: nil }, nil]
     end
 
@@ -629,13 +671,40 @@ class CabeceraFactura < ApplicationRecord
     [nil, 'La fecha de la factura no es válida para resolver la tasa de cambio.']
   end
 
+  private_class_method def self.snapshot_divisa_venta(params, factura = nil, fecha_efectiva = nil)
+    tiene_divisa = params.respond_to?(:key?) && (params.key?(:divisa_id) || params.key?('divisa_id'))
+    return [snapshot_actual_divisa(factura), nil] if factura && !tiene_divisa
+
+    divisa_id = obtener_parametro(params, :divisa_id) if tiene_divisa
+    return [{}, nil] if divisa_id.blank?
+
+    divisa = Divisa.find_by(id: divisa_id, estado: true)
+    return [nil, 'La divisa seleccionada no existe o está inactiva.'] unless divisa
+    return [{ divisa_id: divisa.id }, nil] if divisa.is_principal
+
+    fecha = fecha_efectiva || factura&.fecha_equivalente || obtener_parametro(params, :fecha_equivalente) || Time.current
+    snapshot = Contabilidad::MonedaExtranjera::TasaFacturaVenta.new.resolver!(
+      divisa: divisa,
+      fecha: fecha,
+      tasa_manual: obtener_parametro(params, :tasa_manual) || obtener_parametro(params, :tasa_aplicada)
+    )
+    return [snapshot, nil]
+  rescue Contabilidad::MonedaExtranjera::TasaFacturaVenta::Error => error
+    [nil, error.message]
+  end
+
   private_class_method def self.snapshot_actual_divisa(factura)
     {
       divisa_id: factura.divisa_id,
       tasa_cambio_id: factura.tasa_cambio_id,
       tasa_aplicada: factura.tasa_aplicada,
       tasa_fecha_aplicada: factura.tasa_fecha_aplicada,
-      divisa_codigo_snapshot: factura.divisa_codigo_snapshot
+      divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
+      divisa_funcional_id: factura.try(:divisa_funcional_id),
+      divisa_funcional_codigo_snapshot: factura.try(:divisa_funcional_codigo_snapshot),
+      fuente_tasa_fx: factura.try(:fuente_tasa_fx),
+      configuracion_moneda_extranjera_id: factura.try(:configuracion_moneda_extranjera_id),
+      configuracion_moneda_extranjera_version: factura.try(:configuracion_moneda_extranjera_version)
     }
   end
 
@@ -939,6 +1008,10 @@ class CabeceraFactura < ApplicationRecord
 
     detalles = factura.detalle_facturas.includes(:articulo).order(:id).to_a
     pagos = factura.metodos_de_pago.order(:id).to_a
+    venta_fx = Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
+    importes_fx = Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new
+    importes_por_detalle = venta_fx ? importes_fx.importes_por_detalle(factura) : {}
+    importes_documento = venta_fx ? importes_fx.importes_documento(factura) : nil
     previsualizacion = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(
       plantilla: plantillas.first,
       factura: factura
@@ -955,12 +1028,16 @@ class CabeceraFactura < ApplicationRecord
       origen_id: factura.id,
       revision: 1,
       importes: {
-        total: factura.total_factura,
-        itbis: factura.itbis,
-        descuento_valor: factura.descuento
+        total: venta_fx ? importes_documento[:total] : factura.total_factura,
+        itbis: venta_fx ? importes_documento[:itbis] : factura.itbis,
+        descuento_valor: venta_fx ? importes_documento[:descuento_valor] : factura.descuento
       },
-      contexto: { tercero: factura.cliente, entidad: factura.cliente, detalles: detalles, pagos: pagos },
-      conversion_factor: previsualizacion.fetch(:conversion).fetch(:moneda_funcional_factor)
+      importes_por_detalle: importes_por_detalle,
+      contexto: {
+        tercero: factura.cliente, entidad: factura.cliente, detalles: detalles, pagos: pagos,
+        factura_fx: venta_fx ? factura : nil
+      },
+      conversion_factor: venta_fx ? BigDecimal('1') : previsualizacion.fetch(:conversion).fetch(:moneda_funcional_factor)
     )
     asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
       propuesta: propuesta,

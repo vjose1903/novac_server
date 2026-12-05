@@ -46,6 +46,17 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   def validar_escalas_y_rangos
     validar_decimal(:importe_divisa, 6, DetalleAsientoContable::MAX_VALOR_DECIMAL)
     validar_decimal(:tasa_aplicada, 10, BigDecimal('9999999999.9999999999'))
+    validar_ajuste_redondeo
+  end
+
+  def validar_ajuste_redondeo
+    ajuste = BigDecimal(ajuste_redondeo_funcional.to_s)
+    unless ajuste.finite? && ajuste.round(6, BigDecimal::ROUND_HALF_UP) == ajuste &&
+        (fuente_tasa == 'tasa_documento' || ajuste.zero?) && ajuste.abs <= BigDecimal('0.01')
+      errors.add(:ajuste_redondeo_funcional, 'debe ser cero o un ajuste documental explícito de hasta 0.01 en moneda funcional.')
+    end
+  rescue ArgumentError, TypeError, FloatDomainError
+    errors.add(:ajuste_redondeo_funcional, 'debe ser un decimal válido.')
   end
 
   def validar_decimal(atributo, escala, maximo)
@@ -68,7 +79,8 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
     return if importe_gl.blank?
 
     convertido = (importe_divisa.to_d * tasa_aplicada.to_d).round(6, BigDecimal::ROUND_HALF_UP)
-    unless convertido == importe_gl.to_d.round(6, BigDecimal::ROUND_HALF_UP)
+    esperado = convertido + ajuste_redondeo_funcional.to_d
+    unless esperado == importe_gl.to_d.round(6, BigDecimal::ROUND_HALF_UP)
       errors.add(:base, 'El importe y la tasa en divisa no coinciden con el importe funcional del detalle GL.')
     end
   end

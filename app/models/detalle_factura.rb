@@ -4,10 +4,29 @@ class DetalleFactura < ApplicationRecord
 
   validates :cantidad_en_unidades, presence: { message: 'Cantidad en unidades no puede estar vacía.' },
     numericality: { greater_than: 0, message: 'Cantidad en unidades debe ser mayor a 0.' }
+  before_update :proteger_snapshot_monetario_fx
+  before_destroy :proteger_borrado_snapshot_monetario_fx
 
   has_one :detalles_facturas_notas
   has_many :asignaciones_despachos_independientes, class_name: 'AsignacionConduceFactura',
     dependent: :restrict_with_error, inverse_of: :detalle_factura
+
+  def proteger_snapshot_monetario_fx
+    return unless total_funcional_decimal_in_database.present?
+
+    campos = %w[total_divisa_decimal itbis_divisa_decimal descuento_divisa_decimal total_funcional_decimal itbis_funcional_decimal descuento_funcional_decimal]
+    return unless campos.any? { |campo| will_save_change_to_attribute?(campo) }
+
+    errors.add(:base, 'El snapshot monetario de la línea FX es inmutable; registre una nota de crédito o un evento compensatorio.')
+    throw(:abort)
+  end
+
+  def proteger_borrado_snapshot_monetario_fx
+    return unless total_funcional_decimal_in_database.present?
+
+    errors.add(:base, 'No se puede eliminar una línea con snapshot FX; use el flujo de nota de crédito.')
+    throw(:abort)
+  end
 
   # ===================================================================================================================================================
   def otras_validaciones(params)

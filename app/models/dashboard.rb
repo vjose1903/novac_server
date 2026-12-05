@@ -11,7 +11,7 @@ class Dashboard
   ].freeze
 
   CHART_BLOCKS = %w[
-    sales_by_period cash_vs_credit_sales invoiced_vs_collected ar_aging monthly_pending_balance
+    sales_by_period cash_vs_credit_sales invoiced_vs_collected ar_aging ar_aging_by_currency monthly_pending_balance monthly_pending_balance_by_currency
     top_customers top_products sales_by_category returns_by_product
     credit_vs_debit_notes inventory_in_vs_out purchases_by_supplier
     top_vehicles_by_trips
@@ -49,6 +49,18 @@ class Dashboard
       subtitle: 'Evolución mensual de cuentas por cobrar.',
       empty: 'No hay balance pendiente para este período.',
       error: 'No se pudo calcular el balance pendiente mensual.'
+    },
+    'ar_aging_by_currency' => {
+      title: 'CxC extranjera por antigüedad',
+      subtitle: 'Saldos originales separados por divisa y equivalentes en moneda funcional.',
+      empty: 'No hay cuentas por cobrar extranjeras verificadas para este período.',
+      error: 'No se pudo calcular la antigüedad de CxC extranjera.'
+    },
+    'monthly_pending_balance_by_currency' => {
+      title: 'Cartera extranjera por mes',
+      subtitle: 'Saldos por moneda con su equivalente en moneda funcional.',
+      empty: 'No hay balance extranjero verificado para este período.',
+      error: 'No se pudo calcular el balance extranjero mensual.'
     },
     'top_customers' => {
       title: 'Top 10 clientes',
@@ -126,6 +138,7 @@ class Dashboard
         startDate: @start_date.to_date.to_s,
         endDate: @end_date.to_date.to_s,
         requestedBlocks: params[:blocks].present? ? requested_blocks : 'all',
+        moneda_funcional: moneda_funcional_dashboard,
         hero: build_hero(requested_blocks),
         kpiSections: build_kpi_sections(requested_blocks),
         charts: build_charts(requested_blocks)
@@ -678,6 +691,50 @@ class Dashboard
       ],
       rows
     )
+  end
+
+  def ar_aging_by_currency
+    filas = Contabilidad::MonedaExtranjera::CuentasCobrarDivisas.new.dashboard_antiguedad(as_of: end_date.to_date.iso8601)
+    chart = chart_block(
+      'ar_aging_by_currency',
+      [
+        text_column('aging_bucket', 'Antigüedad', 'category'),
+        text_column('currency_code', 'Divisa', 'dimension'),
+        currency_column('pending_amount', 'Saldo en divisa'),
+        currency_column('pending_functional_amount', 'Equivalente funcional'),
+        number_column('invoice_count', 'Facturas')
+      ],
+      filas
+    )
+    chart[:data][:summary] = { currency_codes: filas.map { |fila| fila[:currency_code] }.uniq }
+    chart.merge(functionalCurrencyCode: moneda_funcional_dashboard[:codigo])
+  end
+
+  def monthly_pending_balance_by_currency
+    filas = Contabilidad::MonedaExtranjera::CuentasCobrarDivisas.new.dashboard_saldos_mensuales(
+      desde: start_date.to_date.iso8601,
+      hasta: end_date.to_date.iso8601
+    )
+    chart = chart_block(
+      'monthly_pending_balance_by_currency',
+      [
+        date_column('pending_month', 'Mes'),
+        text_column('currency_code', 'Divisa', 'dimension'),
+        currency_column('pending_amount', 'Saldo en divisa'),
+        currency_column('pending_functional_amount', 'Equivalente funcional'),
+        number_column('invoice_count', 'Facturas')
+      ],
+      filas
+    )
+    chart[:data][:summary] = { currency_codes: filas.map { |fila| fila[:currency_code] }.uniq }
+    chart.merge(functionalCurrencyCode: moneda_funcional_dashboard[:codigo])
+  end
+
+  def moneda_funcional_dashboard
+    @moneda_funcional_dashboard ||= begin
+      divisa = Divisa.find_by(estado: true, is_principal: true)
+      { id: divisa&.id, codigo: divisa&.code.presence || divisa&.simbolo, nombre: divisa&.nombre }
+    end
   end
 
   def top_customers

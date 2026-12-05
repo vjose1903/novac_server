@@ -204,11 +204,27 @@ class Cliente < ApplicationRecord
 
     data       = {'balances' => { 'total_facturado' => 0, 'notas_credito' => 0, 'notas_debito' => 0, 'debiendo' => 0, 'abonado' => 0}, 'facturas' => [], 'page' => paginate_class.get_page}
 
-    facturas   = CabeceraFactura
+    facturas_todas = CabeceraFactura
                    .where('cabecera_facturas.balance >= ?', 1)
                    .where(pagada: false, tipo: %w[venta pre_venta], estado: true, cliente_id: cliente_en_turno.id)
                    .order(Arel.sql(order_by))
-                   .includes(CabeceraFactura.models_includes).each do | factura |
+                   .includes(CabeceraFactura.models_includes + [:divisa]).to_a
+    es_fx_o_ambigua = lambda do |factura|
+      codigo_snapshot = factura.divisa_codigo_snapshot.to_s.upcase
+      codigo_funcional = factura.divisa_funcional_codigo_snapshot.to_s.upcase
+      tasa_no_funcional = factura.tasa_aplicada.present? && factura.tasa_aplicada.to_d != BigDecimal('1')
+      snapshot_indica_fx = factura.configuracion_moneda_extranjera_id.present? || factura.fuente_tasa_fx.present? ||
+        tasa_no_funcional || (codigo_snapshot.present? && codigo_funcional.present? && codigo_snapshot != codigo_funcional) ||
+        (factura.divisa.nil? && codigo_snapshot.present?)
+      next true if snapshot_indica_fx && (factura.divisa.nil? || factura.divisa.is_principal)
+      next !factura.divisa.is_principal if factura.divisa
+
+      snapshot_indica_fx
+    end
+    facturas_fx_legacy = facturas_todas.select(&es_fx_o_ambigua)
+    facturas = facturas_todas.reject(&es_fx_o_ambigua)
+
+    facturas.each do |factura|
 
       data['balances']['total_facturado'] += factura.total_factura
       data['balances']['debiendo']        += factura.balance
@@ -244,6 +260,61 @@ class Cliente < ApplicationRecord
 
     data['facturas']         = paginate_class.data_paginated
     data['facturas']['data'] = serialize_parser(paginate_class.get_data, { all: true, movimientos_viaje: true })
+
+    include_fx = params[:include_fx].to_s.casecmp('true').zero?
+    unless facturas_fx_legacy.empty? && !include_fx
+      begin
+        fx = Contabilidad::MonedaExtranjera::CuentasCobrarDivisas.new.detalle_cliente(
+          cliente_id: cliente_en_turno.id,
+          as_of: params[:as_of].presence || Date.current.iso8601,
+          divisa_id: params[:divisa_id],
+          page: params[:page] || 1,
+          per_page: params[:per_page] || paginate_class.get_per_page
+        )
+        data['bloqueos_fx'] = fx[:bloqueos_fx] || []
+        ids_bloqueados = data['bloqueos_fx'].flat_map do |bloqueo|
+          Array(bloqueo[:documentos]).map { |documento| documento[:id].to_i }
+        end
+        facturas_fx_legacy.each do |factura|
+          documento_bloqueado = data['bloqueos_fx'].flat_map { |bloqueo| Array(bloqueo[:documentos]) }
+            .find { |documento| documento[:id].to_i == factura.id }
+          identidad_fx = {
+            id: factura.id,
+            numero_documento: factura.numero_comprobante.presence || factura.numero_factura.to_s,
+            fecha_equivalente: factura.fecha_equivalente&.to_date&.iso8601,
+            divisa_id: factura.divisa_id,
+            divisa_codigo: factura.divisa_codigo_snapshot.presence || factura.divisa&.code.presence || factura.divisa&.simbolo.presence || factura.divisa&.nombre,
+            divisa_nombre: factura.divisa&.nombre
+          }
+          if documento_bloqueado
+            documento_bloqueado.merge!(identidad_fx)
+            next
+          end
+
+          snapshot_completo = factura.tipo.to_s.casecmp('venta').zero? && factura.divisa.present? && !factura.divisa.is_principal &&
+            factura.configuracion_moneda_extranjera_id.present? && factura.configuracion_moneda_extranjera_version.present? &&
+            factura.divisa_codigo_snapshot.present? && factura.tasa_aplicada.to_d.positive? &&
+            factura.tasa_fecha_aplicada&.to_date == factura.fecha_equivalente&.to_date &&
+            factura.total_divisa_decimal.present? && factura.total_funcional_decimal.present?
+          tiene_partida = PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: factura.id, evento: 'factura')
+          next if snapshot_completo && tiene_partida && !ids_bloqueados.include?(factura.id)
+          next if ids_bloqueados.include?(factura.id)
+
+          data['bloqueos_fx'] << {
+            codigo: 'factura_fx_sin_evidencia_historica',
+            mensaje: 'Factura extranjera excluida de los totales legacy porque no conserva snapshot y partida CxC verificables.',
+            documentos: [identidad_fx]
+          }
+        end
+        data.merge!(fx.slice(:as_of, :moneda_funcional)) if include_fx
+        data.merge!(fx.slice(:saldos_por_divisa, :facturas_fx)) if include_fx
+      rescue Contabilidad::MonedaExtranjera::CuentasCobrarDivisas::Error => error
+        data['bloqueos_fx'] = [{ codigo: 'consulta_fx_invalida', mensaje: error.message, documentos: [] }]
+        data['as_of'] = params[:as_of]
+        data['saldos_por_divisa'] = []
+        data['facturas_fx'] = { data: [], page: 1, per_page: paginate_class.get_per_page, total_registros: 0, total_paginas: 1 }
+      end
+    end
 
     res.set_data(data)
     return res

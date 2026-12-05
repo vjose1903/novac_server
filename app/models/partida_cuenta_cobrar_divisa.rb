@@ -22,11 +22,13 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   validates :idempotency_key, uniqueness: true
   validates :configuracion_moneda_extranjera_version,
     numericality: { only_integer: true, greater_than: 0 }
+  validates :revision, numericality: { only_integer: true, greater_than: 0 }, uniqueness: { scope: %i[cabecera_factura_id evento] }
   validates :fecha_operacion, :fecha_tasa, presence: true
   validates :importe_divisa, :tasa_aplicada, :importe_funcional,
     numericality: { greater_than: 0 }
 
   validate :calculo_funcional_coincide
+  validate :snapshot_factura_coincide, if: -> { evento == 'factura' }
   validate :version_configuracion_coincide
   validate :escritura_fx_permanence_bloqueada
   before_update :rechazar_mutacion
@@ -37,10 +39,40 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   def calculo_funcional_coincide
     return if importe_divisa.blank? || tasa_aplicada.blank? || importe_funcional.blank?
 
-    calculado = (BigDecimal(importe_divisa.to_s) * BigDecimal(tasa_aplicada.to_s))
-      .round(6, BigDecimal::ROUND_HALF_UP)
+    calculado = if evento == 'factura' && cabecera_factura&.total_funcional_decimal.present?
+      BigDecimal(cabecera_factura.total_funcional_decimal.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+    else
+      (BigDecimal(importe_divisa.to_s) * BigDecimal(tasa_aplicada.to_s)).round(6, BigDecimal::ROUND_HALF_UP)
+    end
     registrado = BigDecimal(importe_funcional.to_s).round(6, BigDecimal::ROUND_HALF_UP)
     errors.add(:importe_funcional, 'debe coincidir con el importe en divisa convertido a moneda funcional.') unless calculado == registrado
+  end
+
+  def snapshot_factura_coincide
+    factura = cabecera_factura
+    return unless factura
+
+    comparaciones = {
+      cliente_id: [cliente_id, factura.cliente_id],
+      divisa_id: [divisa_id, factura.divisa_id],
+      configuracion_moneda_extranjera_id: [configuracion_moneda_extranjera_id, factura.configuracion_moneda_extranjera_id],
+      configuracion_moneda_extranjera_version: [configuracion_moneda_extranjera_version, factura.configuracion_moneda_extranjera_version],
+      tasa_cambio_id: [tasa_cambio_id, factura.tasa_cambio_id],
+      divisa_codigo_snapshot: [divisa_codigo_snapshot, factura.divisa_codigo_snapshot],
+      fecha_operacion: [fecha_operacion, factura.fecha_equivalente&.to_date],
+      fecha_tasa: [fecha_tasa, factura.tasa_fecha_aplicada&.to_date],
+      fuente_tasa: [fuente_tasa, factura.fuente_tasa_fx],
+      importe_divisa: [importe_divisa, factura.total_divisa_decimal],
+      importe_funcional: [importe_funcional, factura.total_funcional_decimal]
+    }
+    inconsistentes = comparaciones.any? do |campo, (registrado, snapshot)|
+      if %i[importe_divisa importe_funcional].include?(campo)
+        registrado.present? && snapshot.present? && BigDecimal(registrado.to_s).round(6) != BigDecimal(snapshot.to_s).round(6)
+      else
+        registrado.to_s != snapshot.to_s
+      end
+    end
+    errors.add(:base, 'La partida inicial no coincide con el snapshot FX inmutable de la factura.') if inconsistentes
   end
 
   def version_configuracion_coincide
