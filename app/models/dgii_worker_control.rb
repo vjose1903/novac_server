@@ -1,5 +1,5 @@
 class DgiiWorkerControl < ApplicationRecord
-  CONTINGENCY_IDLE_WINDOW = 30.minutes
+  CONTINGENCY_IDLE_WINDOW = 10.minutes
   TERMINAL_SEND_STATUSES = %w[accepted accepted_conditional rejected].freeze
 
   def self.store_dgii_service_status_snapshot!(snapshot)
@@ -88,12 +88,17 @@ class DgiiWorkerControl < ApplicationRecord
 
       job = DgiiSendJob.enqueue_for!(document, payload)
       if has_backlog
-        job.update!(status: 'queued', stage: 'preparing', next_attempt_at: now,
-          sequence_status: 'reserved', lease_token: nil, lease_expires_at: nil)
-        document.update_columns(dgii_send_status: 'queued', dgii_fiscal_status: nil,
+        token = SecureRandom.uuid
+        attempt_number = job.attempts + 1
+        job.update!(status: 'sending', stage: 'preparing', attempts: attempt_number,
+          last_attempt_at: now, next_attempt_at: nil, sequence_status: 'reserved',
+          lease_token: token, lease_expires_at: 5.minutes.from_now)
+        job.attempt_records.create!(attempt_number: attempt_number, stage: 'preparing',
+          status: 'in_progress', started_at: now)
+        document.update_columns(dgii_send_status: 'sending', dgii_fiscal_status: nil,
           dgii_sequence_status: 'reserved', dgii_contingency: true,
           is_aceptada: 'Pendiente', dgii_message: nil)
-        [:queued, job]
+        [:contingency_prepare, job]
       else
         token = SecureRandom.uuid
         job.update!(status: 'sending', stage: 'direct_preparing', attempts: 1,
