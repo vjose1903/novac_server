@@ -94,6 +94,8 @@ Rails.application.routes.draw do
   get '/configuracion_flujo_efectivo' => 'configuraciones_flujos_efectivos#show'
   post '/configuracion_flujo_efectivo' => 'configuraciones_flujos_efectivos#create'
   get '/configuracion_flujo_efectivo/diagnostico' => 'configuraciones_flujos_efectivos#diagnostico'
+  get '/configuracion_moneda_extranjera' => 'configuraciones_monedas_extranjeras#show'
+  post '/configuracion_moneda_extranjera' => 'configuraciones_monedas_extranjeras#create'
   get '/configuracion_liquidacion_transferencias' => 'configuraciones_liquidacion_transferencias#show'
   post '/configuracion_liquidacion_transferencias' => 'configuraciones_liquidacion_transferencias#create'
   get '/configuracion_liquidacion_depositos' => 'configuraciones_liquidaciones_depositos#show'
