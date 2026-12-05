@@ -5,6 +5,10 @@ class RecibosIngreso < ApplicationRecord
 
   has_many :detalle_recibos, dependent: :destroy
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
+  has_many :aplicaciones_recibo_divisas, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
+  has_many :tenders_recibo_divisas, class_name: 'TenderReciboDivisa', dependent: :restrict_with_error
+  has_many :distribuciones_tenders_aplicaciones_divisas,
+    class_name: 'DistribucionTenderAplicacionDivisa', dependent: :restrict_with_error
   has_one :contabilizacion_automatica_procesada,
     -> { where(evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', estado: 'procesada') },
     class_name: 'ContabilizacionAutomatica', foreign_key: :origen_id
@@ -13,6 +17,7 @@ class RecibosIngreso < ApplicationRecord
   has_many :incidencias, :as => :origen, dependent: :destroy, class_name: 'Incidencia'
 
   before_destroy :proteger_recibo_contabilizado
+  before_update :proteger_snapshot_fx_recibo
 
   validates :total,    presence: { :message => 'El recibo no esta completado.' }, numericality: { greater_than: 0, :message => 'El total del recibo debe de ser mayor a 0.' }
 
@@ -375,6 +380,15 @@ class RecibosIngreso < ApplicationRecord
       end
     end
     res
+  end
+
+  private def proteger_snapshot_fx_recibo
+    tiene_snapshots = AplicacionReciboDivisa.exists?(recibos_ingreso_id: id) ||
+      TenderReciboDivisa.exists?(recibos_ingreso_id: id)
+    return unless tiene_snapshots
+
+    errors.add(:base, 'El recibo tiene snapshots FX append-only y no se puede editar.')
+    throw(:abort)
   end
 
   private def proteger_recibo_contabilizado

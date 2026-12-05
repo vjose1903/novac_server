@@ -1,8 +1,11 @@
 class DetalleRecibo < ApplicationRecord
   belongs_to :recibos_ingreso
   belongs_to :cabecera_factura, optional: true
+  has_one :aplicacion_recibo_divisa, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
 
   validate  :has_payment
+  before_update :proteger_detalle_con_snapshot_fx
+  before_destroy :proteger_detalle_con_snapshot_fx
 
   def self.crear_actualizar_detalle_recibo(params, padre, is_save=false)
     res = Response.new
@@ -114,6 +117,13 @@ class DetalleRecibo < ApplicationRecord
   end
 
   private 
+
+  def proteger_detalle_con_snapshot_fx
+    return unless AplicacionReciboDivisa.exists?(detalle_recibo_id: id)
+
+    errors.add(:base, 'El detalle tiene un snapshot FX append-only y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
 
   def has_payment
     payment = (self.deposito || 0 ) + (self.mora || 0)

@@ -4,9 +4,12 @@ class MetodoDePago < ApplicationRecord
   FORMAS_PERMITIDAS = %w[Efectivo Cheque Tarjeta Transferencia].freeze
 
   belongs_to :metodo_de_pago_able, polymorphic: true
+  has_one :tender_recibo_divisa, class_name: 'TenderReciboDivisa', dependent: :restrict_with_error
 
   validates :forma_pago, inclusion: { in: FORMAS_PERMITIDAS }
   validates :monto, numericality: { greater_than_or_equal_to: 0 }
+  before_update :proteger_tender_fx
+  before_destroy :proteger_tender_fx
 
   def self.normalizar(pagos, total, forma_pago_legacy)
     source = Array(pagos).presence || [{ forma_pago: forma_pago_legacy, monto: total }]
@@ -38,6 +41,17 @@ class MetodoDePago < ApplicationRecord
   def self.resumen(lineas)
     lineas.map { |pago| pago[:forma_pago] }.uniq.one? ? lineas.first[:forma_pago] : 'Mixto'
   end
+
+  private
+
+  def proteger_tender_fx
+    return unless TenderReciboDivisa.exists?(metodo_de_pago_id: id)
+
+    errors.add(:base, 'El método de pago tiene un snapshot FX append-only y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
+
+  public
 
   def self.contado_en_efectivo_completo?(pagos, total_documento)
     lineas = Array(pagos)

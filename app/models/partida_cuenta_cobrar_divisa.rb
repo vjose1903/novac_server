@@ -12,6 +12,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   belongs_to :configuracion_moneda_extranjera
   belongs_to :detalle_asiento_contable, optional: true
   belongs_to :partida_origen, class_name: 'PartidaCuentaCobrarDivisa', optional: true
+  has_one :aplicacion_recibo_divisa, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
   belongs_to :origen, polymorphic: true
   belongs_to :origen_detalle, polymorphic: true, optional: true
 
