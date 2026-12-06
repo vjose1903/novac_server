@@ -22,6 +22,7 @@ class CabeceraFactura < ApplicationRecord
   has_many :detalle_facturas, dependent: :destroy
   has_many :detalle_recibos,  dependent: :destroy
   has_many :aplicaciones_recibo_divisas, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
+  has_many :partidas_cuentas_pagar_divisas, class_name: 'PartidaCuentaPagarDivisa', dependent: :restrict_with_error
   has_many :pago_factura_detalles, dependent: :destroy
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_many :facturas_aplicadas
@@ -49,6 +50,8 @@ class CabeceraFactura < ApplicationRecord
   validate :bloquear_venta_en_moneda_extranjera
   before_update :proteger_snapshot_monetario_fx
   before_destroy :proteger_borrado_snapshot_monetario_fx
+  before_update :proteger_partida_cxp_fx
+  before_destroy :proteger_partida_cxp_fx
 
   # Callbacks
   after_create :generar_identificador
@@ -96,6 +99,13 @@ class CabeceraFactura < ApplicationRecord
     return unless total_funcional_decimal_in_database.present?
 
     errors.add(:base, 'No se puede eliminar una factura con snapshot FX; use el flujo de nota de crédito.')
+    throw(:abort)
+  end
+
+  def proteger_partida_cxp_fx
+    return unless persisted? && PartidaCuentaPagarDivisa.exists?(cabecera_factura_id: id)
+
+    errors.add(:base, 'La compra tiene una partida CxP FX histórica; no se puede modificar ni eliminar hasta que exista una reversa contable segura.')
     throw(:abort)
   end
 
@@ -381,6 +391,11 @@ class CabeceraFactura < ApplicationRecord
           cabecera_factura.condicion.to_s.casecmp('crédito').zero?
         Contabilidad::MonedaExtranjera::PartidaCuentaCobrar.new.registrar_factura!(factura: cabecera_factura)
       end
+      if system_has_contabilidad == true && cabecera_factura.tipo.to_s.casecmp('compra').zero? &&
+          cabecera_factura.condicion.to_s.casecmp('crédito').zero? && cabecera_factura.tasa_cambio_id.present? &&
+          cabecera_factura.divisa&.is_principal == false
+        Contabilidad::MonedaExtranjera::PartidaCuentaPagar.new.registrar_factura!(factura: cabecera_factura)
+      end
       mensajes
     rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
       Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
@@ -389,6 +404,7 @@ class CabeceraFactura < ApplicationRecord
       Contabilidad::AsientosAutomaticos::ErrorPersistencia,
       Contabilidad::AsientosAutomaticos::ConflictoIdempotenciaError,
       Contabilidad::MonedaExtranjera::PartidaCuentaCobrar::Error,
+      Contabilidad::MonedaExtranjera::PartidaCuentaPagar::Error,
       Inventario::SalidaValorizada::Error,
       Inventario::FuenteAsientoInventarioCompra::Error,
       ActiveRecord::RecordInvalid,

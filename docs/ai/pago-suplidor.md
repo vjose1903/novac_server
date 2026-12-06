@@ -13,6 +13,12 @@ El backend deriva el rol semántico `cuenta_por_pagar` desde esa configuración 
 
 No se modifica una plantilla publicada. Para una empresa con versiones antiguas sin esta línea, se debe publicar una versión nueva antes de contabilizar compras a crédito; una compra no se debe contabilizar con una cuenta de suplidor no clasificable como CxP histórica.
 
+## Subledger inicial de CxP FX
+
+El posting procesado de una compra extranjera a crédito crea una partida append-only en `partidas_cuentas_pagar_divisas`, dentro de la transacción que guarda factura, asiento y clave de idempotencia. El writer solo usa la divisa, código, fecha y tasa guardados en la factura y el importe funcional del crédito CxP GL; no consulta el estado actual de la divisa ni recalcula desde la tasa vigente. Rechaza snapshots incompletos o una línea de CxP que no sea el único crédito procesado y validado del suplidor por el valor funcional convertido.
+
+Este slice registra únicamente el origen `factura` y no habilita pagos FX, saldo/liquidación CxP ni EFE. No existe todavía un flujo seguro de reversa contable para compras procesadas: el modelo bloquea mutación y borrado de una factura con partida CxP FX, además de conservarla con FKs restrictivas. La migración `20261206120000_create_partidas_cuentas_pagar_divisas` queda escrita, no aplicada; no se ejecutan tests, builds, migraciones ni consultas DB.
+
 ## Pago local a suplidor mediante cheque
 
 Con contabilidad activa, `POST /pago_facturas` usa `Contabilidad::PagoSuplidorConCheque`. El contrato acepta una sola modalidad y cuenta bancaria explícita:
