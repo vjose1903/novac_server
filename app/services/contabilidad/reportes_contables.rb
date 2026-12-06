@@ -679,6 +679,18 @@ module Contabilidad
       reglas_por_identidad = reglas.select { |regla| regla.selector_tipo == 'evento' }
         .group_by { |regla| [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] }
       lineas = cobertura_lineas_efectivo(cuentas_ids, desde, hasta)
+      cobertura_moneda_extranjera = nil
+      if politica_fx && politica_fx.opcion != 'sin_saldos_en_moneda_extranjera'
+        cobertura_moneda_extranjera = diagnosticar_cobertura_moneda_extranjera(
+          cuentas_ids: cuentas_ids, desde: desde, hasta: hasta
+        )
+        bloqueos.concat(cobertura_moneda_extranjera[:bloqueos])
+      elsif politica_fx&.opcion == 'sin_saldos_en_moneda_extranjera'
+        cobertura_moneda_extranjera = diagnosticar_atestacion_sin_saldos_fx(
+          cuentas_ids: cuentas_ids, desde: desde, hasta: hasta
+        )
+        bloqueos.concat(cobertura_moneda_extranjera[:bloqueos])
+      end
       if politica_fx&.opcion == 'sin_saldos_en_moneda_extranjera'
         cuentas_bancarias_extranjeras = CuentaBancaria.includes(:divisa)
           .where(cuenta_contable_id: cuentas_ids).to_a.select { |banco| !banco.divisa&.is_principal }
@@ -878,6 +890,7 @@ module Contabilidad
           transferencias_internas_revisadas: transferencias[:revisadas],
           transferencias_internas_invalidas: transferencias[:invalidas]
         },
+        cobertura_moneda_extranjera: cobertura_moneda_extranjera,
         bloqueos: bloqueos,
         advertencias: advertencias,
         asientos_pendientes_fallidos: pendientes
@@ -1037,6 +1050,280 @@ module Contabilidad
 
       filtros = normalizar_filtros!(params.slice(:periodo_fiscal_id, :desde, :hasta))
       { periodo_fiscal: filtros[:periodo_fiscal], desde: filtros[:desde], hasta: filtros[:hasta] }
+    end
+
+    def diagnosticar_cobertura_moneda_extranjera(cuentas_ids:, desde:, hasta:)
+      bloqueos = []
+      ids_configurados = cuentas_ids.map(&:to_i).to_set
+      bancos_fx = CuentaBancaria.includes(:divisa).to_a.select { |banco| banco.divisa && !banco.divisa.is_principal }
+      bancos_fx_configurados = bancos_fx.select { |banco| ids_configurados.include?(banco.cuenta_contable_id) }
+      bancos_fx_omitidos = bancos_fx.reject { |banco| ids_configurados.include?(banco.cuenta_contable_id) }
+      apertura = AperturaEfectivoDivisa.includes(:periodo_fiscal, :configuracion_flujo_efectivo, detalles: :divisa)
+        .find_by(estado: 'aprobada')
+
+      if bancos_fx_omitidos.any?
+        muestras = bancos_fx_omitidos.first(100).map do |banco|
+          { cuenta_contable_id: banco.cuenta_contable_id, cuenta_bancaria_id: banco.id,
+            divisa_id: banco.divisa_id, motivo: 'cuenta_bancaria_fx_no_incluida_en_efe' }
+        end
+        bloqueos << {
+          codigo: 'cuentas_bancarias_fx_no_incluidas',
+          mensaje: 'Hay cuentas bancarias en moneda extranjera fuera de la configuración EFE efectiva; su saldo y sus movimientos no se pueden conciliar.',
+          cantidad: bancos_fx_omitidos.length, cuentas_muestra: muestras,
+          muestra_truncada: bancos_fx_omitidos.length > 100
+        }
+      end
+
+      unless apertura
+        muestras = (bancos_fx_configurados.map do |banco|
+          { cuenta_contable_id: banco.cuenta_contable_id, cuenta_bancaria_id: banco.id,
+            divisa_id: banco.divisa_id, motivo: 'sin_posicion_inicial_aprobada' }
+        end + cuentas_ids.map do |cuenta_id|
+          { cuenta_contable_id: cuenta_id, cuenta_bancaria_id: nil, divisa_id: nil,
+            motivo: 'no_hay_captura_de_apertura_fx_que_pruebe_la_cobertura' }
+        end).uniq { |item| [item[:cuenta_contable_id], item[:divisa_id]] }
+        bloqueos << {
+          codigo: 'apertura_fx_ausente',
+          mensaje: 'No existe una posición inicial FX aprobada; no se puede probar el saldo extranjero al inicio ni su cobertura por cuenta y divisa.',
+          cantidad: muestras.length, cuentas_muestra: muestras.first(100), muestra_truncada: muestras.length > 100
+        }
+      end
+
+      apertura_fecha = apertura&.periodo_fiscal&.fecha_inicio || desde
+      if apertura_fecha > desde
+        bloqueos << {
+          codigo: 'apertura_fx_posterior_al_rango',
+          mensaje: 'La posición inicial FX aprobada comienza después del rango consultado y no permite determinar su saldo inicial.',
+          cantidad: 1, periodo_apertura_id: apertura.periodo_fiscal_id,
+          fecha_inicio_apertura: apertura_fecha.iso8601
+        }
+      end
+
+      posiciones = apertura&.detalles&.to_a || []
+      pares_apertura = posiciones.map { |detalle| [detalle.cuenta_contable_id, detalle.divisa_id] }.to_set
+      cuentas_apertura = posiciones.map(&:cuenta_contable_id).to_set
+      cuentas_config_baseline = apertura&.configuracion_flujo_efectivo&.cuentas_efectivo_configuradas&.pluck(:cuenta_contable_id)&.to_set || Set.new
+      if apertura && cuentas_config_baseline != ids_configurados
+        ids_distintos = ((cuentas_config_baseline - ids_configurados) | (ids_configurados - cuentas_config_baseline)).to_a.sort
+        bloqueos << {
+          codigo: 'configuracion_cuentas_fx_difiere_de_apertura',
+          mensaje: 'El snapshot de configuración asociado a la apertura FX y la configuración EFE efectiva no contienen el mismo conjunto de auxiliares. Se requiere igualdad de cuentas; no se exige igualdad del ID de versión.',
+          cantidad: ids_distintos.length,
+          cuentas_muestra: ids_distintos.first(100).map do |cuenta_id|
+            { cuenta_contable_id: cuenta_id, cuenta_bancaria_id: nil, divisa_id: nil,
+              motivo: cuentas_config_baseline.include?(cuenta_id) ? 'cuenta_solo_en_configuracion_baseline' : 'cuenta_solo_en_configuracion_efectiva' }
+          end,
+          muestra_truncada: ids_distintos.length > 100
+        }
+      end
+      fuera_configuracion = posiciones.reject { |detalle| ids_configurados.include?(detalle.cuenta_contable_id) }
+      if fuera_configuracion.any?
+        muestras = fuera_configuracion.first(100).map do |detalle|
+          { cuenta_contable_id: detalle.cuenta_contable_id, cuenta_bancaria_id: nil,
+            divisa_id: detalle.divisa_id, motivo: 'cuenta_de_apertura_fx_no_incluida_en_configuracion_efe' }
+        end
+        bloqueos << {
+          codigo: 'cuentas_apertura_fx_no_configuradas',
+          mensaje: 'La apertura FX aprobada contiene cuentas que no pertenecen a la versión EFE efectiva del rango.',
+          cantidad: fuera_configuracion.length, cuentas_muestra: muestras,
+          muestra_truncada: fuera_configuracion.length > 100
+        }
+      end
+
+      pares_banco_sin_apertura = bancos_fx_configurados.reject do |banco|
+        pares_apertura.include?([banco.cuenta_contable_id, banco.divisa_id])
+      end
+      if pares_banco_sin_apertura.any?
+        muestras = pares_banco_sin_apertura.first(100).map do |banco|
+          { cuenta_contable_id: banco.cuenta_contable_id, cuenta_bancaria_id: banco.id,
+            divisa_id: banco.divisa_id, motivo: 'falta_posicion_inicial_para_divisa_bancaria' }
+        end
+        bloqueos << {
+          codigo: 'posicion_apertura_fx_bancaria_faltante',
+          mensaje: 'Falta una posición inicial para una o más combinaciones de cuenta bancaria y divisa extranjera configuradas en EFE.',
+          cantidad: pares_banco_sin_apertura.length, cuentas_muestra: muestras,
+          muestra_truncada: pares_banco_sin_apertura.length > 100
+        }
+      end
+
+      if apertura_fecha <= hasta
+        detalles = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+          .includes(:evidencia_moneda_detalle_asiento, cabeza_asiento_contable: :contabilizacion_automatica)
+          .where(cuenta_contable_auxiliar_id: cuentas_ids,
+            cabezas_asientos_contables: { estado: true, is_validated: true,
+              fecha_equivalente: apertura_fecha.beginning_of_day..hasta.end_of_day })
+          .order('cabezas_asientos_contables.fecha_equivalente', 'cabezas_asientos_contables.id', 'detalles_asientos_contables.id')
+          .to_a
+        cuentas_fx = cuentas_apertura | bancos_fx_configurados.map(&:cuenta_contable_id).to_set
+        pares_banco = bancos_fx_configurados.map { |banco| [banco.cuenta_contable_id, banco.divisa_id] }.to_set
+        detalles_sin_evidencia = []
+        detalles_evidencia_funcional = []
+        divisas_incompatibles = []
+        pares_movimiento_sin_apertura = {}
+        cuentas_con_evidencia_fx = Set.new
+
+        detalles.each do |detalle|
+          evidencia = detalle.evidencia_moneda_detalle_asiento
+          cuenta_id = detalle.cuenta_contable_auxiliar_id
+          if evidencia.nil?
+            detalles_sin_evidencia << [detalle, 'movimiento_fx_sin_evidencia_monetaria']
+            next
+          end
+
+          if evidencia.es_moneda_funcional_snapshot
+            detalles_evidencia_funcional << detalle
+            next
+          end
+
+          cuentas_con_evidencia_fx << cuenta_id
+          par = [cuenta_id, evidencia.divisa_id]
+          pares_movimiento_sin_apertura[par] ||= [] unless pares_apertura.include?(par)
+          pares_movimiento_sin_apertura[par] << detalle unless pares_apertura.include?(par)
+
+          banco_par = pares_banco.find { |cuenta, _divisa| cuenta == cuenta_id }
+          if banco_par && banco_par.last != evidencia.divisa_id
+            divisas_incompatibles << [detalle, 'evidencia_no_coincide_con_divisa_bancaria']
+          elsif pares_apertura.any? { |cuenta, _divisa| cuenta == cuenta_id } && !pares_apertura.include?(par)
+            divisas_incompatibles << [detalle, 'evidencia_no_coincide_con_divisa_de_apertura']
+          elsif cuentas_fx.include?(cuenta_id) && !pares_apertura.any? { |cuenta, _divisa| cuenta == cuenta_id } && !banco_par
+            pares_movimiento_sin_apertura[par] ||= [detalle]
+          end
+        end
+
+        cuentas_fx_identificadas = cuentas_fx | cuentas_con_evidencia_fx
+        sin_evidencia = detalles_sin_evidencia.select { |detalle, _motivo| cuentas_fx_identificadas.include?(detalle.cuenta_contable_auxiliar_id) }
+        detalles_evidencia_funcional.each do |detalle|
+          divisas_incompatibles << [detalle, 'evidencia_funcional_en_cuenta_fx'] if cuentas_fx_identificadas.include?(detalle.cuenta_contable_auxiliar_id)
+        end
+        if sin_evidencia.any?
+          bloqueos << {
+            codigo: 'movimientos_efectivo_fx_sin_evidencia',
+            mensaje: 'Hay movimientos GL validados en cuentas de efectivo FX sin snapshot de unidades, divisa y tasa; no se puede reconstruir el saldo extranjero.',
+            cantidad: sin_evidencia.length,
+            muestra: sin_evidencia.first(100).map { |detalle, motivo| serializar_hallazgo_fx(detalle, motivo) },
+            muestra_truncada: sin_evidencia.length > 100
+          }
+        end
+
+        if divisas_incompatibles.any?
+          bloqueos << {
+            codigo: 'evidencia_fx_divisa_incompatible',
+            mensaje: 'La moneda snapshot de uno o más movimientos no coincide con el banco o la pareja cuenta/divisa aprobada para la posición inicial.',
+            cantidad: divisas_incompatibles.length,
+            muestra: divisas_incompatibles.first(100).map { |detalle, motivo| serializar_hallazgo_fx(detalle, motivo) },
+            muestra_truncada: divisas_incompatibles.length > 100
+          }
+        end
+
+        pares_sin_apertura = pares_movimiento_sin_apertura.values.flatten.uniq(&:id)
+        if pares_movimiento_sin_apertura.any?
+          cuentas_muestra = pares_movimiento_sin_apertura.map do |(cuenta_id, divisa_id), filas|
+            { cuenta_contable_id: cuenta_id, cuenta_bancaria_id: nil, divisa_id: divisa_id,
+              divisa_observada: divisa_id,
+              motivo: 'divisa_observada_en_movimiento_sin_posicion_inicial_aprobada',
+              detalle_asiento_contable_id: filas.first&.id,
+              asiento_contable_id: filas.first&.cabeza_asiento_contable_id }
+          end
+          bloqueos << {
+            codigo: 'posiciones_apertura_fx_faltantes',
+            mensaje: 'Se encontraron movimientos en divisas extranjeras que no tienen una posición inicial aprobada para la misma cuenta y divisa.',
+            cantidad: pares_movimiento_sin_apertura.length, cuentas_muestra: cuentas_muestra.first(100),
+            muestra: pares_sin_apertura.first(100).map { |detalle| serializar_hallazgo_fx(detalle, 'divisa_sin_apertura_aprobada') },
+            muestra_truncada: pares_movimiento_sin_apertura.length > 100
+          }
+        end
+
+        cuentas_divisa_ambigua = ids_configurados - cuentas_fx_identificadas
+        if cuentas_divisa_ambigua.any?
+          muestras = cuentas_divisa_ambigua.to_a.sort.first(100).map do |cuenta_id|
+            { cuenta_contable_id: cuenta_id, cuenta_bancaria_id: nil, divisa_id: nil,
+              motivo: 'requiere_clasificacion_explicita_moneda_funcional_o_extranjera' }
+          end
+          bloqueos << {
+            codigo: 'cuentas_efectivo_moneda_fx_ambigua',
+            mensaje: 'No se puede determinar si algunos auxiliares de efectivo sin banco FX son funcionales o contienen efectivo extranjero. Defina una clasificación de moneda y una apertura verificables antes de calcular el EFE.',
+            cantidad: cuentas_divisa_ambigua.length, cuentas_muestra: muestras,
+            muestra_truncada: cuentas_divisa_ambigua.length > 100
+          }
+        end
+      end
+
+      {
+        estado: bloqueos.any? ? 'bloqueada' : 'cobertura_evidencia_pendiente_de_calculo',
+        apertura_efectivo_divisa_id: apertura&.id,
+        fecha_inicio_apertura: apertura_fecha.iso8601,
+        cantidad_posiciones_aprobadas: posiciones.length,
+        bloqueos: bloqueos
+      }
+    end
+
+    def diagnosticar_atestacion_sin_saldos_fx(cuentas_ids:, desde:, hasta:)
+      bloqueos = []
+      apertura = AperturaEfectivoDivisa.includes(:periodo_fiscal, detalles: :divisa)
+        .find_by(estado: 'aprobada')
+      posiciones_efe = apertura&.detalles&.select do |detalle|
+        cuentas_ids.include?(detalle.cuenta_contable_id) && apertura.periodo_fiscal.fecha_inicio <= hasta
+      end || []
+
+      if posiciones_efe.any?
+        bloqueos << {
+          codigo: 'atestacion_sin_saldos_con_apertura_fx',
+          mensaje: 'La atestación de ausencia de efectivo extranjero contradice una posición inicial FX aprobada en auxiliares EFE efectivos.',
+          cantidad: posiciones_efe.length,
+          cuentas_muestra: posiciones_efe.first(100).map do |detalle|
+            { cuenta_contable_id: detalle.cuenta_contable_id, divisa_id: detalle.divisa_id,
+              divisa_codigo: detalle.divisa_codigo_snapshot,
+              motivo: 'posicion_inicial_fx_aprobada_en_efe' }
+          end,
+          muestra_truncada: posiciones_efe.length > 100
+        }
+      end
+
+      movimientos_fx = DetalleAsientoContable.joins(:cabeza_asiento_contable, :evidencia_moneda_detalle_asiento)
+        .includes(:evidencia_moneda_detalle_asiento, cabeza_asiento_contable: :contabilizacion_automatica)
+        .where(cuenta_contable_auxiliar_id: cuentas_ids,
+          cabezas_asientos_contables: { estado: true, is_validated: true,
+            fecha_equivalente: desde.beginning_of_day..hasta.end_of_day },
+          evidencias_moneda_detalles_asientos: { es_moneda_funcional_snapshot: false })
+        .order('cabezas_asientos_contables.fecha_equivalente', 'cabezas_asientos_contables.id', 'detalles_asientos_contables.id')
+        .to_a
+
+      if movimientos_fx.any?
+        bloqueos << {
+          codigo: 'atestacion_sin_saldos_con_movimientos_fx',
+          mensaje: 'La atestación de ausencia de efectivo extranjero contradice movimientos GL validados con evidencia de moneda extranjera en auxiliares EFE, incluidos auxiliares sin banco vinculado.',
+          cantidad: movimientos_fx.length,
+          muestra: movimientos_fx.first(100).map do |detalle|
+            serializar_hallazgo_fx(detalle, 'evidencia_de_moneda_extranjera')
+              .merge(divisa_observada: detalle.evidencia_moneda_detalle_asiento.divisa_id)
+          end,
+          muestra_truncada: movimientos_fx.length > 100
+        }
+      end
+
+      {
+        estado: bloqueos.any? ? 'bloqueada' : 'atestacion_sin_contradicciones_detectadas',
+        mensaje: 'La atestación de ausencia de efectivo extranjero se verifica contra aperturas FX y movimientos GL con evidencia de divisa.',
+        apertura_efectivo_divisa_id: apertura&.id,
+        bloqueos: bloqueos
+      }
+    end
+
+    def serializar_hallazgo_fx(detalle, motivo)
+      asiento = detalle.cabeza_asiento_contable
+      posting = asiento.contabilizacion_automatica
+      {
+        detalle_asiento_contable_id: detalle.id,
+        asiento_contable_id: asiento.id,
+        fecha_equivalente: asiento.fecha_equivalente&.to_date&.iso8601,
+        cuenta_contable_id: detalle.cuenta_contable_auxiliar_id,
+        identidad: {
+          fuente: posting&.origen_type, evento: posting&.evento_key,
+          rol: detalle.rol_contable, plantilla_key: posting&.plantilla_key,
+          plantilla_version: posting&.plantilla_version
+        },
+        motivo: motivo
+      }
     end
 
     def diagnostico_asientos_sin_fecha(cuenta_ids)
