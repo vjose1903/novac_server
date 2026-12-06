@@ -38,7 +38,12 @@ class PlantillaAsientoAutomatico < ApplicationRecord
     roles = lineas.map(&:rol_contable_semantico).compact
     roles_duplicados = contar_roles(roles).select { |_rol, cantidad| cantidad > 1 }.keys
     roles_duplicados.each { |rol| errores << "El rol contable #{rol} aparece en más de una línea de la plantilla." }
-    metodos_pago = lineas.select { |linea| linea.ambito == 'pago' }.map(&:selector_key)
+    # Solo las líneas mapeadas a una forma de pago participan en unicidad y
+    # restricciones de métodos. Los roles de banco dinámico FX son líneas pago,
+    # pero no son mapeos de MetodoDePago.
+    metodos_pago = lineas.select do |linea|
+      linea.ambito == 'pago' && linea.selector_tipo == 'cuenta_forma_pago'
+    end.map(&:selector_key)
     if metodos_pago.uniq.length != metodos_pago.length
       errores << 'Cada forma de pago solo puede tener un mapeo de cuenta dentro de la plantilla.'
     end
@@ -115,6 +120,32 @@ class PlantillaAsientoAutomatico < ApplicationRecord
           !CuentaBancaria.where(cuenta_contable_id: cuenta.id).or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta.id)).exists?
         errores << 'La contrapartida fija debe ser un auxiliar de pasivo activo del grupo 2, no vinculado a banco.' unless elegible
       end
+    end
+    if key == 'pago_suplidor_fx'
+      cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar_fx' }
+      bancos = lineas.select { |linea| linea.rol_contable_semantico == 'banco_pago_suplidor_fx' }
+      ganancias = lineas.select { |linea| linea.rol_contable_semantico == 'ganancia_realizada' }
+      perdidas = lineas.select { |linea| linea.rol_contable_semantico == 'perdida_realizada' }
+      errores << 'La plantilla de pago FX debe tener exactamente un débito de CxP histórica y un crédito al banco FX.' unless
+        cxp.one? && bancos.one? &&
+        cxp.first.ambito == 'aplicacion' && cxp.first.lado == 'debito' &&
+        cxp.first.importe_key == 'valor_funcional_cxp_liberado' && cxp.first.selector_tipo == 'cuenta_origen' &&
+        cxp.first.selector_key == 'cuenta_por_pagar_fx' && cxp.first.omitir_si_cero == true &&
+        bancos.first.ambito == 'pago' && bancos.first.lado == 'credito' &&
+        bancos.first.importe_key == 'valor_funcional_pagado' && bancos.first.selector_tipo == 'cuenta_bancaria' &&
+        bancos.first.selector_key == 'banco_pago_suplidor_fx' && bancos.first.omitir_si_cero == false
+      errores << 'La plantilla de pago FX debe incluir exactamente una línea de ganancia realizada y una de pérdida realizada.' unless
+        ganancias.one? && perdidas.one?
+      lineas_fx = ganancias + perdidas
+      errores << 'La ganancia/pérdida FX debe usar la cuenta de política y omitirse cuando no corresponda.' if
+        lineas_fx.any? do |linea|
+          linea.ambito != 'documento' || linea.importe_key != 'ganancia_perdida_realizada' ||
+            linea.selector_tipo != 'cuenta_politica_fx' || linea.omitir_si_cero != true
+        end
+      errores << 'La plantilla de pago FX solo admite CxP histórica, banco FX y las líneas opcionales de diferencia realizada.' if
+        lineas.any? do |linea|
+          !%w[cuenta_por_pagar_fx banco_pago_suplidor_fx ganancia_realizada perdida_realizada].include?(linea.rol_contable_semantico)
+        end
     end
     if key == 'liquidacion_suplidor_cheque'
       transito = lineas.select { |linea| linea.rol_contable_semantico == 'cheque_pendiente_liquidacion' }
@@ -370,6 +401,10 @@ class PlantillaAsientoAutomatico < ApplicationRecord
 
   def no_activar_incompleta
     return unless estado && (new_record? || will_save_change_to_estado?)
+    if key == 'pago_suplidor_fx'
+      errors.add(:base, 'La plantilla de pago FX permanece en preparación hasta implementar writer, snapshots, reversa y gate.')
+      return
+    end
     (errores_de_completitud + errores_roles_contables).each { |mensaje| errors.add(:base, mensaje) }
   end
 

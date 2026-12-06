@@ -60,6 +60,9 @@ class PlantillasAsientosAutomaticosController < ApplicationController
   end
 
   def preview
+    if @plantilla.key == 'pago_suplidor_fx'
+      return render json: { data: nil, msg: ['La plantilla de pago FX no se puede previsualizar hasta implementar writer, snapshots, reversa y gate.'] }, status: :unprocessable_entity
+    end
     body = preview_body_params
     if body[:recibos_ingreso_id].present?
       recibo = RecibosIngreso.includes(:cliente, :tipo_factura, :metodos_de_pago, detalle_recibos: :cabecera_factura)

@@ -23,6 +23,12 @@ Este slice registra únicamente el origen `factura` y no habilita pagos FX, sald
 
 La versión FX puede incluir el evento opcional `pago_suplidor_fx` con fuente de tasa y cuentas de ganancia/pérdida realizada separadas. Si se configura, ambas cuentas deben ser auxiliares nominales activas y distintas. La ausencia de esta política se presenta por evento y no invalida las políticas requeridas actuales ni `configurada`; los pagos FX continúan bloqueados hasta implementar writer, CxP dual, reversa y gate. Publicar crea una nueva versión inmutable y no modifica configuraciones históricas. La migración `20261206130000_add_supplier_payment_fx_policy` amplía el constraint de eventos y no se aplica en este slice.
 
+## Plantilla de pago FX en preparación
+
+`ensure_drafts` incluye `pago_suplidor_fx` como borrador vacío y separado de `pago_suplidor_cheque`, sin cuentas predeterminadas. El editor exige cuatro roles semánticos: débito a la CxP histórica de cada factura (`aplicacion / valor_funcional_cxp_liberado`), crédito al banco FX del pago (`pago / valor_funcional_pagado`), ganancia realizada (crédito) y pérdida realizada (débito). Estas dos líneas de diferencia se omiten cuando su importe respectivo sea cero y resuelven las cuentas desde la política FX. El backend valida la forma y los lados de esos roles; el resolver genérico solo acepta los importes funcionales que recibirá del futuro writer y no calcula conversiones ni tasas.
+
+Este borrador no se puede publicar, previsualizar ni ejecutar. La API de publicación, preview, modelo y generador rechazan el evento mientras falten writer, snapshots inmutables del pago y sus aplicaciones, reversa compensatoria y gate. No se agrega ruta de pago ni se cambia el pago local. Las plantillas/versiones anteriores permanecen intactas.
+
 ## Pago local a suplidor mediante cheque
 
 Con contabilidad activa, `POST /pago_facturas` usa `Contabilidad::PagoSuplidorConCheque`. El contrato acepta una sola modalidad y cuenta bancaria explícita:

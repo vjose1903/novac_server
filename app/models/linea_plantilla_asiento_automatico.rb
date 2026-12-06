@@ -4,7 +4,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen cuenta_bancaria cuenta_politica_fx].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
   AMBITOS_VALIDOS = %w[documento detalle pago aplicacion].freeze
-  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional valor_funcional_recibido valor_funcional_cxc_liberado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
   ROLES_CONTABLES_POR_EVENTO = {
     'factura_compra' => { 'inventario' => 'inventario' },
     'factura_compra_contado_efectivo' => { 'inventario' => 'inventario' },
@@ -113,6 +113,18 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
        importe_key == 'ganancia_perdida_realizada' && %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s)
       return selector_key.to_s
     end
+    if evento == 'pago_suplidor_fx' && ambito == 'aplicacion' && selector_tipo == 'cuenta_origen' &&
+       selector_key == 'cuenta_por_pagar_fx' && importe_key == 'valor_funcional_cxp_liberado'
+      return 'cuenta_por_pagar_fx'
+    end
+    if evento == 'pago_suplidor_fx' && ambito == 'pago' && selector_tipo == 'cuenta_bancaria' &&
+       selector_key == 'banco_pago_suplidor_fx' && importe_key == 'valor_funcional_pagado'
+      return 'banco_pago_suplidor_fx'
+    end
+    if evento == 'pago_suplidor_fx' && ambito == 'documento' && selector_tipo == 'cuenta_politica_fx' &&
+       importe_key == 'ganancia_perdida_realizada' && %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s)
+      return selector_key.to_s
+    end
     if evento == 'pago_suplidor_cheque' && ambito == 'aplicacion' &&
        selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_pagar'
       return 'cuenta_por_pagar'
@@ -180,6 +192,14 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       'credito'
     elsif rol == 'perdida_realizada' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
       'debito'
+    elsif rol == 'cuenta_por_pagar_fx' && plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+      'debito'
+    elsif rol == 'banco_pago_suplidor_fx' && plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+      'credito'
+    elsif rol == 'ganancia_realizada' && plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+      'credito'
+    elsif rol == 'perdida_realizada' && plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+      'debito'
     elsif rol == 'cuenta_por_pagar' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
       'debito'
     elsif rol == 'pago_suplidor_cheque' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
@@ -235,7 +255,9 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     end
     permite_banco_tender_fx = plantilla_asiento_automatico&.key == 'recibo_ingreso' &&
       selector_tipo == 'cuenta_bancaria' && selector_key == 'banco_recibo_fx' && importe_key == 'valor_funcional_recibido'
-    if ambito == 'pago' && selector_tipo != 'cuenta_forma_pago' && plantilla_asiento_automatico&.key != 'pago_suplidor_cheque' && !permite_banco_tender_fx
+    permite_banco_pago_suplidor_fx = plantilla_asiento_automatico&.key == 'pago_suplidor_fx' &&
+      selector_tipo == 'cuenta_bancaria' && selector_key == 'banco_pago_suplidor_fx' && importe_key == 'valor_funcional_pagado'
+    if ambito == 'pago' && selector_tipo != 'cuenta_forma_pago' && plantilla_asiento_automatico&.key != 'pago_suplidor_cheque' && !permite_banco_tender_fx && !permite_banco_pago_suplidor_fx
       errors.add(:selector_tipo, 'debe mapear una forma de pago cuando el ámbito es pago.')
     end
     if ambito == 'pago' && plantilla_asiento_automatico&.key == 'pago_suplidor_cheque' && !%w[cuenta_bancaria cuenta_fija].include?(selector_tipo)
@@ -257,20 +279,31 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:selector_tipo, 'solo se puede usar con el ámbito pago.')
     end
     if ambito == 'pago' && importe_key != 'monto_pago' &&
-        !(plantilla_asiento_automatico&.key == 'recibo_ingreso' && selector_tipo == 'cuenta_bancaria' && selector_key == 'banco_recibo_fx' && importe_key == 'valor_funcional_recibido')
+        !(plantilla_asiento_automatico&.key == 'recibo_ingreso' && selector_tipo == 'cuenta_bancaria' && selector_key == 'banco_recibo_fx' && importe_key == 'valor_funcional_recibido') &&
+        !permite_banco_pago_suplidor_fx
       errors.add(:importe_key, 'debe ser monto_pago para líneas por forma de pago.')
     end
     if ambito != 'pago' && importe_key == 'monto_pago'
       errors.add(:importe_key, 'solo se puede usar con el ámbito pago.')
     end
-    if ambito == 'pago' && plantilla_asiento_automatico&.key != 'pago_suplidor_cheque' && omitir_si_cero != true
+    if ambito == 'pago' && plantilla_asiento_automatico&.key != 'pago_suplidor_cheque' && !permite_banco_pago_suplidor_fx && omitir_si_cero != true
       errors.add(:omitir_si_cero, 'debe estar activo para líneas por forma de pago que no aparezcan en la factura.')
     end
-    if ambito == 'aplicacion' && plantilla_asiento_automatico&.key != 'recibo_ingreso'
-      errors.add(:ambito, 'solo se puede usar con recibos de ingreso o pagos de suplidor con cheque.') unless plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
+    if ambito == 'pago' && permite_banco_pago_suplidor_fx && omitir_si_cero != false
+      errors.add(:omitir_si_cero, 'debe permanecer desactivado para exigir el importe funcional pagado.')
     end
-    if ambito == 'aplicacion' && !%w[deposito mora valor_funcional_cxc_liberado].include?(importe_key)
-      errors.add(:importe_key, 'debe ser depósito o mora para una aplicación de recibo.')
+    if importe_key == 'valor_funcional_pagado' && !permite_banco_pago_suplidor_fx
+      errors.add(:base, 'El importe funcional pagado solo aplica al banco de un pago FX a suplidor.')
+    end
+    if ambito == 'aplicacion' && !%w[recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(plantilla_asiento_automatico&.key)
+      errors.add(:ambito, 'solo se puede usar con recibos o pagos de suplidor admitidos.')
+    end
+    if ambito == 'aplicacion' && !%w[deposito mora valor_funcional_cxc_liberado valor_funcional_cxp_liberado].include?(importe_key)
+      errors.add(:importe_key, 'debe ser una fuente válida para la aplicación del evento.')
+    end
+    if importe_key == 'valor_funcional_cxp_liberado' &&
+       !(ambito == 'aplicacion' && plantilla_asiento_automatico&.key == 'pago_suplidor_fx')
+      errors.add(:importe_key, 'solo se puede usar para liberar la CxP histórica en un pago FX a suplidor.')
     end
     if ambito != 'aplicacion' && %w[deposito mora].include?(importe_key)
       errors.add(:importe_key, 'solo se puede usar con el ámbito de aplicación de recibos.')
@@ -297,6 +330,15 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:lado, 'debe acreditar la CxC histórica.') unless lado == 'credito'
       errors.add(:omitir_si_cero, 'debe omitirse si no existe una aplicación FX.') unless omitir_si_cero == true
     end
+    if ambito == 'aplicacion' && importe_key == 'valor_funcional_cxp_liberado'
+      errors.add(:plantilla_asiento_automatico, 'solo admite CxP FX en pagos a suplidor extranjeros.') unless plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+      errors.add(:selector_tipo, 'debe resolver la cuenta por pagar histórica de la compra extranjera.') unless selector_tipo == 'cuenta_origen'
+      errors.add(:selector_key, 'debe identificar cuenta_por_pagar_fx.') unless selector_key == 'cuenta_por_pagar_fx'
+      errors.add(:lado, 'debe debitar el valor en libros de CxP.') unless lado == 'debito'
+      errors.add(:omitir_si_cero, 'debe omitirse si no existe una aplicación FX.') unless omitir_si_cero == true
+      errors.add(:cuenta_contable, 'no aplica para la cuenta por pagar histórica.') if cuenta_contable_id.present?
+      errors.add(:configuracion_entidad_cuenta, 'no aplica para una cuenta histórica de origen.') if configuracion_entidad_cuenta_id.present?
+    end
     if selector_tipo == 'cuenta_origen' && ambito != 'aplicacion'
       permitido_nota = plantilla_asiento_automatico&.key == 'nota_credito_venta' && ambito == 'detalle' &&
         %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar costo_ventas inventario].include?(selector_key)
@@ -305,7 +347,8 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
         %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
       permitido_reversa_regularizacion = plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante' &&
         ambito == 'documento' && %w[inventario costo_ventas].include?(selector_key)
-      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos, notas de crédito, reclasificaciones o regularizaciones explícitas.') unless permitido_nota || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion
+      permitido_pago_fx = plantilla_asiento_automatico&.key == 'pago_suplidor_fx' && ambito == 'aplicacion' && selector_key == 'cuenta_por_pagar_fx'
+      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos o pagos FX, notas de crédito, reclasificaciones o regularizaciones explícitas.') unless permitido_nota || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion || permitido_pago_fx
       if permitido_regularizacion
         errors.add(:selector_key, 'debe identificar COGS histórico del faltante o inventario histórico de la compra.') unless
           %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
@@ -360,11 +403,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
         (%w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(evento) && selector_key == 'banco_deposito') ||
         (evento == 'liquidacion_suplidor_cheque' && selector_key == 'banco_cheque_liquidacion') ||
         (evento == 'pago_suplidor_cheque' && selector_key == 'banco_cheque') ||
-        (evento == 'recibo_ingreso' && selector_key == 'banco_recibo_fx')
+        (evento == 'recibo_ingreso' && selector_key == 'banco_recibo_fx') ||
+        (evento == 'pago_suplidor_fx' && selector_key == 'banco_pago_suplidor_fx')
       errors.add(:selector_key, 'debe corresponder al banco del documento origen.') unless clave_permitida
-      ambitos_validos_banco = %w[pago_suplidor_cheque recibo_ingreso].include?(evento) ? %w[pago] : %w[documento]
+      ambitos_validos_banco = %w[pago_suplidor_cheque recibo_ingreso pago_suplidor_fx].include?(evento) ? %w[pago] : %w[documento]
       importe_esperado = if evento == 'recibo_ingreso' then 'valor_funcional_recibido'
       elsif evento == 'pago_suplidor_cheque' then 'monto_pago'
+      elsif evento == 'pago_suplidor_fx' then 'valor_funcional_pagado'
       else 'total'
       end
       errors.add(:ambito, 'debe ser documento/pago para liquidaciones bancarias.') unless ambitos_validos_banco.include?(ambito)
@@ -372,7 +417,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:cuenta_contable, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if configuracion_entidad_cuenta_id.present?
     when 'cuenta_politica_fx'
-      permitido = plantilla_asiento_automatico&.key == 'recibo_ingreso' && ambito == 'documento' &&
+      permitido = %w[recibo_ingreso pago_suplidor_fx].include?(plantilla_asiento_automatico&.key) && ambito == 'documento' &&
         %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s) && importe_key == 'ganancia_perdida_realizada'
       errors.add(:selector_key, 'debe identificar ganancia_realizada o perdida_realizada del snapshot de política.') unless permitido
       errors.add(:lado, 'debe ser crédito para ganancia y débito para pérdida.') if

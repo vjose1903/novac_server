@@ -22,6 +22,9 @@ module Contabilidad
       # `contexto` admite :entidad y metadatos de tercero/documento para trazabilidad futura.
       def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, importes_por_detalle: {}, conversion_factor: BigDecimal('1'), previsualizacion: false, detalles_omitidos_ids: [])
         fecha = fecha.to_date
+        if evento_key.to_s == 'pago_suplidor_fx' || plantilla&.key == 'pago_suplidor_fx'
+          raise ReglaIncompletaError, ['El pago FX a suplidor permanece bloqueado hasta implementar writer, snapshots, reversa y gate.']
+        end
         conversion_factor = validar_factor_conversion!(conversion_factor)
         unless (previsualizacion || plantilla&.estado) && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
           raise ReglaIncompletaError, ['No existe una plantilla activa vigente para la fecha del evento.']

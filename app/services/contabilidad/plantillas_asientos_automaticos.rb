@@ -28,6 +28,12 @@ module Contabilidad
         descripcion: 'Borrador sin cuentas predeterminadas. Configure débito a la CxP histórica por factura y el crédito explícito al banco al emitir o a una cuenta auxiliar de cheques pendientes.'
       },
       {
+        key: 'pago_suplidor_fx',
+        version: 1,
+        nombre: 'Pago a suplidor en moneda extranjera',
+        descripcion: 'Borrador de preparación, sin cuentas predeterminadas. Configure el débito a CxP histórica, el crédito al banco FX y las líneas de ganancia y pérdida realizadas; ambas se omiten del asiento cuando su importe es cero. No se puede publicar ni ejecutar hasta completar writer, snapshots, reversa y gate.'
+      },
+      {
         key: 'liquidacion_suplidor_cheque',
         version: 1,
         nombre: 'Liquidación de cheque pendiente a suplidor',
@@ -173,6 +179,9 @@ module Contabilidad
       PlantillaAsientoAutomatico.transaction do
         lock_plantilla_por_clave!(plantilla)
         asegurar_borrador!(plantilla)
+        if plantilla.key == 'pago_suplidor_fx'
+          raise ErrorOperacion, 'La plantilla de pago FX permanece en preparación hasta implementar writer, snapshots, reversa y gate.'
+        end
         plantilla.validar_completa!
 
         anteriores = PlantillaAsientoAutomatico.activas

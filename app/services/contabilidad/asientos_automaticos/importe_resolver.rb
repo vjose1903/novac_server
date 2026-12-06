@@ -1,7 +1,7 @@
 module Contabilidad
   module AsientosAutomaticos
     class ImporteResolver
-      FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional valor_funcional_recibido valor_funcional_cxc_liberado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+      FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
       FUENTES_DERIVADAS = %w[base_neta base_bruta].freeze
       FUENTES_VALIDAS = LineaPlantillaAsientoAutomatico::FUENTES_IMPORTE_VALIDAS
 
