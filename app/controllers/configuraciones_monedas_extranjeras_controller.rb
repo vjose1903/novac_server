@@ -12,7 +12,7 @@ class ConfiguracionesMonedasExtranjerasController < ApplicationController
     configuracion = servicio.publicar!(atributos: parametros_configuracion.to_h.symbolize_keys, actor: current_user)
     render json: {
       data: servicio.consultar(fecha: configuracion.vigente_desde.iso8601),
-      msg: ['La versión de política FX para recibos fue publicada.']
+      msg: ['La nueva versión de políticas FX fue publicada.']
     }, status: :created
   rescue ActionController::ParameterMissing, Contabilidad::ConfiguracionMonedaExtranjera::ErrorOperacion => error
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
@@ -41,7 +41,8 @@ class ConfiguracionesMonedasExtranjerasController < ApplicationController
   def parametros_configuracion
     params.require(:configuracion_moneda_extranjera).permit(
       :vigente_desde, :motivo, :factura_venta_fuente_tasa,
-      recibo_ingreso: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id]
+      recibo_ingreso: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id],
+      pago_suplidor_fx: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id]
     )
   end
 

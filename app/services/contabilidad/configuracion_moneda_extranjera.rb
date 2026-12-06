@@ -20,6 +20,7 @@ module Contabilidad
         configuracion_vigente: serializar(vigente),
         configurada: diagnosticos_completitud(ultima).empty?,
         diagnosticos: diagnosticos_completitud(ultima),
+        completitud_por_evento: completitud_por_evento(ultima),
         opciones: opciones
       }
     end
@@ -36,6 +37,7 @@ module Contabilidad
       cuenta_ganancia_id = normalizar_id!(recibo[:cuenta_ganancia_realizada_id], 'cuenta_ganancia_realizada_id')
       cuenta_perdida_id = normalizar_id!(recibo[:cuenta_perdida_realizada_id], 'cuenta_perdida_realizada_id')
       raise ErrorOperacion, 'Las cuentas de ganancia y pérdida realizada deben ser distintas.' if cuenta_ganancia_id == cuenta_perdida_id
+      pago_suplidor = normalizar_politica_pago_suplidor!(atributos[:pago_suplidor_fx])
 
       ::ConfiguracionMonedaExtranjera.transaction do
         Contabilidad::AdvisoryLock.acquire!(LOCK_KEY)
@@ -53,6 +55,14 @@ module Contabilidad
         politica_venta = ultima&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'factura_venta' }
         fuente_venta = resolver_fuente_venta!(atributos, politica_venta)
         cuentas = validar_cuentas_realizadas!(cuenta_ganancia_id, cuenta_perdida_id)
+        cuentas_pago = if pago_suplidor
+          validar_cuentas_realizadas!(
+            pago_suplidor.fetch(:cuenta_ganancia_realizada_id),
+            pago_suplidor.fetch(:cuenta_perdida_realizada_id)
+          )
+        else
+          {}
+        end
 
         configuracion = ::ConfiguracionMonedaExtranjera.new(
           version: (configuraciones.map(&:version).max || 0) + 1,
@@ -71,6 +81,14 @@ module Contabilidad
           cuenta_ganancia_realizada: cuentas.fetch(cuenta_ganancia_id),
           cuenta_perdida_realizada: cuentas.fetch(cuenta_perdida_id)
         )
+        if pago_suplidor
+          configuracion.politicas_monedas_extranjeras.build(
+            evento_key: 'pago_suplidor_fx',
+            fuente_tasa: pago_suplidor.fetch(:fuente_tasa),
+            cuenta_ganancia_realizada: cuentas_pago.fetch(pago_suplidor.fetch(:cuenta_ganancia_realizada_id)),
+            cuenta_perdida_realizada: cuentas_pago.fetch(pago_suplidor.fetch(:cuenta_perdida_realizada_id))
+          )
+        end
 
         configuracion.iniciar_publicacion!
         begin
@@ -90,6 +108,7 @@ module Contabilidad
       politicas = configuracion.politicas_monedas_extranjeras.index_by(&:evento_key)
       venta = politicas['factura_venta']
       recibo = politicas['recibo_ingreso']
+      pago_suplidor = politicas['pago_suplidor_fx']
       {
         id: configuracion.id,
         version: configuracion.version,
@@ -103,6 +122,12 @@ module Contabilidad
             fuente_tasa: recibo.fuente_tasa,
             cuenta_ganancia_realizada: serializar_cuenta(recibo.cuenta_ganancia_realizada),
             cuenta_perdida_realizada: serializar_cuenta(recibo.cuenta_perdida_realizada)
+          },
+          pago_suplidor_fx: pago_suplidor && {
+            evento_key: pago_suplidor.evento_key,
+            fuente_tasa: pago_suplidor.fuente_tasa,
+            cuenta_ganancia_realizada: serializar_cuenta(pago_suplidor.cuenta_ganancia_realizada),
+            cuenta_perdida_realizada: serializar_cuenta(pago_suplidor.cuenta_perdida_realizada)
           }
         }
       }
@@ -124,12 +149,51 @@ module Contabilidad
       return ['No existe una configuración FX publicada.'] unless configuracion
 
       politicas = configuracion.politicas_monedas_extranjeras.index_by(&:evento_key)
-      missing = ::PoliticaMonedaExtranjera::EVENTOS - politicas.keys
+      requeridos = ::ConfiguracionMonedaExtranjera::EVENTOS_REQUERIDOS_PUBLICACION
+      missing = requeridos - politicas.keys
       missing.map { |evento| "La configuración FX no tiene una política publicada para #{evento}." } +
-        politicas.values.flat_map do |politica|
+        requeridos.filter_map { |evento| politicas[evento] }.flat_map do |politica|
           politica.valid?
           politica.errors.full_messages
         end
+    end
+
+    def completitud_por_evento(configuracion)
+      politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'pago_suplidor_fx' }
+      diagnosticos = if politica
+        politica.valid?
+        politica.errors.full_messages
+      else
+        ['No hay política FX para pagos a suplidores; este evento sigue opcional y bloqueado.']
+      end
+      {
+        pago_suplidor_fx: {
+          configurada: politica.present? && diagnosticos.empty?,
+          opcional: true,
+          diagnosticos: diagnosticos
+        }
+      }
+    end
+
+    def normalizar_politica_pago_suplidor!(atributos)
+      return nil unless atributos.respond_to?(:to_h)
+
+      politica = atributos.to_h.symbolize_keys
+      fuente = politica[:fuente_tasa].presence
+      ganancia_raw = politica[:cuenta_ganancia_realizada_id].presence
+      perdida_raw = politica[:cuenta_perdida_realizada_id].presence
+      return nil if fuente.blank? && ganancia_raw.blank? && perdida_raw.blank?
+
+      fuente = normalizar_fuente!(fuente, 'pago_suplidor_fx')
+      ganancia = normalizar_id!(ganancia_raw, 'pago_suplidor_fx.cuenta_ganancia_realizada_id')
+      perdida = normalizar_id!(perdida_raw, 'pago_suplidor_fx.cuenta_perdida_realizada_id')
+      raise ErrorOperacion, 'Las cuentas de ganancia y pérdida FX de pagos a suplidores deben ser distintas.' if ganancia == perdida
+
+      {
+        fuente_tasa: fuente,
+        cuenta_ganancia_realizada_id: ganancia,
+        cuenta_perdida_realizada_id: perdida
+      }
     end
 
     def validar_cuentas_realizadas!(ganancia_id, perdida_id)

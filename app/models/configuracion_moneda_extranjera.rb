@@ -1,5 +1,6 @@
 class ConfiguracionMonedaExtranjera < ApplicationRecord
   self.table_name = 'configuraciones_monedas_extranjeras'
+  EVENTOS_REQUERIDOS_PUBLICACION = %w[factura_venta recibo_ingreso].freeze
 
   def iniciar_publicacion!
     @publicacion_en_progreso = true
@@ -32,13 +33,14 @@ class ConfiguracionMonedaExtranjera < ApplicationRecord
   private
 
   def politicas_completas_para_publicacion
-    return unless publicada_at.present?
+    return unless publicada_at.present? && (publicacion_en_progreso? || new_record?)
 
     eventos = politicas_monedas_extranjeras.map(&:evento_key)
-    requeridos = PoliticaMonedaExtranjera::EVENTOS
+    requeridos = EVENTOS_REQUERIDOS_PUBLICACION
     faltantes = requeridos - eventos
-    extra = eventos - requeridos
     errors.add(:politicas_monedas_extranjeras, "faltan políticas publicables: #{faltantes.join(', ')}.") if faltantes.any?
+    permitidos = PoliticaMonedaExtranjera::EVENTOS
+    extra = eventos - permitidos
     errors.add(:politicas_monedas_extranjeras, "contiene eventos no permitidos: #{extra.join(', ')}.") if extra.any?
     errors.add(:politicas_monedas_extranjeras, 'no puede repetir eventos.') unless eventos.uniq.length == eventos.length
   end

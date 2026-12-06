@@ -19,6 +19,10 @@ El posting procesado de una compra extranjera a crédito crea una partida append
 
 Este slice registra únicamente el origen `factura` y no habilita pagos FX, saldo/liquidación CxP ni EFE. No existe todavía un flujo seguro de reversa contable para compras procesadas: el modelo bloquea mutación y borrado de una factura con partida CxP FX, además de conservarla con FKs restrictivas. La migración `20261206120000_create_partidas_cuentas_pagar_divisas` queda escrita, no aplicada; no se ejecutan tests, builds, migraciones ni consultas DB.
 
+## Política versionada para pagos FX
+
+La versión FX puede incluir el evento opcional `pago_suplidor_fx` con fuente de tasa y cuentas de ganancia/pérdida realizada separadas. Si se configura, ambas cuentas deben ser auxiliares nominales activas y distintas. La ausencia de esta política se presenta por evento y no invalida las políticas requeridas actuales ni `configurada`; los pagos FX continúan bloqueados hasta implementar writer, CxP dual, reversa y gate. Publicar crea una nueva versión inmutable y no modifica configuraciones históricas. La migración `20261206130000_add_supplier_payment_fx_policy` amplía el constraint de eventos y no se aplica en este slice.
+
 ## Pago local a suplidor mediante cheque
 
 Con contabilidad activa, `POST /pago_facturas` usa `Contabilidad::PagoSuplidorConCheque`. El contrato acepta una sola modalidad y cuenta bancaria explícita:

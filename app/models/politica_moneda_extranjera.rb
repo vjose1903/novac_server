@@ -1,7 +1,7 @@
 class PoliticaMonedaExtranjera < ApplicationRecord
   self.table_name = 'politicas_monedas_extranjeras'
 
-  EVENTOS = %w[factura_venta recibo_ingreso].freeze
+  EVENTOS = %w[factura_venta recibo_ingreso pago_suplidor_fx].freeze
   FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual].freeze
 
   belongs_to :configuracion_moneda_extranjera, inverse_of: :politicas_monedas_extranjeras
@@ -23,10 +23,10 @@ class PoliticaMonedaExtranjera < ApplicationRecord
       errors.add(:cuenta_perdida_realizada, 'no aplica a la política de venta.') if cuenta_perdida_realizada_id.present?
       return
     end
-    return unless evento_key == 'recibo_ingreso'
+    return unless %w[recibo_ingreso pago_suplidor_fx].include?(evento_key)
 
     unless cuenta_ganancia_realizada.present? && cuenta_perdida_realizada.present?
-      errors.add(:base, 'La política de recibos requiere configurar las cuentas de ganancia y pérdida realizada.')
+      errors.add(:base, 'La política requiere configurar las cuentas de ganancia y pérdida realizada.')
       return
     end
     if cuenta_ganancia_realizada_id == cuenta_perdida_realizada_id
