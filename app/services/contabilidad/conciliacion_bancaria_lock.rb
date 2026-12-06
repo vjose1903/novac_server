@@ -10,6 +10,15 @@ module Contabilidad
 
       ids.each { |id| AdvisoryLock.acquire!("#{LOCK_PREFIX}:#{id}", connection: connection) }
 
+      apertura_fx = ::AperturaEfectivoDivisaDetalle.joins(apertura_efectivo_divisa: :periodo_fiscal)
+        .where(cuenta_contable_id: ids, aperturas_efectivo_divisas: { estado: 'aprobada' })
+      fechas.compact.map(&:to_date).uniq.each do |fecha|
+        apertura = apertura_fx.where('periodos_fiscales.fecha_inicio > ?', fecha).first
+        next unless apertura
+
+        return "La cuenta GL ##{apertura.cuenta_contable_id} tiene una posición inicial FX aprobada para un período posterior; no se puede crear ni alterar actividad retroactiva anterior al corte."
+      end
+
       fechas.compact.map(&:to_date).uniq.each do |fecha|
         conciliacion = ::ConciliacionBancaria.where(cuenta_contable_id: ids, estado: 'cerrada')
           .where('fecha_desde <= ? AND fecha_hasta >= ?', fecha, fecha).first

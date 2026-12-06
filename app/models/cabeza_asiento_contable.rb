@@ -17,6 +17,8 @@ class CabezaAsientoContable < ApplicationRecord
   before_update :proteger_asiento_conciliado
   before_destroy :proteger_asiento_conciliado
   before_update :proteger_desactivacion_detalles_monetarios, if: -> { will_save_change_to_estado? && estado == false }
+  before_update :proteger_asiento_apertura_efectivo_fx
+  before_destroy :proteger_asiento_apertura_efectivo_fx
 
   # ============================================================================================================================================
   def self.models_includes
@@ -252,6 +254,15 @@ class CabezaAsientoContable < ApplicationRecord
     return unless cierre_anual_id_in_database.present?
 
     errors.add(:base, 'Los asientos de cierre anual no se pueden editar ni eliminar.')
+    throw(:abort)
+  end
+
+  def proteger_asiento_apertura_efectivo_fx
+    return unless AperturaEfectivoDivisaDetalle.joins(:apertura_efectivo_divisa)
+      .joins(:detalle_asiento_contable)
+      .where(detalles_asientos_contables: { cabeza_asiento_contable_id: id }, aperturas_efectivo_divisas: { estado: 'aprobada' }).exists?
+
+    errors.add(:base, 'Este asiento respalda una posición inicial FX aprobada; debe corregirse mediante un asiento compensatorio.')
     throw(:abort)
   end
 

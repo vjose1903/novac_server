@@ -28,6 +28,8 @@ class DetalleAsientoContable < ApplicationRecord
   before_destroy :proteger_detalle_cierre_anual
   before_update :proteger_detalle_con_evidencia_moneda
   before_destroy :proteger_borrado_detalle_con_evidencia_moneda
+  before_update :proteger_detalle_apertura_efectivo_fx
+  before_destroy :proteger_detalle_apertura_efectivo_fx
   before_update :proteger_detalle_legacy_moneda_extranjera
   before_destroy :proteger_borrado_detalle_legacy_moneda_extranjera
   before_destroy :bloquear_borrado_en_conciliacion_cerrada
@@ -117,6 +119,14 @@ class DetalleAsientoContable < ApplicationRecord
     return unless persisted? && EvidenciaMonedaDetalleAsiento.exists?(detalle_asiento_contable_id: id)
 
     errors.add(:base, 'El detalle con evidencia monetaria no se puede eliminar; realice una corrección compensatoria o reversa.')
+    throw(:abort)
+  end
+
+  def proteger_detalle_apertura_efectivo_fx
+    return unless AperturaEfectivoDivisaDetalle.joins(:apertura_efectivo_divisa)
+      .where(detalle_asiento_contable_id: id, aperturas_efectivo_divisas: { estado: 'aprobada' }).exists?
+
+    errors.add(:base, 'La línea GL respalda una posición inicial FX aprobada; debe corregirse mediante un asiento compensatorio.')
     throw(:abort)
   end
 
