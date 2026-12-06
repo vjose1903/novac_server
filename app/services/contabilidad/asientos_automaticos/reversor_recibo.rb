@@ -49,14 +49,17 @@ module Contabilidad
             raise Error, 'El asiento original no está activo y validado; no se puede revertir.'
           end
 
-          validar_aplicaciones_y_bloquear!(recibo, detalle_solicitado)
-          validar_limite_cuadre!(recibo, fecha)
-          periodo = PeriodoFiscal.with_open_period_for!(fecha)
-          detalles_originales = asiento_original.detalles_asientos_contables.order(:id).to_a
+          detalles_recibo = recibo.detalle_recibos.includes(:cabecera_factura).order(:cabecera_factura_id, :id).to_a
+          detalles_originales = asiento_original.detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento).order(:id).to_a
           raise Error, 'El asiento original no tiene líneas para revertir.' if detalles_originales.empty?
+          validar_limite_cuadre!(recibo, fecha)
+          contexto_fx = contexto_fx_recibo!(recibo, detalles_recibo, detalles_originales)
+          bloquear_subledger_fx!(contexto_fx) if contexto_fx
+
+          validar_aplicaciones_y_bloquear!(recibo, detalle_solicitado)
+          periodo = PeriodoFiscal.with_open_period_for!(fecha)
 
           cliente = Cliente.lock.find(recibo.cliente_id)
-          detalles_recibo = recibo.detalle_recibos.includes(:cabecera_factura).order(:cabecera_factura_id, :id).to_a
           validar_balance_facturas!(detalles_recibo)
 
           asiento_reverso = crear_asiento_reverso!(
@@ -85,10 +88,14 @@ module Contabilidad
             detalle.update!(origen_type: ORIGEN_TYPE, origen_id: reversion.id)
           end
 
+          if contexto_fx
+            crear_evidencia_reversa_fx!(reversion, asiento_reverso, detalles_originales)
+            crear_partida_reversa_fx!(reversion, contexto_fx, asiento_reverso, fecha)
+          end
           registrar_evento_reverso!(reversion, asiento_reverso, evento_original, detalles_originales, actor)
           restaurar_aplicaciones!(detalles_recibo)
           deposito_total = detalles_recibo.sum { |detalle| decimal(detalle.deposito) }
-          actualizar_balance_cliente!(cliente, deposito_total) if deposito_total.positive?
+          actualizar_balance_cliente!(cliente, deposito_total) if !contexto_fx && deposito_total.positive?
           recibo.update!(estado: false)
 
           reversion
@@ -116,6 +123,210 @@ module Contabilidad
         else
           raise Error, 'El tipo de reversión debe ser by_id o by_factura.'
         end
+      end
+
+      def contexto_fx_recibo!(recibo, detalles_recibo, detalles_originales)
+        aplicaciones = AplicacionReciboDivisa.includes(:partida_cuenta_cobrar_divisa, :cabecera_factura, :divisa)
+          .where(recibos_ingreso_id: recibo.id).order(:id).lock.to_a
+        tenders = TenderReciboDivisa.includes(:cuenta_bancaria, :cuenta_contable, :divisa, :divisa_funcional)
+          .where(recibos_ingreso_id: recibo.id).order(:id).lock.to_a
+        distribuciones = DistribucionTenderAplicacionDivisa.where(recibos_ingreso_id: recibo.id).order(:id).lock.to_a
+        partidas = PartidaCuentaCobrarDivisa.where(evento: 'cobro', origen_type: 'RecibosIngreso', origen_id: recibo.id).order(:id).lock.to_a
+        tiene_evidencia_gl_fx = detalles_originales.any? do |detalle|
+          %w[recibo_fx valor_en_libros].include?(detalle.evidencia_moneda_detalle_asiento&.fuente_tasa)
+        end
+        return nil if aplicaciones.empty? && tenders.empty? && distribuciones.empty? && partidas.empty? && !tiene_evidencia_gl_fx
+
+        unless detalles_recibo.one? && aplicaciones.one? && tenders.one? && distribuciones.one? && partidas.one?
+          raise Error, 'El recibo FX no conserva exactamente una aplicación, un tender, una distribución y una partida CxC; la reversa se bloqueó.'
+        end
+
+        detalle = detalles_recibo.first
+        aplicacion = aplicaciones.first
+        tender = tenders.first
+        distribucion = distribuciones.first
+        partida = partidas.first
+        unless aplicacion.detalle_recibo_id.to_s == detalle.id.to_s && aplicacion.recibos_ingreso_id.to_s == recibo.id.to_s &&
+            partida.id.to_s == aplicacion.partida_cuenta_cobrar_divisa_id.to_s && partida.cabecera_factura_id.to_s == detalle.cabecera_factura_id.to_s &&
+            partida.cliente_id.to_s == recibo.cliente_id.to_s && partida.divisa_id.to_s == aplicacion.divisa_id.to_s &&
+            tender.divisa_id.to_s == aplicacion.divisa_id.to_s &&
+            partida.origen_detalle_type == 'DetalleRecibo' && partida.origen_detalle_id.to_s == detalle.id.to_s &&
+            partida.lado == 'credito' && partida.fuente_tasa == 'valor_en_libros' &&
+            tender.fecha_operacion.to_date == recibo.fecha_equivalente.to_date &&
+            aplicacion.fecha_operacion.to_date == recibo.fecha_equivalente.to_date &&
+            decimal(detalle.deposito).round(6) == decimal(aplicacion.importe_aplicado_divisa).round(6) &&
+            decimal(detalle.mora || 0).zero? && decimal(recibo.devuelta || 0).zero? &&
+            decimal(recibo.total).round(6) == decimal(detalle.deposito).round(6) &&
+            distribucion.tender_recibo_divisa_id.to_s == tender.id.to_s &&
+            distribucion.aplicacion_recibo_divisa_id.to_s == aplicacion.id.to_s &&
+            distribucion.divisa_codigo_snapshot.to_s == tender.divisa_codigo_snapshot.to_s &&
+            decimal(distribucion.importe_tender_divisa).round(6) == decimal(tender.importe_divisa).round(6) &&
+            decimal(distribucion.importe_aplicado_divisa).round(6) == decimal(aplicacion.importe_aplicado_divisa).round(6) &&
+            decimal(aplicacion.tasa_carrying_aplicada).round(10) == decimal(partida.tasa_aplicada).round(10)
+          raise Error, 'Los snapshots FX del recibo no coinciden entre sí; no se puede construir una reversa confiable.'
+        end
+
+        validar_lineas_fx_originales!(recibo, partida, tender, aplicacion, distribucion, detalles_originales)
+        { factura_id: detalle.cabecera_factura_id, detalle: detalle, partida: partida, tender: tender,
+          aplicacion: aplicacion, distribucion: distribucion }
+      end
+
+      def validar_lineas_fx_originales!(recibo, partida, tender, aplicacion, distribucion, detalles)
+        unless recibo.fecha_equivalente.present? && partida.fecha_operacion.present? && partida.fecha_tasa.present? &&
+            aplicacion.fecha_operacion.present? && tender.fecha_operacion.present? && tender.fecha_tasa.present?
+          raise Error, 'Los snapshots FX del recibo no conservan todas las fechas necesarias para revertir.'
+        end
+        banco = detalles.select { |detalle| detalle.rol_contable.to_s == 'banco_recibo_fx' }
+        cxc = detalles.select { |detalle| detalle.rol_contable.to_s == 'cuenta_por_cobrar' }
+        raise Error, 'El asiento FX no tiene una línea bancaria o de CxC única para revertir.' unless banco.one? && cxc.one?
+        linea_banco = banco.first
+        linea_cxc = cxc.first
+        evidencia_banco = linea_banco.evidencia_moneda_detalle_asiento
+        evidencia_cxc = linea_cxc.evidencia_moneda_detalle_asiento
+        unless evidencia_banco&.fecha_tasa.present? && evidencia_cxc&.fecha_tasa.present?
+          raise Error, 'La evidencia GL original del recibo no conserva la fecha de tasa.'
+        end
+        unless evidencia_banco && evidencia_banco.fuente_tasa == 'recibo_fx' &&
+            evidencia_banco.divisa_id.to_s == tender.divisa_id.to_s &&
+            evidencia_banco.divisa_codigo_snapshot.to_s == tender.divisa_codigo_snapshot.to_s &&
+            evidencia_banco.es_moneda_funcional_snapshot == false &&
+            evidencia_banco.tasa_cambio_id.to_s == tender.tasa_cambio_id.to_s &&
+            decimal(evidencia_banco.importe_divisa).round(6) == decimal(tender.importe_divisa).round(6) &&
+            decimal(evidencia_banco.tasa_aplicada).round(10) == decimal(tender.tasa_aplicada).round(10) &&
+            evidencia_banco.fecha_tasa.to_date == tender.fecha_tasa.to_date &&
+            linea_banco.cuenta_contable_auxiliar_id.to_s == tender.cuenta_contable_id.to_s &&
+            linea_banco.entidad_type == 'CuentaBancaria' && linea_banco.entidad_id.to_s == tender.cuenta_bancaria_id.to_s &&
+            decimal(linea_banco.valor_debito).round(6) == decimal(tender.importe_funcional).round(6) &&
+            decimal(linea_banco.valor_credito).zero?
+          raise Error, 'La evidencia bancaria del asiento FX no coincide con el tender inmutable del recibo.'
+        end
+
+        unless evidencia_cxc && evidencia_cxc.fuente_tasa == 'valor_en_libros' &&
+            evidencia_cxc.es_moneda_funcional_snapshot == false &&
+            evidencia_cxc.divisa_id.to_s == partida.divisa_id.to_s &&
+            evidencia_cxc.divisa_codigo_snapshot.to_s == partida.divisa_codigo_snapshot.to_s &&
+            decimal(evidencia_cxc.importe_divisa).round(6) == decimal(partida.importe_divisa).round(6) &&
+            decimal(evidencia_cxc.tasa_aplicada).round(10) == decimal(partida.tasa_aplicada).round(10) &&
+            evidencia_cxc.fecha_tasa.to_date == partida.fecha_tasa.to_date &&
+            partida.detalle_asiento_contable_id.to_s == linea_cxc.id.to_s &&
+            decimal(linea_cxc.valor_credito).round(6) == decimal(partida.importe_funcional).round(6) &&
+            decimal(linea_cxc.valor_debito).zero? &&
+            decimal(aplicacion.importe_aplicado_divisa).round(6) == decimal(partida.importe_divisa).round(6) &&
+            decimal(aplicacion.importe_funcional_liberado).round(6) == decimal(partida.importe_funcional).round(6) &&
+            decimal(distribucion.importe_funcional_recibido).round(6) == decimal(tender.importe_funcional).round(6) &&
+            decimal(distribucion.importe_funcional_liberado).round(6) == decimal(partida.importe_funcional).round(6)
+          raise Error, 'La evidencia de CxC del asiento FX no coincide con la aplicación inmutable del recibo.'
+        end
+
+        diferencia = (decimal(tender.importe_funcional) - decimal(partida.importe_funcional)).round(6, BigDecimal::ROUND_HALF_UP)
+        roles_diferencia = detalles.select { |detalle| %w[ganancia_realizada perdida_realizada].include?(detalle.rol_contable.to_s) }
+        if diferencia.zero?
+          raise Error, 'El asiento FX contiene una ganancia o pérdida inesperada para una diferencia cero.' if roles_diferencia.any?
+        else
+          rol = diferencia.positive? ? 'ganancia_realizada' : 'perdida_realizada'
+          cuenta_configurada = PoliticaMonedaExtranjera.find_by(
+            configuracion_moneda_extranjera_id: tender.configuracion_moneda_extranjera_id, evento_key: 'recibo_ingreso'
+          )&.public_send(diferencia.positive? ? :cuenta_ganancia_realizada_id : :cuenta_perdida_realizada_id)
+          linea = roles_diferencia.one? ? roles_diferencia.first : nil
+          lado_esperado = diferencia.positive? ? :valor_credito : :valor_debito
+          unless linea && linea.rol_contable.to_s == rol && roles_diferencia.length == 1 &&
+              linea.cuenta_contable_auxiliar_id.to_s == cuenta_configurada.to_s &&
+              decimal(linea.public_send(lado_esperado)).round(6) == diferencia.abs
+            raise Error, 'La línea de ganancia/pérdida FX no coincide con el snapshot de la política y el diferencial recibido.'
+          end
+        end
+        roles_esperados = ['banco_recibo_fx', 'cuenta_por_cobrar'] + (diferencia.zero? ? [] : [diferencia.positive? ? 'ganancia_realizada' : 'perdida_realizada'])
+        unless detalles.length == roles_esperados.length && detalles.map { |detalle| detalle.rol_contable.to_s }.sort == roles_esperados.sort
+          raise Error, 'El asiento FX contiene roles adicionales o faltantes; la reversa se bloqueó.'
+        end
+
+        raise Error, 'La configuración FX del tender no coincide con la versión registrada en la partida CxC.' unless
+          tender.configuracion_moneda_extranjera_id.to_s == partida.configuracion_moneda_extranjera_id.to_s &&
+          tender.configuracion_moneda_extranjera_version.to_s == partida.configuracion_moneda_extranjera_version.to_s
+        raise Error, 'El recibo de la partida FX no corresponde al recibo que se va a revertir.' unless
+          partida.origen_id.to_s == recibo.id.to_s && partida.fecha_operacion.to_date == recibo.fecha_equivalente.to_date
+      end
+
+      def bloquear_subledger_fx!(contexto)
+        factura_id = contexto.fetch(:factura_id)
+        AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{factura_id}")
+        partidas = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura_id).order(:id).lock.to_a
+        partida_origen = contexto.fetch(:partida)
+        raise Error, 'El asiento FX no es el último movimiento del subledger CxC; revierta primero los movimientos posteriores.' if
+          partidas.any? do |partida|
+            partida.id != partida_origen.id &&
+              (partida.fecha_operacion.to_date > partida_origen.fecha_operacion.to_date ||
+                (partida.fecha_operacion.to_date == partida_origen.fecha_operacion.to_date && partida.id > partida_origen.id))
+          end
+      end
+
+      def crear_partida_reversa_fx!(reversion, contexto, asiento, fecha)
+        original = contexto.fetch(:partida)
+        detalle_gl = asiento.detalles_asientos_contables.find do |detalle|
+          detalle.rol_contable.to_s == 'cuenta_por_cobrar' &&
+            detalle.origen_type == ORIGEN_TYPE && detalle.origen_id.to_s == reversion.id.to_s &&
+            detalle.origen_detalle_type == 'DetalleRecibo' && detalle.origen_detalle_id.to_s == contexto.fetch(:detalle).id.to_s
+        end
+        raise Error, 'El asiento reverso no contiene la línea histórica única de CxC FX.' unless detalle_gl
+
+        PartidaCuentaCobrarDivisa.create!(
+          cabecera_factura_id: original.cabecera_factura_id,
+          cliente_id: original.cliente_id,
+          divisa_id: original.divisa_id,
+          tasa_cambio_id: original.tasa_cambio_id,
+          configuracion_moneda_extranjera_id: original.configuracion_moneda_extranjera_id,
+          configuracion_moneda_extranjera_version: original.configuracion_moneda_extranjera_version,
+          detalle_asiento_contable: detalle_gl,
+          partida_origen: original,
+          evento: 'reversa',
+          lado: 'debito',
+          fuente_tasa: 'reversa',
+          divisa_codigo_snapshot: original.divisa_codigo_snapshot,
+          idempotency_key: "recibo_fx_reversa:#{reversion.recibos_ingreso_id}:cxc",
+          origen: reversion,
+          origen_detalle: contexto.fetch(:detalle),
+          revision: PartidaCuentaCobrarDivisa.where(
+            cabecera_factura_id: original.cabecera_factura_id, evento: 'reversa'
+          ).maximum(:revision).to_i + 1,
+          fecha_operacion: fecha,
+          fecha_tasa: original.fecha_tasa,
+          importe_divisa: original.importe_divisa,
+          tasa_aplicada: original.tasa_aplicada,
+          importe_funcional: original.importe_funcional
+        )
+      end
+
+      def crear_evidencia_reversa_fx!(reversion, asiento, detalles_originales)
+        detalles_reversos = asiento.detalles_asientos_contables.order(:id).to_a
+        raise Error, 'Las líneas del asiento reverso no corresponden a las líneas originales.' unless
+          detalles_reversos.length == detalles_originales.length
+
+        detalles_originales.zip(detalles_reversos).each do |original, reverso|
+          unless reverso.origen_type == ORIGEN_TYPE && reverso.origen_id.to_s == reversion.id.to_s
+            raise Error, 'Una línea del asiento reverso no quedó enlazada a la reversión inmutable.'
+          end
+          evidencia = original.evidencia_moneda_detalle_asiento
+          next unless evidencia
+          unless evidencia.linea_plantilla_asiento_automatico_id.present?
+            raise Error, 'La evidencia monetaria original no conserva la línea de plantilla necesaria para una reversa.'
+          end
+
+          EvidenciaMonedaDetalleAsiento.create!(
+            detalle_asiento_contable: reverso,
+            linea_plantilla_asiento_automatico_id: evidencia.linea_plantilla_asiento_automatico_id,
+            divisa_id: evidencia.divisa_id,
+            es_moneda_funcional_snapshot: evidencia.es_moneda_funcional_snapshot,
+            tasa_cambio_id: evidencia.tasa_cambio_id,
+            divisa_codigo_snapshot: evidencia.divisa_codigo_snapshot,
+            importe_divisa: evidencia.importe_divisa,
+            tasa_aplicada: evidencia.tasa_aplicada,
+            fecha_tasa: evidencia.fecha_tasa,
+            fuente_tasa: 'reversa',
+            ajuste_redondeo_funcional: evidencia.ajuste_redondeo_funcional
+          )
+        end
+      rescue ActiveRecord::RecordInvalid => error
+        raise Error, error.record.errors.full_messages.to_sentence
       end
 
       def fingerprint_solicitud(tipo, identificador, fecha, motivo, request_key, actor)
@@ -238,7 +449,7 @@ module Contabilidad
 
       def registrar_evento_reverso!(reversion, asiento, evento_original, detalles_originales, actor)
         lineas = detalles_originales.map.with_index do |detalle, index|
-          {
+          linea = {
             orden: index + 1,
             cuenta_contable_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
             cuenta_contable_control_id: detalle.cuenta_contable_control_id,
@@ -256,6 +467,22 @@ module Contabilidad
             origen_detalle_type: detalle.origen_detalle_type,
             origen_detalle_id: detalle.origen_detalle_id
           }
+          evidencia = detalle.evidencia_moneda_detalle_asiento
+          if evidencia
+            linea[:plantilla_linea_id] = evidencia.linea_plantilla_asiento_automatico_id
+            linea[:evidencia_moneda] = {
+              divisa_id: evidencia.divisa_id,
+              es_moneda_funcional_snapshot: evidencia.es_moneda_funcional_snapshot,
+              tasa_cambio_id: evidencia.tasa_cambio_id,
+              divisa_codigo_snapshot: evidencia.divisa_codigo_snapshot,
+              importe_divisa: evidencia.importe_divisa,
+              tasa_aplicada: evidencia.tasa_aplicada,
+              fecha_tasa: evidencia.fecha_tasa,
+              fuente_tasa: 'reversa',
+              ajuste_redondeo_funcional: evidencia.ajuste_redondeo_funcional
+            }
+          end
+          linea
         end
         identidad = {
           evento_key: EVENTO_KEY,

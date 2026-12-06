@@ -28,18 +28,35 @@ module Contabilidad
       VENTAS_FX_HABILITADAS ? nil : MENSAJE_VENTA_BLOQUEADA
     end
 
-    def asegurar_partida_cxc_fx_habilitada!(evento: nil)
+    def asegurar_partida_cxc_fx_habilitada!(evento: nil, partida: nil)
       habilitada = case evento.to_s
       when 'factura'
         PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
       when 'cobro'
         PARTIDAS_CXC_COBROS_FX_HABILITADAS
+      when 'reversa'
+        reversa_recibo_fx_valida?(partida)
       else
         PARTIDAS_CXC_FX_HABILITADAS
       end
       return true if habilitada
 
       raise Error, "La escritura del subledger de cuentas por cobrar FX para #{evento.presence || 'este evento'} todavía no está habilitada."
+    end
+
+    def reversa_recibo_fx_valida?(partida)
+      return false unless partida&.evento == 'reversa' && partida.fuente_tasa == 'reversa' && partida.lado == 'debito'
+
+      original = partida.partida_origen
+      reversion = partida.origen
+      original&.evento == 'cobro' && original.lado == 'credito' && original.fuente_tasa == 'valor_en_libros' &&
+        original.origen_type == 'RecibosIngreso' && reversion.is_a?(ReversionReciboIngreso) &&
+        original.origen_id.to_s == reversion.recibos_ingreso_id.to_s &&
+        partida.cabecera_factura_id.to_s == original.cabecera_factura_id.to_s &&
+        partida.detalle_asiento_contable_id.present? &&
+        partida.detalle_asiento_contable&.cabeza_asiento_contable_id.to_s == reversion.cabeza_asiento_reverso_id.to_s
+    rescue ActiveRecord::RecordNotFound, NoMethodError
+      false
     end
 
     def asegurar_recibo_fx_habilitado!

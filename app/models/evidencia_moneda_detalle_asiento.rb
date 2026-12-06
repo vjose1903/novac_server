@@ -16,6 +16,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   validate :validar_linea_plantilla_segun_fuente
   validate :bloquear_evidencia_de_apertura
   validate :tasa_funcional_es_uno
+  validate :reversa_recibo_snapshot_coincide, if: -> { fuente_tasa == 'reversa' && detalle_asiento_contable&.origen_type == 'ReversionReciboIngreso' }
   validate :importe_funcional_coincide_con_detalle
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
@@ -75,6 +76,10 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
     detalle = detalle_asiento_contable
     return unless detalle && importe_divisa.present? && tasa_aplicada.present?
 
+    # A receipt reversal must preserve the carrying snapshot exactly; the
+    # rounded rate is descriptive and is not a fresh currency conversion.
+    return if fuente_tasa == 'reversa' && detalle.origen_type == 'ReversionReciboIngreso'
+
     importe_gl = detalle.valor_debito.presence || detalle.valor_credito
     return if importe_gl.blank?
 
@@ -88,6 +93,46 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
     unless esperado == importe_gl.to_d.round(6, BigDecimal::ROUND_HALF_UP)
       errors.add(:base, 'El importe y la tasa en divisa no coinciden con el importe funcional del detalle GL.')
     end
+  end
+
+  def reversa_recibo_snapshot_coincide
+    reverso = detalle_asiento_contable
+    reversion = ReversionReciboIngreso.find_by(
+      id: reverso.origen_id, cabeza_asiento_reverso_id: reverso.cabeza_asiento_contable_id
+    )
+    originales = reversion&.cabeza_asiento_original&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
+      rol_contable: reverso.rol_contable,
+      cuenta_contable_auxiliar_id: reverso.cuenta_contable_auxiliar_id,
+      cuenta_contable_control_id: reverso.cuenta_contable_control_id,
+      origen_detalle_type: reverso.origen_detalle_type,
+      origen_detalle_id: reverso.origen_detalle_id
+    )&.to_a || []
+    original = originales.one? ? originales.first : nil
+    evidencia_original = original&.evidencia_moneda_detalle_asiento
+    detalle_invertido = original &&
+      decimal_snapshot(reverso.valor_debito).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.valor_credito).round(6, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(reverso.valor_credito).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.valor_debito).round(6, BigDecimal::ROUND_HALF_UP) &&
+      reverso.tercero_type == original.tercero_type && reverso.tercero_id.to_s == original.tercero_id.to_s &&
+      reverso.entidad_type == original.entidad_type && reverso.entidad_id.to_s == original.entidad_id.to_s
+    snapshots_iguales = evidencia_original &&
+      linea_plantilla_asiento_automatico_id.to_s == evidencia_original.linea_plantilla_asiento_automatico_id.to_s &&
+      divisa_id.to_s == evidencia_original.divisa_id.to_s &&
+      es_moneda_funcional_snapshot == evidencia_original.es_moneda_funcional_snapshot &&
+      tasa_cambio_id.to_s == evidencia_original.tasa_cambio_id.to_s &&
+      divisa_codigo_snapshot.to_s == evidencia_original.divisa_codigo_snapshot.to_s &&
+      fecha_tasa.to_date == evidencia_original.fecha_tasa.to_date &&
+      decimal_snapshot(importe_divisa).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(evidencia_original.importe_divisa).round(6, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(tasa_aplicada).round(10, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(evidencia_original.tasa_aplicada).round(10, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(ajuste_redondeo_funcional).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(evidencia_original.ajuste_redondeo_funcional).round(6, BigDecimal::ROUND_HALF_UP)
+    unless reversion && original && evidencia_original && detalle_invertido && snapshots_iguales
+      errors.add(:base, 'La evidencia monetaria de reversa no conserva el snapshot de la línea original del recibo.')
+    end
+  rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
+    errors.add(:base, 'La evidencia monetaria de reversa no contiene un snapshot válido del recibo original.')
+  end
+
+  def decimal_snapshot(value)
+    value.blank? ? BigDecimal('0') : BigDecimal(value.to_s)
   end
 
   before_validation :validar_escalas_y_rangos

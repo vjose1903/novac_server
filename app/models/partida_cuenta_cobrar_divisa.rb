@@ -30,6 +30,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
   validate :calculo_funcional_coincide
   validate :snapshot_factura_coincide, if: -> { evento == 'factura' }
+  validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
   validate :version_configuracion_coincide
   validate :escritura_fx_permanence_bloqueada
   before_update :rechazar_mutacion
@@ -47,6 +48,10 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
   def calculo_funcional_coincide
     return if importe_divisa.blank? || tasa_aplicada.blank? || importe_funcional.blank?
+
+    # A reversal copies the exact historical book-value snapshot. Its rounded
+    # carrying rate is not a new conversion rate and may not multiply back exactly.
+    return if evento == 'reversa' && fuente_tasa == 'reversa'
 
     if evento == 'cobro' && fuente_tasa == 'valor_en_libros'
       carrying = (BigDecimal(importe_funcional.to_s) / BigDecimal(importe_divisa.to_s)).round(10, BigDecimal::ROUND_HALF_UP)
@@ -66,6 +71,47 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
   def snapshot_factura_coincide
     errors.add(:base, 'La partida inicial no coincide con el snapshot FX inmutable de la factura.') unless snapshot_factura_coincide?
+  end
+
+  def snapshot_reversa_coincide
+    original = partida_origen
+    reversion = origen
+    detalle_original = original&.detalle_asiento_contable
+    detalle_reverso = detalle_asiento_contable
+    valido = evento == 'reversa' && fuente_tasa == 'reversa' && lado == 'debito' &&
+      original&.evento == 'cobro' && original.lado == 'credito' && original.fuente_tasa == 'valor_en_libros' &&
+      reversion.is_a?(ReversionReciboIngreso) && reversion.recibos_ingreso_id.to_s == original.origen_id.to_s &&
+      original.origen_type == 'RecibosIngreso' &&
+      detalle_original && detalle_original.rol_contable.to_s == 'cuenta_por_cobrar' &&
+      detalle_reverso && detalle_reverso.rol_contable.to_s == 'cuenta_por_cobrar' &&
+      detalle_reverso.origen_type == 'ReversionReciboIngreso' && detalle_reverso.origen_id.to_s == reversion.id.to_s &&
+      reversion.cabeza_asiento_original_id.to_s == detalle_original.cabeza_asiento_contable_id.to_s &&
+      reversion.cabeza_asiento_reverso_id.to_s == detalle_reverso.cabeza_asiento_contable_id.to_s &&
+      reversion.fecha_efectiva.to_date == fecha_operacion.to_date &&
+      origen_detalle_type == original.origen_detalle_type && origen_detalle_id.to_s == original.origen_detalle_id.to_s &&
+      detalle_reverso.origen_detalle_type == original.origen_detalle_type &&
+      detalle_reverso.origen_detalle_id.to_s == original.origen_detalle_id.to_s &&
+      detalle_reverso.cuenta_contable_auxiliar_id.to_s == detalle_original.cuenta_contable_auxiliar_id.to_s &&
+      detalle_reverso.cuenta_contable_control_id.to_s == detalle_original.cuenta_contable_control_id.to_s &&
+      decimal_snapshot(detalle_reverso.valor_debito).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(detalle_original.valor_credito).round(6, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(detalle_reverso.valor_credito).zero? &&
+      cabecera_factura_id.to_s == original.cabecera_factura_id.to_s && cliente_id.to_s == original.cliente_id.to_s &&
+      divisa_id.to_s == original.divisa_id.to_s && tasa_cambio_id.to_s == original.tasa_cambio_id.to_s &&
+      fecha_tasa.to_date == original.fecha_tasa.to_date &&
+      configuracion_moneda_extranjera_id.to_s == original.configuracion_moneda_extranjera_id.to_s &&
+      configuracion_moneda_extranjera_version.to_s == original.configuracion_moneda_extranjera_version.to_s &&
+      divisa_codigo_snapshot.to_s == original.divisa_codigo_snapshot.to_s &&
+      decimal_snapshot(importe_divisa).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.importe_divisa).round(6, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(tasa_aplicada).round(10, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.tasa_aplicada).round(10, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(importe_funcional).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.importe_funcional).round(6, BigDecimal::ROUND_HALF_UP) &&
+      fecha_operacion.present? && original.fecha_operacion.present? && fecha_operacion.to_date >= original.fecha_operacion.to_date
+    errors.add(:base, 'La partida de reversa debe compensar exactamente el snapshot CxC FX de un recibo con su asiento espejo.') unless valido
+  rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
+    errors.add(:base, 'La partida de reversa no contiene un snapshot CxC FX válido.')
+  end
+
+  def decimal_snapshot(value)
+    value.blank? ? BigDecimal('0') : BigDecimal(value.to_s)
   end
 
   def inconsistencias_snapshot_factura
@@ -121,7 +167,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   end
 
   def escritura_fx_permanence_bloqueada
-    Contabilidad::FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: evento)
+    Contabilidad::FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: evento, partida: self)
   rescue Contabilidad::FeatureGateMonedaExtranjera::Error => error
     errors.add(:base, error.message)
   end
