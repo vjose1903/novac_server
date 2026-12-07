@@ -4,6 +4,10 @@ class PagoFactura < ApplicationRecord
   belongs_to :tipo_factura
 
   has_many :pago_factura_detalles, dependent: :destroy
+  has_many :aplicaciones_pago_factura_divisas, class_name: 'AplicacionPagoFacturaDivisa', dependent: :restrict_with_error
+  has_many :tenders_pago_factura_divisas, class_name: 'TenderPagoFacturaDivisa', dependent: :restrict_with_error
+  has_many :partidas_cuentas_pagar_divisas, class_name: 'PartidaCuentaPagarDivisa', dependent: :restrict_with_error
+  has_one :reversion_pago_factura_divisa, class_name: 'ReversionPagoFacturaDivisa', dependent: :restrict_with_error
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_one :cheque, dependent: :restrict_with_error
   has_one :contabilizacion_automatica_procesada,
@@ -225,9 +229,18 @@ class PagoFactura < ApplicationRecord
     cheque&.persisted? || contabilizacion_automatica_procesada&.persisted?
   end
 
+  def tiene_snapshot_cxp_fx?
+    aplicaciones_pago_factura_divisas.exists? || tenders_pago_factura_divisas.exists? ||
+      partidas_cuentas_pagar_divisas.exists? || reversion_pago_factura_divisa.present?
+  end
+
   private
 
   def proteger_identidad_contable
+    if tiene_snapshot_cxp_fx?
+      errors.add(:base, 'El pago tiene snapshots CxP FX inmutables; no se puede editar.')
+      throw(:abort)
+    end
     return unless contabilizado_con_cheque?
     return if (changes.keys - %w[updated_at]).empty?
 
@@ -235,6 +248,10 @@ class PagoFactura < ApplicationRecord
   end
 
   def proteger_destruccion_contabilizada
+    if tiene_snapshot_cxp_fx?
+      errors.add(:base, 'El pago tiene snapshots CxP FX append-only y no se puede eliminar físicamente.')
+      throw(:abort)
+    end
     return unless contabilizado_con_cheque?
 
     errors.add(:base, 'El pago tiene un asiento o cheque vinculado y no se puede eliminar físicamente.')

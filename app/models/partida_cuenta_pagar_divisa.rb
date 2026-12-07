@@ -3,28 +3,84 @@ require 'bigdecimal'
 class PartidaCuentaPagarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_pagar_divisas'
 
+  EVENTOS = %w[factura pago reversa].freeze
+  LADOS = %w[credito debito].freeze
+  FUENTES_TASA = %w[tasa_cambio_por_fecha valor_en_libros reversa].freeze
+
   belongs_to :cabecera_factura
   belongs_to :suplidor
   belongs_to :divisa
   belongs_to :tasa_cambio
   belongs_to :detalle_asiento_contable
+  belongs_to :pago_factura, optional: true
+  belongs_to :pago_factura_detalle, optional: true
+  belongs_to :aplicacion_pago_factura_divisa, optional: true
+  belongs_to :tender_pago_factura_divisa, optional: true
+  belongs_to :partida_origen, class_name: 'PartidaCuentaPagarDivisa', optional: true
+  belongs_to :reversion_pago_factura_divisa, optional: true
 
-  validates :evento, inclusion: { in: ['factura'] }
-  validates :lado, inclusion: { in: ['credito'] }
-  validates :fuente_tasa, inclusion: { in: ['tasa_cambio_por_fecha'] }
+  validates :evento, inclusion: { in: EVENTOS }
+  validates :lado, inclusion: { in: LADOS }
+  validates :fuente_tasa, inclusion: { in: FUENTES_TASA }
   validates :divisa_codigo_snapshot, :idempotency_key, :fecha_operacion, :fecha_tasa, presence: true
   validates :idempotency_key, uniqueness: true
-  validates :revision, numericality: { only_integer: true, greater_than: 0 },
-    uniqueness: { scope: %i[cabecera_factura_id evento] }
+  validates :revision, numericality: { only_integer: true, greater_than: 0 }
   validates :importe_divisa, :tasa_aplicada, :importe_funcional,
     numericality: { greater_than: 0 }
 
-  validate :snapshot_compra_coincide
-  validate :linea_cxp_coincide
+  validate :atributos_segun_evento
+  validate :revision_unica_para_fuente
+  validate :snapshot_compra_coincide, if: -> { evento == 'factura' }
+  validate :linea_cxp_factura_coincide, if: -> { evento == 'factura' }
+  validate :snapshot_pago_coincide, if: -> { evento == 'pago' }
+  validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
+  validate :bloquear_escritura_pago_fx, if: -> { %w[pago reversa].include?(evento) }
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
 
   private
+
+  def atributos_segun_evento
+    esperado = {
+      'factura' => ['credito', 'tasa_cambio_por_fecha'],
+      'pago' => ['debito', 'valor_en_libros'],
+      'reversa' => ['credito', 'reversa']
+    }[evento]
+    return unless esperado
+
+    errors.add(:lado, "debe ser #{esperado[0]} para el evento #{evento}.") unless lado == esperado[0]
+    errors.add(:fuente_tasa, "debe ser #{esperado[1]} para el evento #{evento}.") unless fuente_tasa == esperado[1]
+    if evento == 'factura'
+      if [pago_factura_id, pago_factura_detalle_id, aplicacion_pago_factura_divisa_id,
+          tender_pago_factura_divisa_id, partida_origen_id, reversion_pago_factura_divisa_id].any?(&:present?)
+        errors.add(:base, 'La partida inicial no puede vincular datos de pago o reversa.')
+      end
+    elsif evento == 'pago'
+      errors.add(:base, 'El pago FX requiere aplicación, tender y partida de factura origen.') unless
+        pago_factura && pago_factura_detalle && aplicacion_pago_factura_divisa && tender_pago_factura_divisa &&
+        partida_origen&.evento == 'factura' && reversion_pago_factura_divisa_id.nil?
+    elsif evento == 'reversa'
+      errors.add(:base, 'La reversa FX requiere una partida de pago origen y su encabezado completo.') unless
+        pago_factura && pago_factura_detalle && aplicacion_pago_factura_divisa && tender_pago_factura_divisa &&
+        partida_origen&.evento == 'pago' && reversion_pago_factura_divisa
+    end
+  end
+
+  def revision_unica_para_fuente
+    return unless revision && evento
+
+    relation = case evento
+    when 'factura'
+      self.class.where(cabecera_factura_id: cabecera_factura_id, evento: evento, revision: revision)
+    when 'pago'
+      self.class.where(aplicacion_pago_factura_divisa_id: aplicacion_pago_factura_divisa_id, evento: evento, revision: revision)
+    when 'reversa'
+      self.class.where(partida_origen_id: partida_origen_id, evento: evento, revision: revision)
+    end
+    return unless relation && relation.where.not(id: id).exists?
+
+    errors.add(:revision, 'ya existe para esta fuente y evento.')
+  end
 
   def snapshot_compra_coincide
     factura = cabecera_factura
@@ -48,7 +104,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
     errors.add(:base, 'La partida CxP FX no contiene un snapshot monetario válido.')
   end
 
-  def linea_cxp_coincide
+  def linea_cxp_factura_coincide
     detalle = detalle_asiento_contable
     asiento = detalle&.cabeza_asiento_contable
     contabilizacion = ContabilizacionAutomatica.find_by(
@@ -65,10 +121,111 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       detalle.cuenta_contable_auxiliar&.estado && contabilizacion.present? &&
       decimal(detalle.valor_credito, 6) == decimal(importe_funcional, 6) &&
       decimal(detalle.valor_debito, 6).zero?
-
     errors.add(:detalle_asiento_contable, 'debe ser el único crédito de CxP procesado de la factura por su valor funcional.') unless es_linea
   rescue ArgumentError, TypeError, FloatDomainError
     errors.add(:detalle_asiento_contable, 'no contiene un crédito CxP válido.')
+  end
+
+  def snapshot_pago_coincide
+    aplicacion = aplicacion_pago_factura_divisa
+    tender = tender_pago_factura_divisa
+    origen = partida_origen
+    valido = aplicacion && tender && origen &&
+      aplicacion.pago_factura_id.to_s == pago_factura_id.to_s &&
+      aplicacion.pago_factura_detalle_id.to_s == pago_factura_detalle_id.to_s &&
+      aplicacion.cabecera_factura_id.to_s == cabecera_factura_id.to_s &&
+      aplicacion.suplidor_id.to_s == suplidor_id.to_s &&
+      aplicacion.divisa_id.to_s == divisa_id.to_s &&
+      aplicacion.partida_cuenta_pagar_divisa_id.to_s == origen.id.to_s &&
+      origen.evento == 'factura' && origen.cabecera_factura_id.to_s == cabecera_factura_id.to_s &&
+      tender.pago_factura_id.to_s == pago_factura_id.to_s &&
+      tender.divisa_id.to_s == divisa_id.to_s &&
+      aplicacion.fecha_operacion&.to_date == fecha_operacion&.to_date &&
+      origen.fecha_tasa&.to_date == fecha_tasa&.to_date &&
+      origen.tasa_cambio_id.to_s == tasa_cambio_id.to_s &&
+      decimal(aplicacion.importe_aplicado_divisa, 6) == decimal(importe_divisa, 6) &&
+      decimal(aplicacion.tasa_carrying_aplicada, 10) == decimal(tasa_aplicada, 10) &&
+      decimal(aplicacion.importe_funcional_liberado, 6) == decimal(importe_funcional, 6) &&
+      decimal(tender.importe_divisa, 6) >= decimal(importe_divisa, 6) &&
+      divisa_codigo_snapshot.to_s == aplicacion.divisa_codigo_snapshot.to_s &&
+      pago_factura&.suplidor_id.to_s == suplidor_id.to_s
+    errors.add(:base, 'La partida de pago CxP FX no coincide con su aplicación por factura, tender y partida inicial.') unless valido
+    validar_linea_procesada(
+      evento_key: 'pago_suplidor_fx', origen_type: 'PagoFactura', origen_id: pago_factura_id,
+      lado_gl: 'debito', importe: importe_funcional, rol: 'cuenta_por_pagar_fx',
+      detalle_origen_type: 'PagoFacturaDetalle', detalle_origen_id: pago_factura_detalle_id
+    )
+  rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
+    errors.add(:base, 'La partida de pago CxP FX no contiene snapshots válidos.')
+  end
+
+  def snapshot_reversa_coincide
+    original = partida_origen
+    reversion = reversion_pago_factura_divisa
+    detalle_original = original&.detalle_asiento_contable
+    detalle_reverso = detalle_asiento_contable
+    valido = original&.evento == 'pago' && original.lado == 'debito' &&
+      reversion&.pago_factura_id.to_s == original.pago_factura_id.to_s &&
+      reversion&.contabilizacion_automatica_original&.cabeza_asiento_contable_id.to_s == detalle_original&.cabeza_asiento_contable_id.to_s &&
+      reversion&.contabilizacion_automatica_reversa&.cabeza_asiento_contable_id.to_s == detalle_reverso&.cabeza_asiento_contable_id.to_s &&
+      reversion&.fecha_efectiva&.to_date == fecha_operacion&.to_date &&
+      pago_factura_id.to_s == original.pago_factura_id.to_s &&
+      pago_factura_detalle_id.to_s == original.pago_factura_detalle_id.to_s &&
+      aplicacion_pago_factura_divisa_id.to_s == original.aplicacion_pago_factura_divisa_id.to_s &&
+      tender_pago_factura_divisa_id.to_s == original.tender_pago_factura_divisa_id.to_s &&
+      cabecera_factura_id.to_s == original.cabecera_factura_id.to_s &&
+      suplidor_id.to_s == original.suplidor_id.to_s && divisa_id.to_s == original.divisa_id.to_s &&
+      tasa_cambio_id.to_s == original.tasa_cambio_id.to_s && fecha_tasa.to_date == original.fecha_tasa.to_date &&
+      divisa_codigo_snapshot.to_s == original.divisa_codigo_snapshot.to_s &&
+      decimal(importe_divisa, 6) == decimal(original.importe_divisa, 6) &&
+      decimal(tasa_aplicada, 10) == decimal(original.tasa_aplicada, 10) &&
+      decimal(importe_funcional, 6) == decimal(original.importe_funcional, 6) &&
+      detalle_original && detalle_reverso && detalle_original.rol_contable.to_s == 'cuenta_por_pagar_fx' &&
+      detalle_reverso.rol_contable.to_s == detalle_original.rol_contable.to_s &&
+      detalle_reverso.origen_type == 'PagoFactura' &&
+      detalle_reverso.origen_id.to_s == reversion.pago_factura_id.to_s &&
+      detalle_reverso.origen_detalle_type == detalle_original.origen_detalle_type &&
+      detalle_reverso.origen_detalle_id.to_s == detalle_original.origen_detalle_id.to_s &&
+      detalle_reverso.cuenta_contable_auxiliar_id.to_s == detalle_original.cuenta_contable_auxiliar_id.to_s &&
+      detalle_reverso.cuenta_contable_control_id.to_s == detalle_original.cuenta_contable_control_id.to_s &&
+      detalle_reverso.tercero_type.to_s == detalle_original.tercero_type.to_s &&
+      detalle_reverso.tercero_id.to_s == detalle_original.tercero_id.to_s &&
+      detalle_reverso.entidad_type.to_s == detalle_original.entidad_type.to_s &&
+      detalle_reverso.entidad_id.to_s == detalle_original.entidad_id.to_s &&
+      detalle_reverso.cuenta_comun == detalle_original.cuenta_comun &&
+      decimal(detalle_reverso.valor_credito, 6) == decimal(detalle_original.valor_debito, 6) &&
+      decimal(detalle_reverso.valor_debito, 6).zero?
+
+    errors.add(:base, 'La partida de reversa debe espejear exactamente el pago FX y su línea histórica de CxP.') unless valido
+  rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
+    errors.add(:base, 'La partida de reversa CxP FX no contiene un snapshot válido.')
+  end
+
+  def validar_linea_procesada(evento_key:, origen_type:, origen_id:, lado_gl:, importe:, rol:, detalle_origen_type:, detalle_origen_id:)
+    detalle = detalle_asiento_contable
+    asiento = detalle&.cabeza_asiento_contable
+    contabilizacion = ContabilizacionAutomatica.find_by(
+      cabeza_asiento_contable_id: asiento&.id,
+      evento_key: evento_key,
+      origen_type: origen_type,
+      origen_id: origen_id,
+      estado: 'procesada'
+    )
+    valor_debito = lado_gl == 'debito' ? importe : 0
+    valor_credito = lado_gl == 'credito' ? importe : 0
+    es_linea = detalle&.rol_contable.to_s == rol &&
+      asiento&.estado == true && asiento&.is_validated == true &&
+      detalle.origen_type == origen_type && detalle.origen_id.to_s == origen_id.to_s &&
+      (!detalle_origen_type || (detalle.origen_detalle_type == detalle_origen_type && detalle.origen_detalle_id.to_s == detalle_origen_id.to_s)) &&
+      detalle.tercero_type == 'Suplidor' && detalle.tercero_id.to_s == suplidor_id.to_s &&
+      detalle.cuenta_contable_auxiliar&.estado && contabilizacion.present? &&
+      decimal(detalle.valor_debito, 6) == decimal(valor_debito, 6) &&
+      decimal(detalle.valor_credito, 6) == decimal(valor_credito, 6)
+    errors.add(:detalle_asiento_contable, 'debe corresponder a la línea GL procesada de CxP con importe, tercero y origen coincidentes.') unless es_linea
+  end
+
+  def bloquear_escritura_pago_fx
+    errors.add(:base, 'La escritura de pagos y reversas CxP FX sigue bloqueada hasta implementar y habilitar el writer seguro.')
   end
 
   def decimal(value, scale)

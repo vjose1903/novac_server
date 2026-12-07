@@ -23,6 +23,7 @@ class CabeceraFactura < ApplicationRecord
   has_many :detalle_recibos,  dependent: :destroy
   has_many :aplicaciones_recibo_divisas, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
   has_many :partidas_cuentas_pagar_divisas, class_name: 'PartidaCuentaPagarDivisa', dependent: :restrict_with_error
+  has_many :aplicaciones_pago_factura_divisas, class_name: 'AplicacionPagoFacturaDivisa', dependent: :restrict_with_error
   has_many :pago_factura_detalles, dependent: :destroy
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_many :facturas_aplicadas

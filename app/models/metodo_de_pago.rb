@@ -5,6 +5,7 @@ class MetodoDePago < ApplicationRecord
 
   belongs_to :metodo_de_pago_able, polymorphic: true
   has_one :tender_recibo_divisa, class_name: 'TenderReciboDivisa', dependent: :restrict_with_error
+  has_one :tender_pago_factura_divisa, class_name: 'TenderPagoFacturaDivisa', dependent: :restrict_with_error
 
   validates :forma_pago, inclusion: { in: FORMAS_PERMITIDAS }
   validates :monto, numericality: { greater_than_or_equal_to: 0 }
@@ -49,7 +50,7 @@ class MetodoDePago < ApplicationRecord
   private
 
   def proteger_tender_fx
-    return unless TenderReciboDivisa.exists?(metodo_de_pago_id: id)
+    return unless TenderReciboDivisa.exists?(metodo_de_pago_id: id) || TenderPagoFacturaDivisa.exists?(metodo_de_pago_id: id)
 
     errors.add(:base, 'El método de pago tiene un snapshot FX append-only y no se puede editar ni eliminar.')
     throw(:abort)

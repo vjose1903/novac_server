@@ -29,6 +29,14 @@ La versión FX puede incluir el evento opcional `pago_suplidor_fx` con fuente de
 
 Este borrador no se puede publicar, previsualizar ni ejecutar. La API de publicación, preview, modelo y generador rechazan el evento mientras falten writer, snapshots inmutables del pago y sus aplicaciones, reversa compensatoria y gate. No se agrega ruta de pago ni se cambia el pago local. Las plantillas/versiones anteriores permanecen intactas.
 
+## Persistencia append-only del pago y reversa CxP FX
+
+La migración aditiva `20261206140000_create_fx_supplier_payment_ledger` prepara `aplicaciones_pago_factura_divisas` (una por detalle/factura), `tenders_pago_factura_divisas` (uno por pago) y `reversiones_pago_factura_divisas` (una reversa total por pago). `PartidaCuentaPagarDivisa` admite eventos `factura`, `pago` y `reversa`; las partidas de pago apuntan al detalle, aplicación, tender y partida inicial de factura, y las de reversa apuntan a la misma aplicación/tender y a la partida de pago original. Las FK usan `RESTRICT`; hay claves únicas de idempotencia, fuente/revisión y reversa por origen, checks condicionales por evento, montos con escala 6 y tasas con escala 10.
+
+Los modelos comparan la aplicación con el detalle de pago y el carrying histórico, el tender con la asociación polimórfica real `MetodoDePago → PagoFactura`, sus cuentas/divisa/tasa/códigos y la partida GL procesada. La reversa exige cabecera completa con ambos asientos contabilizados, fecha, motivo, actor e idempotencia; valida espejo de todas las líneas GL de CxP y cada línea contable de subledger conserva los importes, cuentas y dimensiones del pago. Para evitar una dependencia circular al crear el evento, el asiento GL de reversa usa `PagoFactura` como origen y la clave de evento distinta `pago_suplidor_fx_reversa`; la cabecera append-only referencia el asiento ya procesado y no es origen de ese mismo asiento. Las tablas actuales `pago_facturas` y `pago_factura_detalles` no guardan divisa ni tasa y `metodo_de_pago` es polimórfica; por eso el snapshot tender fija explícitamente los FK a pago/método y valida el tipo/id polimórfico en el modelo.
+
+La persistencia de aplicaciones, tenders, partidas de pago/reversa y cabeceras de reversa permanece rechazada por validación hasta que exista el writer transaccional completo. No hay endpoint, writer ni gate habilitado en este slice. La reversa requiere crear asientos procesados completos y las partidas espejo dentro de una transacción; no existe estado de borrador de reversa persistible. La migración queda escrita, no aplicada.
+
 ## Pago local a suplidor mediante cheque
 
 Con contabilidad activa, `POST /pago_facturas` usa `Contabilidad::PagoSuplidorConCheque`. El contrato acepta una sola modalidad y cuenta bancaria explícita:

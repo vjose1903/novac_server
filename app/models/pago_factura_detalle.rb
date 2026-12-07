@@ -1,8 +1,23 @@
 class PagoFacturaDetalle < ApplicationRecord
   belongs_to :pago_factura
   belongs_to :cabecera_factura, optional: true
+  has_one :aplicacion_pago_factura_divisa, class_name: 'AplicacionPagoFacturaDivisa', dependent: :restrict_with_error
+  has_many :partidas_cuentas_pagar_divisas, class_name: 'PartidaCuentaPagarDivisa', dependent: :restrict_with_error
 
 	validates :deposito,    presence: { :message => 'El pago no esta completado.' }, numericality: { greater_than: 0, :message => 'El deposito del pago debe de ser mayor a 0.' }
+  before_update :proteger_snapshot_cxp_fx
+  before_destroy :proteger_snapshot_cxp_fx
+
+  private
+
+  def proteger_snapshot_cxp_fx
+    return unless aplicacion_pago_factura_divisa.present? || partidas_cuentas_pagar_divisas.exists?
+
+    errors.add(:base, 'El detalle tiene snapshots CxP FX append-only y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
+
+  public
 
 
   def self.crear_actualizar_detalle_pago(params, padre, is_save=false)
