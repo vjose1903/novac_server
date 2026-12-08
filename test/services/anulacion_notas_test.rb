@@ -11,8 +11,8 @@ class AnulacionNotasTest < ActiveSupport::TestCase
 
   setup do
     crear_base_cobros(balance_cliente: 100_000.0, balances_facturas: [100_000.0, 50_000.0])
-    @tipo_credito = registrar(TipoFactura.new(id: next_id(TipoFactura) + 500, key: 'nota_de_credito', serie: 'normal'))
-    @tipo_debito  = registrar(TipoFactura.new(id: next_id(TipoFactura) + 501, key: 'nota_de_debito', serie: 'normal'))
+    @tipo_credito = registrar(TipoFactura.new(id: next_id(TipoFactura) + 100_000, key: 'nota_de_credito', serie: 'normal'))
+    @tipo_debito  = registrar(TipoFactura.new(id: next_id(TipoFactura) + 100_000, key: 'nota_de_debito', serie: 'normal'))
     @memo = { credito: TiposNotasId.instance_variable_get(:@credito), debito: TiposNotasId.instance_variable_get(:@debito) }
     TiposNotasId.instance_variable_set(:@credito, @tipo_credito.id)
     TiposNotasId.instance_variable_set(:@debito, @tipo_debito.id)

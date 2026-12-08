@@ -344,7 +344,7 @@ class Nota < ApplicationRecord
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
-    data_secuencias[:numero_documento]            = data_secuencias[:actual_secuencia_nota][:secuencia] + 1
+    data_secuencias[:numero_documento]            = (data_secuencias[:actual_secuencia_nota][:secuencia] || 0) + 1
 
     numero_comprobante                            = Nota.format_comprobante(next_secuencia_comprobante, params)
     data_secuencias[:numero_comprobante]          = numero_comprobante

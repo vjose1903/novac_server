@@ -9,7 +9,7 @@ module CobrosHelper
     @tipo_recibo = TipoFactura.find_by(id: 17) || registrar(TipoFactura.new(id: 17))
     @tipo_factura = TipoFactura.where.not(id: 17).first || registrar(TipoFactura.new(id: next_id(TipoFactura)))
     SecuenciaFactura.where(tipo_factura_id: 17).delete_all # BD de pruebas aislada: la secuencia del recibo parte de 0
-    @secuencia = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 1000, tipo_factura_id: 17, secuencia: 0))
+    @secuencia = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: 17, secuencia: 0))
     @cliente = registrar(Cliente.new(nombre: 'Cliente', apellido: 'Prueba', telefono: '8090000001', sexo: 'M', direccion: 'x', balance: balance_cliente, limite_credito: 30, maximo_credito: 100_000, vendedor_id: @user.id))
     @facturas = balances_facturas.map do |balance|
       registrar(CabeceraFactura.new(tipo_factura_id: @tipo_factura.id, user_id: @user.id, cliente_id: @cliente.id, balance: balance, total_factura: balance, estado: true, pagada: false, tipo: 'venta'))
@@ -36,7 +36,8 @@ module CobrosHelper
     CabeceraFactura.where(id: @facturas.map(&:id)).delete_all
     Cliente.where(id: @cliente.id).delete_all
     User.where(id: @user.id).delete_all
-    @cobros_ids.each { |modelo, ids| modelo.constantize.where(id: ids).delete_all }
+    # Hijos antes que padres: SecuenciaFactura referencia a TipoFactura (el orden de registro dependia del orden de ejecucion).
+    @cobros_ids.sort_by { |modelo, _| modelo == 'SecuenciaFactura' ? 0 : 1 }.each { |modelo, ids| modelo.constantize.where(id: ids).delete_all }
   end
 
   # Arma el recibo con el contrato completo. Por defecto cada detalle viaja como mora personalizada con la mora enviada
@@ -64,7 +65,12 @@ module CobrosHelper
     record
   end
 
+  # Id disponible tomado de la secuencia de PostgreSQL de la tabla, saltando los ya ocupados (las filas insertadas con id
+  # explicito no avanzan la secuencia). maximum+1 colisionaba cuando dos corridas compartian la base.
   def next_id(modelo)
-    (modelo.maximum(:id) || 0) + 1
+    loop do
+      id = modelo.connection.select_value("SELECT nextval(pg_get_serial_sequence('#{modelo.table_name}', 'id'))").to_i
+      return id unless modelo.exists?(id: id)
+    end
   end
 end

@@ -12,8 +12,8 @@ class SecuenciasTest < ActiveSupport::TestCase
   setup do
     crear_base_cobros(balance_cliente: 1000.0, balances_facturas: [1000.0])
     [15, 16, 99].each { |id| TipoFactura.find_by(id: id) || registrar(TipoFactura.new(id: id)) }
-    @sec_conduce = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 2000, tipo_factura_id: 15, secuencia: 0))
-    @sec_produccion = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 2001, tipo_factura_id: 16, secuencia: 0))
+    @sec_conduce = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: 15, secuencia: 0))
+    @sec_produccion = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: 16, secuencia: 0))
   end
 
   teardown do
@@ -84,7 +84,7 @@ class SecuenciasTest < ActiveSupport::TestCase
   end
 
   test 'find_secuencia y updateSecuencias usan la misma fila (menor id) aunque haya filas repetidas del tipo' do
-    repetida = registrar(SecuenciaFactura.new(id: @sec_conduce.id + 5000, tipo_factura_id: 15, secuencia: 77))
+    repetida = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 200_000, tipo_factura_id: 15, secuencia: 77))
     assert_equal '00001', SecuenciaFactura.find_secuencia(15)
     assert updateSecuencias(15).status_valid
     assert_equal 1, @sec_conduce.reload.secuencia
@@ -177,5 +177,61 @@ class SecuenciasTest < ActiveSupport::TestCase
     assert_equal [true] * 4, resultados.map(&:status_valid), resultados.map { |r| r.get_msgs.to_a }.inspect
     assert_equal [1, 2, 3, 4], RecibosIngreso.where(cliente_id: @cliente.id).pluck(:numero_recibo).sort
     assert_equal 4, valor(17)
+  end
+  # --- por_tipo, has_one y Nota.find_secuencias -------------------------------------------------------------------------
+
+  test 'por_tipo devuelve las filas del tipo ordenadas por id (la primera es la de menor id)' do
+    mayor = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 200_000, tipo_factura_id: 15, secuencia: 9))
+    menor = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 10_000, tipo_factura_id: 15, secuencia: 3))
+    assert_equal [menor.id, @sec_conduce.id, mayor.id], SecuenciaFactura.por_tipo(15).pluck(:id)
+    assert_equal menor.id, SecuenciaFactura.por_tipo(15).first.id
+    assert_equal menor.id, SecuenciaFactura.bloquear(15).id
+    assert_equal menor.id, TipoFactura.find(15).secuencia_factura.id
+    assert_equal '00004', SecuenciaFactura.find_secuencia(15)
+  end
+
+  def preparar_nota(tipo)
+    contexto = Nota.dgii_creation_context
+    contexto[:tipo_de_factura] = TipoFactura.find(tipo)
+    original_paquete = SecuenciaComprobante.method(:get_paquete_rnc_by_estado)
+    original_formato = Nota.method(:format_comprobante)
+    SecuenciaComprobante.singleton_class.send(:define_method, :get_paquete_rnc_by_estado) { |*| Response.new.tap { |r| r.set_data({ secuencia: 1 }) } }
+    Nota.singleton_class.send(:define_method, :format_comprobante) { |*| 'B0400000001' }
+    yield
+  ensure
+    SecuenciaComprobante.singleton_class.send(:define_method, :get_paquete_rnc_by_estado, original_paquete) if original_paquete
+    Nota.singleton_class.send(:define_method, :format_comprobante, original_formato) if original_formato
+    contexto&.clear
+  end
+
+  test 'Nota.find_secuencias: sin secuencia => 409 controlado; secuencia nula cuenta como 0' do
+    preparar_nota(99) do
+      res = Nota.find_secuencias({ tipo_factura_id: 99 })
+      refute res.status_valid
+      assert_equal HTTP_STATUS_CODE[:conflict], res.get_status
+      assert_match(/No existe la secuencia/, res.get_msgs.join(' '))
+
+      fila = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: 99, secuencia: nil))
+      Nota.dgii_creation_context[:tipo_de_factura] = TipoFactura.find(99) # sin asociacion en cache
+      res = Nota.find_secuencias({ tipo_factura_id: 99 })
+      assert res.status_valid, res.get_msgs.inspect
+      assert_equal 1, res.get_data[:numero_documento]
+      fila.update_columns(secuencia: 41)
+      Nota.dgii_creation_context[:tipo_de_factura] = TipoFactura.find(99)
+      assert_equal 42, Nota.find_secuencias({ tipo_factura_id: 99 }).get_data[:numero_documento]
+    end
+  end
+
+  test 'CabeceraFactura.find_secuencias: sin secuencia => 409; nula cuenta como 0 (igual que la nota)' do
+    contexto = CabeceraFactura.dgii_creation_context
+    contexto[:tipo_de_factura] = TipoFactura.find(99)
+    params = { tipo: 'cotizacion', tipo_factura_id: 99 }
+    res = CabeceraFactura.find_secuencias(params)
+    refute res.status_valid
+    assert_equal HTTP_STATUS_CODE[:conflict], res.get_status
+    registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: 99, secuencia: nil))
+    assert_equal 1, CabeceraFactura.find_secuencias(params).get_data[:numero_factura]
+  ensure
+    contexto&.clear
   end
 end

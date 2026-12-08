@@ -165,7 +165,9 @@ class AnulacionReciboTest < ActiveSupport::TestCase
 
   # Cobro y anulación concurrentes sobre el mismo cliente y facturas. Con pausas entre locks se fuerza el entrelazado;
   # el hilo que tenga Thread.current[:orden_inverso] bloquea factura -> cliente (el orden previo de la anulación).
-  def correr_cobro_vs_anulacion
+  # `primero` (:anulacion o :cobro) fija el orden de llegada: el otro hilo arranca 0.1 s despues y queda esperando el lock del
+  # cliente que el primero mantiene 0.3 s en el hook, de modo que el resultado es determinista.
+  def correr_cobro_vs_anulacion(primero: nil)
     recibo = cobrar(detalle(@facturas[0], 1000), detalle(@facturas[1], 500))
     original = RecibosIngreso.method(:bloquear_clientes_y_facturas)
     RecibosIngreso.singleton_class.send(:define_method, :bloquear_clientes_y_facturas) do |cliente_id, factura_ids|
@@ -185,6 +187,7 @@ class AnulacionReciboTest < ActiveSupport::TestCase
         ActiveRecord::Base.connection_pool.with_connection do
           Thread.current[:current_user] = { id: @user.id }
           barrera.pop
+          sleep 0.1 if primero == :cobro
           begin
             anular(recibo)
           rescue ActiveRecord::Deadlocked => error
@@ -196,6 +199,7 @@ class AnulacionReciboTest < ActiveSupport::TestCase
         ActiveRecord::Base.connection_pool.with_connection do
           Thread.current[:current_user] = { id: @user.id }
           barrera.pop
+          sleep 0.1 if primero == :anulacion
           begin
             RecibosIngreso.create_update_recibo(payload_recibo([detalle(@facturas[0], 100), detalle(@facturas[1], 50)]), true)
           rescue ActiveRecord::Deadlocked => error
@@ -210,21 +214,22 @@ class AnulacionReciboTest < ActiveSupport::TestCase
     RecibosIngreso.singleton_class.send(:define_method, :bloquear_clientes_y_facturas, original)
   end
 
-  test 'cobro y anulacion concurrentes usan el mismo orden de locks: sin deadlock ni errores 500' do
-    anulacion, cobro = correr_cobro_vs_anulacion
-    assert_kind_of Response, anulacion
-    assert_kind_of Response, cobro
+  test 'cobro y anulacion concurrentes, la anulacion llega primero: sin deadlock; el cobro ve un balance distinto' do
+    anulacion, cobro = correr_cobro_vs_anulacion(primero: :anulacion)
     refute_match(/otro proceso/, (anulacion.get_msgs + cobro.get_msgs).join(' '))
-    # Exactamente uno se aplica: si la anulación llega primero, el cobro ve un balance distinto al esperado; si el cobro llega primero,
-    # el recibo ya tiene movimientos posteriores y no se anula.
-    assert_equal 1, [anulacion, cobro].count(&:status_valid), [anulacion.get_msgs, cobro.get_msgs].inspect
-    if anulacion.status_valid
-      assert_equal 'balance_cambiado', cobro.get_data[:codigo]
-      assert_equal [[100_000.0, 50_000.0], 100_000.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
-    else
-      assert_match(/recibos mas recientes/, anulacion.get_msgs.join(' '))
-      assert_equal [[98_900.0, 49_450.0], 98_350.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
-    end
+    assert anulacion.status_valid, anulacion.get_msgs.inspect
+    refute cobro.status_valid
+    assert_equal 'balance_cambiado', cobro.get_data[:codigo]
+    assert_equal [[100_000.0, 50_000.0], 100_000.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
+  end
+
+  test 'cobro y anulacion concurrentes, el cobro llega primero: sin deadlock; el recibo ya tiene movimientos posteriores' do
+    anulacion, cobro = correr_cobro_vs_anulacion(primero: :cobro)
+    refute_match(/otro proceso/, (anulacion.get_msgs + cobro.get_msgs).join(' '))
+    assert cobro.status_valid, cobro.get_msgs.inspect
+    refute anulacion.status_valid
+    assert_match(/recibos mas recientes/, anulacion.get_msgs.join(' '))
+    assert_equal [[98_900.0, 49_450.0], 98_350.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
   end
 
   test 'control negativo: con orden inverso (factura antes que cliente) la prueba detecta el deadlock' do
