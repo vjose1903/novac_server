@@ -50,12 +50,13 @@ Un deadlock o espera de lock agotada devuelve 409 con un mensaje de reintento (s
 
 ## Despliegue y rollback
 
-El frontend es una app Electron con actualizacion gradual y el backend rechaza clientes viejos con `contrato_desactualizado`. Orden seguro:
+Documento canonico: `docs/despliegue-mora.md` (matriz 2x2 medida con revisiones reales, orden, rollback parcial y procedimiento de 15 puntos). Resumen:
 
-1. Publicar primero (o de forma coordinada) el frontend nuevo: un backend viejo ignora los campos extra, asi que un frontend nuevo contra un backend viejo funciona.
-2. Activar el backend nuevo cuando los equipos esten actualizados. Los equipos sin actualizar no podran cobrar tras activar el backend nuevo.
-
-Rollback: revertir solo el backend permite cobrar con el frontend nuevo (el backend viejo ignora los campos extra y no valida la mora), pero NO es valido para operar: anular recibos con mora con el backend viejo infla el balance del cliente. Ver `docs/despliegue-mora.md`. Revertir solo el frontend con el backend nuevo activo bloquea los cobros. Ademas, `updateSecuencias` ahora incrementa la secuencia por `tipo_factura_id` (antes por `id` de la fila) y bajo lock; verificar en cada base que `secuencia_facturas.id` y `tipo_factura_id` coincidan para el recibo (17), conduce (15) y produccion (16) antes de desplegar.
+- Orden recomendado: respaldo y preflight -> migracion -> **BE nuevo primero** (con `usa_mora=false`) -> FE nuevo en todas las maquinas -> `usa_mora=true`. Con BE primero, una maquina sin actualizar recibe 409 `contrato_desactualizado` sin escribir; con FE primero el BE viejo acepta la mora sin validarla y, al anular recibos con mora, infla el balance del cliente, sin ningun aviso.
+- Regla firme: **no publicar la release del FE hasta tener el BE nuevo desplegado y verificado** (el actualizador avisa a todas las maquinas al abrirse; las que cancelan quedan con FE viejo y reciben 409 sin escribir).
+- Rollback: volver solo el BE **no es valido para operar**: con el BE viejo no se debe anular ningun recibo ni usar DELETE (infla/descuadra balances, no valida sobrepagos ni permisos). Volver solo el FE bloquea los cobros (409). La contingencia es `usa_mora=false`.
+- Restriccion nueva del BE nuevo: 403 sin `recibo_ingreso_create/_update/_destroy/_revertir_recibo` (el BE viejo no controlaba permisos); el FE no oculta el boton de anular. Consulta de roles/usuarios afectados en `docs/despliegue-mora.md`.
+- `updateSecuencias` incrementa por `tipo_factura_id` bajo lock (el BE viejo lo hacia por `id` de la fila): ver `docs/secuencias-preflight.md` antes de volver el BE.
 
 ## Reporte de cuentas por cobrar con mora
 

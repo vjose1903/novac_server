@@ -65,3 +65,5 @@ solo los validos dejaba filas que contaminaban los tests con transacciones reale
 - Generacion de Excel/PDF: la hace el frontend (ver `docs/testing.md` del frontend).
 
 Clasificacion detallada de los scaffold y el reemplazo `test/integration/endpoints_acceso_test.rb`: ver `docs/tests-scaffold-clasificacion.md`.
+
+E2E con navegador/Electron y matriz de compatibilidad FE/BE entre revisiones: `scripts/e2e/` (este repo, preparacion del BE aislado) y `scripts/e2e/`, `scripts/compat/` y `docs/e2e.md` del frontend; resultados y conclusiones en `docs/despliegue-mora.md`.

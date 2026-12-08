@@ -27,28 +27,30 @@ module E2EEgressGuard
 end
 TCPSocket.prepend(E2EEgressGuard)
 require '/usr/src/novac_server/config/environment'
-FirebaseConfigurationService # fuerza la carga de la clase antes de reabrirla
-class FirebaseConfigurationService
-  def read_document(document_path)
-    uri = URI("#{ENV.fetch('E2E_FIRESTORE_URL')}/v1/projects/#{@project_id}/databases/(default)/documents/#{document_path}")
-    request = Net::HTTP::Get.new(uri)
-    request['Authorization'] = 'Bearer owner'
-    response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: false, open_timeout: 3, read_timeout: 3) { |http| http.request(request) }
-    return {} if response.code.to_i == 404
-    return JSON.parse(response.body) if response.is_a?(Net::HTTPSuccess)
+if defined?(FirebaseConfigurationService) # el BE anterior a la mora no tiene este servicio (matriz de compatibilidad)
+  FirebaseConfigurationService # fuerza la carga de la clase antes de reabrirla
+  class FirebaseConfigurationService
+    def read_document(document_path)
+      uri = URI("#{ENV.fetch('E2E_FIRESTORE_URL')}/v1/projects/#{@project_id}/databases/(default)/documents/#{document_path}")
+      request = Net::HTTP::Get.new(uri)
+      request['Authorization'] = 'Bearer owner'
+      response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: false, open_timeout: 3, read_timeout: 3) { |http| http.request(request) }
+      return {} if response.code.to_i == 404
+      return JSON.parse(response.body) if response.is_a?(Net::HTTPSuccess)
 
-    raise "Firestore respondio #{response.code}: #{response.body.to_s[0, 500]}"
-  end
+      raise "Firestore respondio #{response.code}: #{response.body.to_s[0, 500]}"
+    end
 
-  # Las escrituras y el token de la cuenta de servicio NO existen en E2E: fallan de forma explicita.
-  def access_token(*)
-    raise 'E2E: access_token bloqueado (no hay credenciales ni Google en pruebas)'
-  end
+    # Las escrituras y el token de la cuenta de servicio NO existen en E2E: fallan de forma explicita.
+    def access_token(*)
+      raise 'E2E: access_token bloqueado (no hay credenciales ni Google en pruebas)'
+    end
 
-  def commit_configuration(*)
-    raise 'E2E: commit_configuration bloqueado (no se escribe en Firestore en pruebas)'
+    def commit_configuration(*)
+      raise 'E2E: commit_configuration bloqueado (no se escribe en Firestore en pruebas)'
+    end
+    private :access_token, :commit_configuration
   end
-  private :access_token, :commit_configuration
 end
 APP_PATH = '/usr/src/novac_server/config/application' unless defined?(APP_PATH)
 require 'rails/command'
