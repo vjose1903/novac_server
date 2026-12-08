@@ -169,4 +169,62 @@ class RecibosIngresosCobroControllerTest < ActionDispatch::IntegrationTest
     get '/reportes/custom/cuentas_cobrar', params: params, headers: @headers
     assert_response :success
   end
+  # --- anulacion (revertir) y borrado: autorizacion y efecto financiero ---------------------------------------------------
+
+  def recibo_cobrado
+    res = RecibosIngreso.create_update_recibo(cuerpo, true)
+    assert res.status_valid, res.get_msgs.inspect
+    RecibosIngreso.where(cliente_id: @cliente.id).order(:id).last
+  end
+
+  def revertir(recibo, headers = @headers)
+    get "/recibos_ingresos/revertir/by_id/#{recibo.id}", headers: headers
+  end
+
+  test 'revertir sin sesion: 401; sin permiso: 403; con solo create: 403; nada cambia' do
+    recibo = recibo_cobrado
+    antes = [@facturas[0].reload.balance, @cliente.reload.balance]
+    revertir(recibo, {})
+    assert_response :unauthorized
+    revertir(recibo)
+    assert_response :forbidden
+    conceder('recibo_ingreso', 'create', 'destroy', 'read_all')
+    revertir(recibo)
+    assert_response :forbidden
+    assert RecibosIngreso.exists?(recibo.id)
+    assert_equal antes, [@facturas[0].reload.balance, @cliente.reload.balance]
+  end
+
+  test 'revertir con recibo_ingreso_revertir_recibo: anula y restaura los balances' do
+    recibo = recibo_cobrado
+    assert_equal 4000.0, @facturas[0].reload.balance
+    conceder('recibo_ingreso', 'revertir_recibo')
+    revertir(recibo)
+    assert_response :success, response.body
+    assert_equal [5000.0, 5000.0], [@facturas[0].reload.balance, @cliente.reload.balance]
+    refute RecibosIngreso.exists?(recibo.id)
+  end
+
+  test 'DELETE sin sesion 401, sin permiso 403; con destroy y efecto financiero: 409 sin borrar ni tocar balances' do
+    recibo = recibo_cobrado
+    delete "/recibos_ingresos/#{recibo.id}", headers: {}
+    assert_response :unauthorized
+    delete "/recibos_ingresos/#{recibo.id}", headers: @headers
+    assert_response :forbidden
+    conceder('recibo_ingreso', 'destroy')
+    delete "/recibos_ingresos/#{recibo.id}", headers: @headers
+    assert_response :conflict
+    assert_match(/anúlelo/, JSON.parse(response.body)['msg'].join(' '))
+    assert RecibosIngreso.exists?(recibo.id)
+    assert_equal [4000.0, 4000.0], [@facturas[0].reload.balance, @cliente.reload.balance]
+    assert_equal 1, DetalleRecibo.where(recibos_ingreso_id: recibo.id).count
+  end
+
+  test 'DELETE de un recibo sin detalles (sin efecto financiero) con permiso destroy se permite' do
+    vacio = RecibosIngreso.new(user_id: @user.id, tipo_factura_id: 17, cliente_id: @cliente.id, total: 0, fecha_equivalente: Time.zone.now, estado: true)
+    vacio.save!(validate: false)
+    conceder('recibo_ingreso', 'destroy')
+    delete "/recibos_ingresos/#{vacio.id}", headers: @headers
+    assert_response :success, response.body
+  end
 end

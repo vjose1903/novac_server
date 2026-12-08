@@ -261,13 +261,33 @@ class RecibosIngreso < ApplicationRecord
 
   # ===================================================================================================================================================
 
-  # Revierte EXACTAMENTE lo que hizo el cobro: balance de la factura = balance anterior; al cliente solo se le devuelve el capital
-  # (el cobro solo le restó el depósito; la mora se revierte al desaparecer el detalle). El recibo previo de la factura vuelve a ser el último.
+  # Revierte INCREMENTALMENTE lo que hizo el cobro sobre el estado ACTUAL (bajo los locks de la anulación): al balance vigente de la
+  # factura se le devuelve el capital cobrado (más el residuo menor a RD$1 que el cobro perdonó al llevarlo a 0). Así se conservan los
+  # movimientos posteriores (notas de crédito/débito), que modifican el balance de forma incremental y no generan detalle de recibo.
+  # Restaurar el balance guardado (balance_anterior_factura) los borraría. Al cliente solo se le devuelve el capital (el cobro solo le
+  # restó el depósito; la mora se revierte al desaparecer el detalle). El recibo previo de la factura vuelve a ser el último.
   def self.revertirReciboDetalle(detalle, recibo)
     res              = Response.new
-    cabecera_factura = detalle.cabecera_factura
+    cabecera_factura = CabeceraFactura.lock.find(detalle.cabecera_factura_id)
 
-    obj                       = { balance: BigDecimal((detalle["balance_anterior_factura"] || 0).to_s).round(2).to_f }
+    unless cabecera_factura.estado
+      res.add_msg("La factura #{cabecera_factura.numero_comprobante.presence || cabecera_factura.id} fue anulada (nota de crédito total): no se puede anular el recibo.")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    capital   = DetalleRecibo.monto_decimal(detalle["deposito"]) || BigDecimal("0")
+    perdonado = residuo_perdonado(detalle)
+    nuevo     = (BigDecimal((cabecera_factura.balance || 0).to_s) + capital + perdonado).round(2)
+    maximo    = balance_maximo_factura(cabecera_factura)
+
+    if nuevo.negative? || nuevo > maximo
+      res.add_msg("No se puede anular el recibo: el balance resultante de la factura #{cabecera_factura.numero_comprobante.presence || cabecera_factura.id} (#{format('%.2f', nuevo)}) excede el máximo permitido (#{format('%.2f', maximo)}).")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    obj                       = { balance: nuevo.to_f }
     obj["fecha_completada"]   = nil   if cabecera_factura.fecha_completada
     obj["pagada"]             = false if cabecera_factura.pagada
 
@@ -290,5 +310,20 @@ class RecibosIngreso < ApplicationRecord
     end
 
     return res
+  end
+
+  # Residuo (0 < r < 1) que el cobro llevó a 0 en la factura (regla de saldos menores a RD$1: payFactura). El detalle guarda el
+  # balance resultante sin redondear a 0 (balance_factura), de ahí se recupera.
+  def self.residuo_perdonado(detalle)
+    resultante = DetalleRecibo.monto_decimal(detalle["balance_factura"]) || BigDecimal("0")
+    resultante.positive? && resultante < 1 ? resultante : BigDecimal("0")
+  end
+
+  # Tope del balance: total de la factura - notas de crédito + notas de débito vigentes.
+  def self.balance_maximo_factura(factura)
+    total = BigDecimal(factura.total_factura.to_s)
+    credito = BigDecimal(factura.get_total_modificado_por_notas(TiposNotas.credito).to_s)
+    debito  = BigDecimal(factura.get_total_modificado_por_notas(TiposNotas.debito).to_s)
+    (total - credito.abs + debito.abs).round(2)
   end
 end

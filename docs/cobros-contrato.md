@@ -92,3 +92,20 @@ Reporte de cuentas por cobrar: con `include_mora` y la mora deshabilitada respon
 3. Discrepancia con el FE: el FE trata ausente como `false` (`usa_mora === true` habilita); el servidor trata ausente como NO DISPONIBLE. Una empresa cuyo documento no tenga `usa_mora` veria su FE sin mora pero no podria cobrar hasta guardar el campo (guardar la configuracion desde la pantalla de configuracion lo escribe).
 4. Los permisos `recibo_ingreso_create` / `recibo_ingreso_update` deben estar asignados a los roles que cobran hoy.
 5. Credenciales de servicio de Firebase disponibles para el backend (las mismas que ya usa la configuracion).
+
+## Anulacion de recibos: movimientos posteriores y saldos menores a RD$1
+
+Semantica verificada en el codigo: las notas de credito/debito modifican el balance de la factura de forma INCREMENTAL (`agregar_nota_a_cabecera_factura`: credito resta, debito suma) y el del cliente, y no crean detalle de recibo. Antes, la anulacion restauraba `balance_anterior_factura` (el balance guardado al cobrar) y por tanto BORRABA las notas posteriores (100,000 -> recibo 10,000 -> NC 5,000 -> anular daba 100,000 en vez de 95,000).
+
+Ahora la reversion es incremental sobre el estado actual, bajo los mismos locks (cliente -> facturas por id -> secuencia): `balance = balance_actual + capital cobrado + residuo perdonado`. Al cliente solo se le devuelve el capital (el cobro solo le resto el deposito). Escenarios probados: A (NC posterior) 95,000; B (ND posterior) 105,000; varias notas; multi-factura; C (otro recibo posterior sobre la factura: se rechaza la anulacion del primero, sin pisar el segundo; anulando en orden inverso todo vuelve a 100,000).
+
+Salvaguardas (409, sin cambios): el balance resultante no puede ser negativo ni exceder `total_factura - NC + ND` vigentes; una factura anulada (estado false, nota de credito total) no permite anular el recibo. Siguen vigentes: solo el ultimo recibo de cada factura, cuadre del dia y rollback total ante cualquier fallo.
+
+Decision de negocio pendiente: se permite anular un recibo aunque existan notas posteriores sobre la factura (se conservan). Si contabilidad prefiere bloquearlo, es una regla adicional en `puedeAnular`.
+
+Regla de saldos menores a RD$1: `payFactura` guarda balance 0 si el resultado del cobro es < 1 (y marca pagada). `git log -S` solo la encuentra en el commit inicial importado ("solucionando problemas con git"): no hay evidencia de su origen; se CONSERVA (coherente con los filtros `balance >= 1` de listados y reportes). Efecto en la anulacion: el detalle guarda `balance_factura` sin redondear a 0, de ahi se recupera el residuo perdonado r (0 < r < 1) y se devuelve junto al capital, de modo que la factura vuelve exactamente a su balance previo (p. ej. 1000.40 -> cobro 1000 -> 0 -> anular -> 1000.40). El cliente conserva el residuo durante todo el ciclo (el cobro solo le resta el deposito), por lo que no se crean ni se pierden importes. Casos probados: 0.00, 0.01, 0.40, 0.99, 1.00, 1.01. Pendiente de negocio: el residuo perdonado queda en el balance del cliente aunque la factura figure en 0.
+
+## Autorizacion de borrado y anulacion
+
+- `GET /recibos_ingresos/revertir/:tipo/:id` (anulacion; el FE usa `revertir/by_id/:id` desde la lista de recibos) exige `recibo_ingreso_revertir_recibo` (accion definida en seedConstantes). Riesgo de despliegue: los roles que anulan hoy deben tener esa accion; antes bastaba la sesion.
+- `DELETE /recibos_ingresos/:id` exige `recibo_ingreso_destroy` y un recibo con detalles (efecto financiero) responde `409` indicando la anulacion, en lugar de borrar sin revertir saldos. El FE no usa este endpoint. Un recibo sin detalles se sigue pudiendo borrar con el permiso.

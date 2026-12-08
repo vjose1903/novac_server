@@ -1,5 +1,5 @@
 class RecibosIngresosController < ApplicationController
-  before_action :autorizar_cobro!, only: [:create, :update]
+  before_action :autorizar_cobro!, only: [:create, :update, :destroy, :revertirRecibos]
   before_action :set_recibos_ingreso, only: [:show, :update, :destroy]
 
 
@@ -48,7 +48,16 @@ class RecibosIngresosController < ApplicationController
 
 
   # DELETE /recibos_ingresos/1
+  # Un recibo con detalles tiene efecto financiero (balances de facturas y cliente): borrarlo sin revertir dejaria los saldos
+  # inconsistentes. Se rechaza con 409 y se indica la anulacion (revertir), que si restaura los saldos bajo lock.
   def destroy
+    if @recibos_ingreso.detalle_recibos.exists?
+      resultado = Response.new
+      resultado.add_msg('El recibo tiene efecto financiero y no se puede borrar: anúlelo para revertir los balances.')
+      resultado.set_status(HTTP_STATUS_CODE[:conflict])
+      return resultado.send_response self
+    end
+
     resultado = borrar_entidad(@recibos_ingreso)
     resultado.send_response self
   end
@@ -58,7 +67,11 @@ class RecibosIngresosController < ApplicationController
   # Un permiso por accion, como en el resto del sistema (seedConstantes: permiso `recibo_ingreso` + accion create/update).
   # POST => recibo_ingreso_create, PUT/PATCH => recibo_ingreso_update. No existe un permiso especifico para mora personalizada
   # y no se inventa uno: quien puede cobrar puede usarla.
-  PERMISO_POR_ACCION = { 'create' => 'recibo_ingreso_create', 'update' => 'recibo_ingreso_update' }.freeze
+  # destroy => recibo_ingreso_destroy y revertirRecibos (anulacion) => recibo_ingreso_revertir_recibo (acciones definidas en seedConstantes).
+  PERMISO_POR_ACCION = {
+    'create' => 'recibo_ingreso_create', 'update' => 'recibo_ingreso_update', 'destroy' => 'recibo_ingreso_destroy',
+    'revertirRecibos' => 'recibo_ingreso_revertir_recibo'
+  }.freeze
 
   def autorizar_cobro!
     usuario = current_user
