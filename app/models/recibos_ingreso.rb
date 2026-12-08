@@ -27,6 +27,8 @@ class RecibosIngreso < ApplicationRecord
   def self.create_update_recibo(params, is_save=false)
     res                            = Response.new
     RecibosIngreso.transaction do
+      # Orden de locks único: clientes -> facturas (por id) -> secuencia. Los balances se re-leen bajo lock.
+      bloquear_para_cobro(params)
 
 			recibo                       = RecibosIngreso.where(:id => params[:id]).first_or_initialize
 
@@ -101,6 +103,20 @@ class RecibosIngreso < ApplicationRecord
     end
 
     return res
+  end
+
+  # Bloquea (SELECT ... FOR UPDATE) los clientes y las facturas involucradas, siempre en el mismo orden
+  # (cliente primero, como delete_documentos; luego facturas ordenadas por id, luego la secuencia del recibo)
+  # para evitar doble aplicación y deadlocks entre cobros concurrentes.
+  def self.bloquear_para_cobro(params)
+    detalles     = Array(params[:detalle_recibos]).select { |detalle| detalle.respond_to?(:[]) && !detalle.is_a?(String) }
+    factura_ids  = detalles.map { |detalle| detalle[:cabecera_factura_id] }.reject(&:blank?).map(&:to_i).uniq.sort
+    clientes_ids = CabeceraFactura.where(id: factura_ids).pluck(:cliente_id)
+    clientes_ids = (clientes_ids + [params[:cliente_id]]).reject(&:blank?).map(&:to_i).uniq.sort
+
+    Cliente.where(id: clientes_ids).order(:id).lock.pluck(:id)
+    CabeceraFactura.where(id: factura_ids).order(:id).lock.pluck(:id)
+    SecuenciaFactura.where(tipo_factura_id: 17).order(:id).lock.pluck(:id)
   end
 
   # =========================================================================================================================================================

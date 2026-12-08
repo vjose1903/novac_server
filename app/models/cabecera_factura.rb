@@ -1589,10 +1589,12 @@ class CabeceraFactura < ApplicationRecord
         res.set_status(HTTP_STATUS_CODE[:conflict])
         raise ActiveRecord::Rollback
       end
-      newBalance                          = factura_a_pagar['balance'] - recibo['deposito']
-      is_pago_total                       = is_pago_total ? is_pago_total : newBalance < 1 || recibo['deposito'] == factura_a_pagar['balance']
+      deposito                            = DetalleRecibo.monto_decimal(recibo['deposito']) || BigDecimal('0')
+      balance_actual                      = BigDecimal((factura_a_pagar['balance'] || 0).to_s)
+      newBalance                          = (balance_actual - deposito).round(2)
+      is_pago_total                       = is_pago_total ? is_pago_total : newBalance < 1 || deposito == balance_actual
 
-      factura_a_pagar.balance             = newBalance >= 1 ? newBalance : 0
+      factura_a_pagar.balance             = newBalance >= 1 ? newBalance.to_f : 0
       factura_a_pagar.pagada              = true           if is_pago_total
       factura_a_pagar.fecha_completada    = DateTime.now   if is_pago_total
 
@@ -1696,22 +1698,25 @@ class CabeceraFactura < ApplicationRecord
   end
 
   # =====================================================================================================================
+  # Debe llamarse dentro de una transacción: re-lee el balance bajo lock (FOR UPDATE) y rechaza capital > balance.
   def self.calculateNextBalanceFactura(id, monto_recibido)
     res = Response.new
 
-      factura = CabeceraFactura.find_by(id: id)
-      unless factura&.disponible_para_recibo?
-        return set_error_response(res, 'La factura ya no está disponible para recibir pagos.')
-      end
+    factura = CabeceraFactura.lock.find_by(id: id)
+    unless factura&.disponible_para_recibo?
+      return set_error_response(res, 'La factura ya no está disponible para recibir pagos.')
+    end
 
-      balance                     = factura.balance
+    deposito = DetalleRecibo.monto_decimal(monto_recibido)
+    return set_error_response(res, 'El depósito del recibo debe ser un número válido.') if deposito.nil?
+    return set_error_response(res, 'El depósito del recibo no puede ser negativo.') if deposito.negative?
 
-      if monto_recibido.to_f > balance
-        res.set_data({ :balance => 0, :balance_anterior => balance, :devolucion => (monto_recibido.to_f - balance), :factura => factura})
-      else
-        sumatoria = (balance - monto_recibido.to_f).to_d.truncate(2).to_f
-        res.set_data({ :balance => sumatoria, :balance_anterior => balance, :devolucion => 0, :factura => factura})
-      end
+    balance = BigDecimal((factura.balance || 0).to_s)
+    if deposito > balance
+      return set_error_response(res, "El depósito (#{format('%.2f', deposito)}) es mayor que el balance pendiente de la factura (#{format('%.2f', balance)}).")
+    end
+
+    res.set_data({ :balance => (balance - deposito).round(2).to_f, :balance_anterior => factura.balance, :devolucion => 0, :factura => factura })
 
     return res
   end

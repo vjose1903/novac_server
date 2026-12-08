@@ -9,7 +9,15 @@ class DetalleRecibo < ApplicationRecord
 
     detalle_recibo                              = DetalleRecibo.where(:id => params[:id]).first_or_initialize
 
-    res_valid                                   = CabeceraFactura.calculateNextBalanceFactura(params[:cabecera_factura_id], params[:deposito])
+    res_montos                                  = validar_montos(params)
+    unless res_montos.status_valid
+      res.add_msgs(res_montos.get_msgs)
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    deposito, mora                              = res_montos.get_data.values_at(:deposito, :mora)
+
+    res_valid                                   = CabeceraFactura.calculateNextBalanceFactura(params[:cabecera_factura_id], deposito)
     calculo_cabecera                            = res_valid.get_data
 
     if res_valid.status_valid
@@ -18,8 +26,8 @@ class DetalleRecibo < ApplicationRecord
       detalle_recibo.is_ultimo                  = true
       detalle_recibo.pago_total                 = params[:pago_total]
       detalle_recibo.cabecera_factura_id        = params[:cabecera_factura_id]
-      detalle_recibo.deposito                   = params[:deposito]
-      detalle_recibo.mora                       = params[:mora]
+      detalle_recibo.deposito                   = deposito.to_f
+      detalle_recibo.mora                       = mora.to_f
       detalle_recibo.descripcion                = params[:descripcion]
       detalle_recibo.pago_a_tiempo              = params[:pago_a_tiempo]
 
@@ -27,9 +35,9 @@ class DetalleRecibo < ApplicationRecord
 
       detalle_recibo.errors.delete(:recibos_ingreso) if !is_save
 
-      res_valid                                 = detalle_recibo.ajustarBalanceCliente(params)
+      res_valid                                 = detalle_recibo.ajustarBalanceCliente(deposito)
       res_valid                                 = detalle_recibo.set_last_recibo_no_ultimo                         if res_valid.status_valid
-      res_valid                                 = CabeceraFactura.payFactura(params[:cabecera_factura_id], params, for_receipt: true) if res_valid.status_valid
+      res_valid                                 = CabeceraFactura.payFactura(params[:cabecera_factura_id], { 'deposito' => deposito }, for_receipt: true) if res_valid.status_valid
 
       if res_valid.status_valid && detalle_recibo.errors.empty? && (!is_save || (is_save && detalle_recibo.save!))
         res.set_data({:devolucion => {:monto => calculo_cabecera[:devolucion], :numero_comprobante => calculo_cabecera[:factura]['numero_comprobante'], :factura_id => calculo_cabecera[:factura]['id'] }, :detalle => detalle_recibo})
@@ -45,6 +53,38 @@ class DetalleRecibo < ApplicationRecord
     end
     return res
     raise ActiveRecord::Rollback if !detalle_recibo.errors.empty? || !res.status_valid
+  end
+
+  #  --------------------------------------------------------------------------------------------------------------------------------
+
+  # Convierte a BigDecimal redondeado half-up a 2 decimales. nil si es nulo, vacío, no numérico o no finito.
+  def self.monto_decimal(value)
+    return nil if value.nil? || value.to_s.strip.empty?
+
+    decimal = value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s.delete(',').strip)
+    decimal.finite? ? decimal.round(2, BigDecimal::ROUND_HALF_UP) : nil
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  # deposito y mora: obligatorios, numéricos, finitos y no negativos (el balance se valida bajo lock en calculateNextBalanceFactura).
+  def self.validar_montos(params)
+    res      = Response.new
+    deposito = monto_decimal(params[:deposito])
+    mora     = monto_decimal(params[:mora])
+
+    res.add_msg('El depósito del recibo debe ser un número válido.') if deposito.nil?
+    res.add_msg('La mora del recibo debe ser un número válido.')     if mora.nil?
+    res.add_msg('El depósito del recibo no puede ser negativo.')     if deposito&.negative?
+    res.add_msg('La mora del recibo no puede ser negativa.')         if mora&.negative?
+    res.add_msg('El depósito del recibo debe ser mayor a 0 cuando no se paga mora.') if deposito&.zero? && mora&.zero?
+
+    if res.get_msgs.empty?
+      res.set_data({ deposito: deposito, mora: mora })
+    else
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    end
+    res
   end
 
   #  --------------------------------------------------------------------------------------------------------------------------------
@@ -77,11 +117,11 @@ class DetalleRecibo < ApplicationRecord
   end
   #  --------------------------------------------------------------------------------------------------------------------------------
 
-  def ajustarBalanceCliente(params)
+  def ajustarBalanceCliente(deposito)
     res = Response.new
 
     cabecera_factura = self.cabecera_factura
-    resultCliente    = Cliente.calculate_balance_cliente(cabecera_factura.cliente_id, params[:deposito], "-", true)
+    resultCliente    = Cliente.calculate_balance_cliente(cabecera_factura.cliente_id, deposito, "-", true)
 
     unless resultCliente.status_valid
       res.add_msg(resultCliente.get_msgs.to_a)

@@ -243,8 +243,10 @@ class Cliente < ApplicationRecord
   end
 
   def self.nuevo_balance_cliente(balance, totalFactura, operacion)
-    new_balance = operacion == '-' ? balance - totalFactura.to_f : balance + totalFactura.to_f
-    new_balance.to_d.truncate(2).to_f
+    actual = BigDecimal(balance.to_s)
+    monto  = BigDecimal(totalFactura.to_s.presence || '0')
+    nuevo  = operacion == '-' ? actual - monto : actual + monto
+    nuevo.truncate(2).to_f
   end
 
   private
