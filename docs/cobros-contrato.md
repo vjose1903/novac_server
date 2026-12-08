@@ -55,7 +55,7 @@ El frontend es una app Electron con actualizacion gradual y el backend rechaza c
 1. Publicar primero (o de forma coordinada) el frontend nuevo: un backend viejo ignora los campos extra, asi que un frontend nuevo contra un backend viejo funciona.
 2. Activar el backend nuevo cuando los equipos esten actualizados. Los equipos sin actualizar no podran cobrar tras activar el backend nuevo.
 
-Rollback: revertir el backend restaura el comportamiento anterior y el frontend nuevo sigue funcionando (el backend viejo ignora los campos extra). Revertir solo el frontend con el backend nuevo activo bloquea los cobros. Ademas, `updateSecuencias` ahora incrementa la secuencia por `tipo_factura_id` (antes por `id` de la fila) y bajo lock; verificar en cada base que `secuencia_facturas.id` y `tipo_factura_id` coincidan para el recibo (17), conduce (15) y produccion (16) antes de desplegar.
+Rollback: revertir solo el backend permite cobrar con el frontend nuevo (el backend viejo ignora los campos extra y no valida la mora), pero NO es valido para operar: anular recibos con mora con el backend viejo infla el balance del cliente. Ver `docs/despliegue-mora.md`. Revertir solo el frontend con el backend nuevo activo bloquea los cobros. Ademas, `updateSecuencias` ahora incrementa la secuencia por `tipo_factura_id` (antes por `id` de la fila) y bajo lock; verificar en cada base que `secuencia_facturas.id` y `tipo_factura_id` coincidan para el recibo (17), conduce (15) y produccion (16) antes de desplegar.
 
 ## Reporte de cuentas por cobrar con mora
 
