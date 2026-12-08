@@ -56,3 +56,11 @@ El frontend es una app Electron con actualizacion gradual y el backend rechaza c
 2. Activar el backend nuevo cuando los equipos esten actualizados. Los equipos sin actualizar no podran cobrar tras activar el backend nuevo.
 
 Rollback: revertir el backend restaura el comportamiento anterior y el frontend nuevo sigue funcionando (el backend viejo ignora los campos extra). Revertir solo el frontend con el backend nuevo activo bloquea los cobros. Ademas, `updateSecuencias` ahora incrementa la secuencia por `tipo_factura_id` (antes por `id` de la fila) y bajo lock; verificar en cada base que `secuencia_facturas.id` y `tipo_factura_id` coincidan para el recibo (17), conduce (15) y produccion (16) antes de desplegar.
+
+## Reporte de cuentas por cobrar con mora
+
+`GET custom/cuentas_cobrar` con `tipo` por_cliente e `include_mora` calcula la mora por factura con `MoraCalculator` (BigDecimal) usando el balance actual, `fecha_vencimiento`, los pagos (`detalle_recibos` con id de recibo) y la fecha de hoy del servidor. Respuesta: por factura `total_mora` y `total_calculado`; totales `mora` y `total_general` (suma de las filas). Facturas con balance 0, vencimiento nulo/invalido o sin pagos no generan mora ni error.
+
+- `porcentaje_mora`: 0, 1, 1.5 o 2 (defecto 2); otro valor => 409 `porcentaje_mora_invalido`. Es un parametro del reporte, no una configuracion de empresa.
+- Solo `por_cliente` calcula mora. `usa_mora` vive en Firebase y el backend no la lee: el FE no pide mora si esta desactivada.
+- Limitacion conocida: el reporte filtra por fecha de emision y usa el balance actual (no reconstruye el balance a la fecha `hasta`); el subtitulo declara "Mora X% calculada al <hoy> con el balance actual".

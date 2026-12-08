@@ -3,6 +3,35 @@ module Reportes
     module CuentasCobrar
       extend self
 
+      PORCENTAJE_MORA_DEFECTO = BigDecimal('2')
+
+      # Valida porcentaje_mora solo cuando el reporte calcula mora (por_cliente con include_mora).
+      # Devuelve nil si es válido o un Response 409 controlado.
+      def validar_mora_cxc(params)
+        return nil unless calcula_mora?(params)
+
+        return nil if porcentaje_mora_cxc(params)
+
+        Response.new.tap do |res|
+          res.add_msg('El porcentaje de mora no es válido (permitidos: 0, 1, 1.5 y 2).')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          res.set_data({ codigo: 'porcentaje_mora_invalido' })
+        end
+      end
+
+      def calcula_mora?(params)
+        params[:tipo] == Report::CxC.por_cliente && !params[:include_mora].nil? && params[:include_mora].to_s.to_boolean
+      end
+
+      # Porcentaje mensual del reporte: ausente => 2; fuera de PORCENTAJES_PERMITIDOS => nil.
+      def porcentaje_mora_cxc(params)
+        raw = params[:porcentaje_mora]
+        return PORCENTAJE_MORA_DEFECTO if raw.nil? || raw.to_s.strip.empty?
+
+        porcentaje = DetalleRecibo.monto_decimal(raw)
+        porcentaje && CobroValidator::PORCENTAJES_PERMITIDOS.include?(porcentaje) ? porcentaje : nil
+      end
+
       def get_cuentas_cobrar(params)
         current_user = get_current_user
         has_permiso_pre_venta = current_user.verificateHasPermiso('pre_venta').status_valid
@@ -10,7 +39,11 @@ module Reportes
         tipo = params[:tipo]
         cliente_id = params[:cliente_id]
         include_pagadas = params[:include_pagadas].nil? ? false : params[:include_pagadas].to_boolean
-        include_mora = params[:include_mora].nil? ? false : params[:include_mora].to_boolean
+        # La mora solo se calcula en por_cliente (es el único tipo que expone fecha_vencimiento y pagos por factura).
+        calcular_mora = calcula_mora?(params)
+        porcentaje_mora = calcular_mora ? porcentaje_mora_cxc(params) : nil
+        raise ArgumentError, 'porcentaje_mora inválido' if calcular_mora && porcentaje_mora.nil?
+        fecha_calculo_mora = Date.current
         desde = params[:desde]
         hasta = params[:hasta] || params[:desde]
         antiguedad_columns = parse_antiguedad_columns(params)
@@ -49,7 +82,7 @@ module Reportes
 
         joins_ = 'INNER JOIN clientes ON cabecera_facturas.cliente_id = clientes.id'
 
-        if include_mora
+        if calcular_mora
           joins_ += <<-SQL
             LEFT JOIN (
               SELECT
@@ -77,7 +110,7 @@ module Reportes
         when Report::CxC.detallado
           'cabecera_facturas.id, clientes.id, clientes.nombre, clientes.apellido'
         when Report::CxC.por_cliente
-          include_mora ? 'cabecera_facturas.id, clientes.id, clientes.nombre, clientes.apellido, pagos_agrupados.pagos_array' :
+          calcular_mora ? 'cabecera_facturas.id, clientes.id, clientes.nombre, clientes.apellido, pagos_agrupados.pagos_array' :
             'cabecera_facturas.id, clientes.id, clientes.nombre, clientes.apellido'
         else
           ''
@@ -98,6 +131,8 @@ module Reportes
 
         total_facturado = 0
         total_pendiente = 0
+        total_mora = BigDecimal('0')
+        total_general = BigDecimal('0')
 
         cuentas = facturas.map do |cf|
           cabeza = cf.attributes
@@ -110,6 +145,13 @@ module Reportes
           end
           cabeza = sustituir_monto(cabeza, antiguedad_columns) if tipo == Report::CxC.detallado
           cabeza['pagos'] = (cabeza['pagos'] || []).reject(&:nil?)
+          if calcular_mora
+            mora, calculado = mora_factura(cabeza, porcentaje_mora, fecha_calculo_mora)
+            cabeza['total_mora'] = mora.to_f
+            cabeza['total_calculado'] = calculado.to_f
+            total_mora += mora
+            total_general += calculado
+          end
           cabeza
         end
 
@@ -118,14 +160,32 @@ module Reportes
         sub_titulo = cliente_id.present? ? "Cliente: #{Reportes::Shared::CommonHelpers.buscar_cliente({ cliente_id: cliente_id }.with_indifferent_access, ['nombre'])['nombre']}, " : ''
         sub_titulo += "Desde: #{formatearFecha(params['desde'], TipoFecha.sin_hora)}, Hasta: #{formatearFecha(params['hasta'], TipoFecha.sin_hora)}"
 
+        if calcular_mora
+          sub_titulo += ", Mora #{porcentaje_mora.to_s('F').sub(/\.0\z/, '')}% calculada al #{fecha_calculo_mora.strftime('%d/%m/%Y')} con el balance actual"
+        end
+
+        totalizacion = { bruto: 0, descuento: 0, itbis: 0, total: total_pendiente, devuelto: 0, facturado: total_facturado }
+        totalizacion.merge!(mora: total_mora.round(2).to_f, total_general: total_general.round(2).to_f) if calcular_mora
+
         {
           body: cuentas,
-          totalizacion: { bruto: 0, descuento: 0, itbis: 0, total: total_pendiente, devuelto: 0, facturado: total_facturado },
+          totalizacion: totalizacion,
           sub_t: sub_titulo
         }
       end
 
       alias call get_cuentas_cobrar
+
+      # Mora de una factura del reporte con el calculador autoritativo (BigDecimal). Devuelve [mora, balance + mora].
+      # Balance <= 0, vencimiento nulo/inválido, pagos nulos o fechas inválidas no generan mora ni excepción.
+      def mora_factura(cabeza, porcentaje, fecha_calculo)
+        balance = DetalleRecibo.monto_decimal(cabeza['total_pendiente']) || BigDecimal('0')
+        mora = MoraCalculator.call(
+          balance: balance, fecha_vencimiento: cabeza['fecha_vencimiento'], porcentaje: porcentaje,
+          pagos: cabeza['pagos'], fecha_calculo: fecha_calculo
+        ).mora
+        [mora, (balance + mora).round(2, BigDecimal::ROUND_HALF_UP)]
+      end
 
       def sustituir_monto(detalle, columnas_antiguedad = nil)
         columnas_antiguedad ||= antiguedad_bucket_keys
