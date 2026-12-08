@@ -1,0 +1,1163 @@
+{
+  "version": 1,
+  "descripcion": "Vectores comunes de paridad FE/BE del calculador de mora. Montos como string con 2 decimales.",
+  "casos": [
+    {
+      "id": "T28_caso_real_E320000021976",
+      "descripcion": "Caso real: abono 121,400 el 19/11 antes del vencimiento 02/12; base=vencimiento, 6 dias, mes 31",
+      "entrada": {
+        "balance": 49350.0,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-11-19",
+            "deposito": 121400,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "191.03",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "191.03",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T01_no_vencida_sin_pagos",
+      "descripcion": "No vencida sin pagos",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-20",
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T02_no_vencida_con_abono",
+      "descripcion": "No vencida con abono",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-01",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-20",
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T03_vencida_sin_pagos",
+      "descripcion": "Vencida sin pagos desde el vencimiento",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-11-28",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "322.58",
+        "fecha_base": "2026-11-28",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "322.58",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T04_abono_previo_vencimiento",
+      "descripcion": "Abono previo al vencimiento: base=vencimiento",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-11-20",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "193.55",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "193.55",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T05_abono_dia_vencimiento",
+      "descripcion": "Abono el dia del vencimiento: base=vencimiento",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-02",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "193.55",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "193.55",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T06_abono_posterior",
+      "descripcion": "Abono posterior al vencimiento: base=fecha equivalente",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-11-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-03",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "161.29",
+        "fecha_base": "2026-12-03",
+        "dias_retraso": 5,
+        "dias_mes": 31,
+        "mora_generada": "161.29",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T07_multiples_abonos",
+      "descripcion": "Multiples abonos: base el ultimo abono a capital, sin importar orden del arreglo",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-11-10",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 3,
+            "fecha_equivalente": "2026-12-05",
+            "deposito": 500,
+            "mora": 0
+          },
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-11-15",
+            "deposito": 500,
+            "mora": 0
+          },
+          {
+            "id": 2,
+            "fecha_equivalente": "2026-11-25",
+            "deposito": 500,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "96.77",
+        "fecha_base": "2026-12-05",
+        "dias_retraso": 3,
+        "dias_mes": 31,
+        "mora_generada": "96.77",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T08_solo_mora_no_reinicia",
+      "descripcion": "Pago solo de mora no reinicia la base",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-05",
+            "deposito": 0,
+            "mora": 100
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "200.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "300.00",
+        "abonos_a_mora": "100.00"
+      }
+    },
+    {
+      "id": "T09_mora_500_abono_200",
+      "descripcion": "Mora generada 500, abono a mora 200 => 300",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 200
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "300.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "200.00"
+      }
+    },
+    {
+      "id": "T10_mora_500_abono_500",
+      "descripcion": "Mora generada 500, abono 500 => 0",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 500
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "500.00"
+      }
+    },
+    {
+      "id": "T11_mora_500_abono_700",
+      "descripcion": "Abono mayor que la mora => 0 (nunca negativa)",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 700
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "700.00"
+      }
+    },
+    {
+      "id": "T12_pct_cero_con_abonos",
+      "descripcion": "Porcentaje 0 con abonos a mora => 0",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 0,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 200
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "200.00"
+      }
+    },
+    {
+      "id": "T13_balance_cero",
+      "descripcion": "Balance 0 => 0 sin excepcion",
+      "entrada": {
+        "balance": 0,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 200
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "200.00"
+      }
+    },
+    {
+      "id": "T13b_balance_negativo",
+      "descripcion": "Balance negativo => 0",
+      "entrada": {
+        "balance": -10,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T14_cambio_pct_2_a_1",
+      "descripcion": "Abono pagado cuando la mora era 500 al 2%; ahora al 1% genera 250 y se descuenta el importe real 200 => 50",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 1,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 200
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "50.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "250.00",
+        "abonos_a_mora": "200.00"
+      }
+    },
+    {
+      "id": "T16_mora_deshabilitada",
+      "descripcion": "usa_mora=false => 0",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [],
+        "usa_mora": false
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T17_febrero_28",
+      "descripcion": "Febrero 2027 (28 dias)",
+      "entrada": {
+        "balance": 28000,
+        "fecha_vencimiento": "2027-02-01",
+        "porcentaje": 2,
+        "fecha_calculo": "2027-02-15",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "280.00",
+        "fecha_base": "2027-02-01",
+        "dias_retraso": 14,
+        "dias_mes": 28,
+        "mora_generada": "280.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T18_febrero_bisiesto_29",
+      "descripcion": "Febrero 2028 bisiesto (29 dias)",
+      "entrada": {
+        "balance": 29000,
+        "fecha_vencimiento": "2028-02-01",
+        "porcentaje": 2,
+        "fecha_calculo": "2028-02-15",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "280.00",
+        "fecha_base": "2028-02-01",
+        "dias_retraso": 14,
+        "dias_mes": 29,
+        "mora_generada": "280.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T19_mes_30",
+      "descripcion": "Noviembre (30 dias)",
+      "entrada": {
+        "balance": 30000,
+        "fecha_vencimiento": "2026-11-10",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-11-20",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "200.00",
+        "fecha_base": "2026-11-10",
+        "dias_retraso": 10,
+        "dias_mes": 30,
+        "mora_generada": "200.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T20_mes_31",
+      "descripcion": "Diciembre (31 dias)",
+      "entrada": {
+        "balance": 31000,
+        "fecha_vencimiento": "2026-12-01",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-11",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "200.00",
+        "fecha_base": "2026-12-01",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "200.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T21_atraso_cruza_meses",
+      "descripcion": "Atraso que cruza meses: divisor del mes de la fecha de calculo, dias totales",
+      "entrada": {
+        "balance": 31000,
+        "fecha_vencimiento": "2026-10-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "980.00",
+        "fecha_base": "2026-10-20",
+        "dias_retraso": 49,
+        "dias_mes": 31,
+        "mora_generada": "980.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T22_base_futura",
+      "descripcion": "Fecha equivalente del abono futura respecto al calculo => sin mora",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-11-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-10",
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T23_vencimiento_nulo",
+      "descripcion": "Vencimiento nulo => sin mora, sin excepcion",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": null,
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T23b_vencimiento_null_json",
+      "descripcion": "Vencimiento null => sin mora",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": null,
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-01",
+            "deposito": 100,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": null,
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T24_fecha_invalida",
+      "descripcion": "Fecha invalida => sin mora controlada",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-13-45",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": null,
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T24b_fecha_texto",
+      "descripcion": "Fecha texto basura => sin mora",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "no-es-fecha",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": null,
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T25_pagos_nulo",
+      "descripcion": "pagos nulo",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": null
+      },
+      "esperado": {
+        "mora": "193.55",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "193.55",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T26_pagos_vacio",
+      "descripcion": "pagos vacio",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "193.55",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "193.55",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T27_misma_fecha_mora_despues_de_capital",
+      "descripcion": "Misma fecha: pago solo-mora con id mayor que el capital cuenta",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-11-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 5,
+            "fecha_equivalente": "2026-12-02",
+            "deposito": 100,
+            "mora": 0
+          },
+          {
+            "id": 6,
+            "fecha_equivalente": "2026-12-02",
+            "deposito": 0,
+            "mora": 40
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "460.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "40.00"
+      }
+    },
+    {
+      "id": "T27b_misma_fecha_mora_antes_de_capital",
+      "descripcion": "Misma fecha: pago solo-mora con id menor que el capital no cuenta (aunque venga despues en el arreglo)",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-11-20",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 6,
+            "fecha_equivalente": "2026-12-02",
+            "deposito": 100,
+            "mora": 0
+          },
+          {
+            "id": 5,
+            "fecha_equivalente": "2026-12-02",
+            "deposito": 0,
+            "mora": 40
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "500.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T44_pago_dia_vencimiento_mismo_dia",
+      "descripcion": "Pago el dia del vencimiento y calculo el mismo dia => 0",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-08",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-08",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-08",
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T44b_calculo_igual_vencimiento",
+      "descripcion": "Calculo = vencimiento => 0",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-08",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-08",
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T45_zona_horaria_iso_con_offset",
+      "descripcion": "Fechas ISO con hora/offset se toman por fecha calendario",
+      "entrada": {
+        "balance": 49350,
+        "fecha_vencimiento": "2026-12-02T00:00:00.000-04:00",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08T00:00:00.000-04:00",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-11-19T23:59:59.000-04:00",
+            "deposito": 121400,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "191.03",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "191.03",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T46_solo_mora_luego_capital",
+      "descripcion": "Pago solo-mora seguido de capital: el abono a mora anterior no se descuenta otra vez",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-01",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-16",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-05",
+            "deposito": 0,
+            "mora": 100
+          },
+          {
+            "id": 2,
+            "fecha_equivalente": "2026-12-06",
+            "deposito": 1000,
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "500.00",
+        "fecha_base": "2026-12-06",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T46b_solo_mora_antes_de_vencimiento",
+      "descripcion": "Solo-mora anterior a la fecha base no cuenta",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-11-25",
+            "deposito": 0,
+            "mora": 100
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "500.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "500.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "T47_cambio_pct_abonos_mayores",
+      "descripcion": "Cambio de pct con abonos > mora => 0",
+      "entrada": {
+        "balance": 77500,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 1,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-10",
+            "deposito": 0,
+            "mora": 400
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 10,
+        "dias_mes": 31,
+        "mora_generada": "250.00",
+        "abonos_a_mora": "400.00"
+      }
+    },
+    {
+      "id": "T48_capital_con_mora_en_mismo_pago",
+      "descripcion": "Pago con capital y mora cuenta como abono a capital (reinicia base, sin descuento de mora)",
+      "entrada": {
+        "balance": 50000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-12",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-05",
+            "deposito": 1000,
+            "mora": 300
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "225.81",
+        "fecha_base": "2026-12-05",
+        "dias_retraso": 7,
+        "dias_mes": 31,
+        "mora_generada": "225.81",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "R01_redondeo_half_up",
+      "descripcion": "Redondeo half-up exacto: 10*1.5%*1/30 = 0.005 => 0.01",
+      "entrada": {
+        "balance": 10,
+        "fecha_vencimiento": "2026-11-10",
+        "porcentaje": 1.5,
+        "fecha_calculo": "2026-11-11",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.01",
+        "fecha_base": "2026-11-10",
+        "dias_retraso": 1,
+        "dias_mes": 30,
+        "mora_generada": "0.01",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "R02_montos_como_texto",
+      "descripcion": "balance y montos como texto con separador de miles",
+      "entrada": {
+        "balance": "49,350.00",
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": "2",
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-04",
+            "deposito": "0.00",
+            "mora": "50.00"
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "141.03",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "191.03",
+        "abonos_a_mora": "50.00"
+      }
+    },
+    {
+      "id": "R03_pct_1_5",
+      "descripcion": "pct 1.5",
+      "entrada": {
+        "balance": 100000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 1.5,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "290.32",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "290.32",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "R04_mismo_dia_vencimiento_y_calculo_con_abono_mora",
+      "descripcion": "Sin dias de retraso, abono a mora no genera negativo",
+      "entrada": {
+        "balance": 1000,
+        "fecha_vencimiento": "2026-12-08",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-08",
+            "deposito": 0,
+            "mora": 10
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-08",
+        "dias_retraso": 0,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "10.00"
+      }
+    },
+    {
+      "id": "N01_balance_nan",
+      "descripcion": "balance NaN => 0",
+      "entrada": {
+        "balance": "NaN",
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "N02_balance_infinity",
+      "descripcion": "balance Infinity => 0",
+      "entrada": {
+        "balance": "Infinity",
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "N03_pct_infinity",
+      "descripcion": "pct Infinity => 0",
+      "entrada": {
+        "balance": 1000,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": "Infinity",
+        "fecha_calculo": "2026-12-08",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "N04_deposito_infinity_no_cuenta_como_capital",
+      "descripcion": "deposito Infinity => invalido (0), no reinicia base",
+      "entrada": {
+        "balance": 49350,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-05",
+            "deposito": "Infinity",
+            "mora": 0
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "191.03",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "191.03",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "N05_mora_nan_e_infinity_se_ignoran",
+      "descripcion": "mora NaN/Infinity => 0",
+      "entrada": {
+        "balance": 49350,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-12-08",
+        "pagos": [
+          {
+            "id": 1,
+            "fecha_equivalente": "2026-12-05",
+            "deposito": 0,
+            "mora": "NaN"
+          },
+          {
+            "id": 2,
+            "fecha_equivalente": "2026-12-06",
+            "deposito": 0,
+            "mora": "Infinity"
+          }
+        ]
+      },
+      "esperado": {
+        "mora": "191.03",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 6,
+        "dias_mes": 31,
+        "mora_generada": "191.03",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "N06_fecha_calculo_invalida",
+      "descripcion": "fecha_calculo explicita invalida => sin mora (no cae a hoy)",
+      "entrada": {
+        "balance": 49350,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "2026-02-30",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 0,
+        "dias_mes": 0,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    },
+    {
+      "id": "N07_fecha_calculo_vacia",
+      "descripcion": "fecha_calculo vacia => sin mora controlada",
+      "entrada": {
+        "balance": 49350,
+        "fecha_vencimiento": "2026-12-02",
+        "porcentaje": 2,
+        "fecha_calculo": "",
+        "pagos": []
+      },
+      "esperado": {
+        "mora": "0.00",
+        "fecha_base": "2026-12-02",
+        "dias_retraso": 0,
+        "dias_mes": 0,
+        "mora_generada": "0.00",
+        "abonos_a_mora": "0.00"
+      }
+    }
+  ]
+}
