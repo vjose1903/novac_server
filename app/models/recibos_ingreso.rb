@@ -26,6 +26,10 @@ class RecibosIngreso < ApplicationRecord
   # =========================================================================================================================================================
   def self.create_update_recibo(params, is_save=false)
     res                            = Response.new
+    # Estructura del cuerpo e ids enteros estrictos, antes de bloquear nada.
+    error_contrato                 = CobroValidator.preparar(params)
+    return error_contrato if error_contrato
+
     RecibosIngreso.transaction do
       # Orden de locks único: clientes -> facturas (por id) -> secuencia. Los balances se re-leen bajo lock.
       bloquear_para_cobro(params)
@@ -49,6 +53,10 @@ class RecibosIngreso < ApplicationRecord
         res.set_status(HTTP_STATUS_CODE[:conflict])
         return res
       end
+      # El servidor es la autoridad del cobro: valida contrato, balances, mora y totales bajo los locks, sin escribir nada.
+      res_cobro                    = CobroValidator.call(params)
+      return res_cobro unless res_cobro.status_valid
+
       recibo.forma_pago            = MetodoDePago.resumen(pagos)
       recibo.tipo_factura_id       = params[:tipo_factura_id]
       recibo.estado                = params[:estado]
@@ -102,6 +110,11 @@ class RecibosIngreso < ApplicationRecord
       raise ActiveRecord::Rollback if !recibo.errors.empty? || !res.status_valid
     end
 
+    return res
+  rescue ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout
+    res = Response.new
+    res.add_msg('No se pudo registrar el recibo porque otro proceso está usando las mismas facturas. Intente nuevamente.')
+    res.set_status(HTTP_STATUS_CODE[:conflict])
     return res
   end
 

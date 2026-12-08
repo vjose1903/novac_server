@@ -388,7 +388,8 @@ end
 def updateSecuencias(tipo_secuencia_id)
     res                         = Response.new
 
-    secuenciaBackend            = SecuenciaFactura.find_by_id(tipo_secuencia_id)
+    # La secuencia se lee (find_secuencia) por tipo_factura_id: se incrementa por la misma clave y bajo lock.
+    secuenciaBackend            = SecuenciaFactura.lock.find_by(tipo_factura_id: tipo_secuencia_id)
     actual                      = secuenciaBackend.secuencia
     secuenciaBackend.secuencia  = actual + 1
 

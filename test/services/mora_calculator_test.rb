@@ -81,10 +81,10 @@ class MoraCalculatorTest < ActiveSupport::TestCase
     assert_equal BigDecimal('0'), r.abonos_a_mora
   end
 
-  test 'pagos_desde_detalles toma la fecha equivalente del recibo' do
+  test 'pagos_desde_detalles toma la fecha equivalente y el id del recibo' do
     recibo = Struct.new(:fecha_equivalente).new(Date.new(2026, 12, 5))
-    detalle = Struct.new(:id, :recibos_ingreso, :deposito, :mora).new(9, recibo, 10.5, 2.0)
-    assert_equal [{ id: 9, fecha_equivalente: Date.new(2026, 12, 5), deposito: 10.5, mora: 2.0 }], MoraCalculator.pagos_desde_detalles([detalle])
+    detalle = Struct.new(:id, :recibos_ingreso_id, :recibos_ingreso, :deposito, :mora).new(9, 77, recibo, 10.5, 2.0)
+    assert_equal [{ id: 77, fecha_equivalente: Date.new(2026, 12, 5), deposito: 10.5, mora: 2.0 }], MoraCalculator.pagos_desde_detalles([detalle])
   end
 
   test 'redondeo half-up exacto sin errores binarios' do

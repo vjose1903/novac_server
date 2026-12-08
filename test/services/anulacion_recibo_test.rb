@@ -214,13 +214,14 @@ class AnulacionReciboTest < ActiveSupport::TestCase
     anulacion, cobro = correr_cobro_vs_anulacion
     assert_kind_of Response, anulacion
     assert_kind_of Response, cobro
-    assert cobro.status_valid, cobro.get_msgs.inspect
-    refute_match(/otro proceso/, anulacion.get_msgs.join(' '))
+    refute_match(/otro proceso/, (anulacion.get_msgs + cobro.get_msgs).join(' '))
+    # Exactamente uno se aplica: si la anulación llega primero, el cobro ve un balance distinto al esperado; si el cobro llega primero,
+    # el recibo ya tiene movimientos posteriores y no se anula.
+    assert_equal 1, [anulacion, cobro].count(&:status_valid), [anulacion.get_msgs, cobro.get_msgs].inspect
     if anulacion.status_valid
-      # anulado el recibo (1000/500) y luego cobrado 100/50
-      assert_equal [[99_900.0, 49_950.0], 99_850.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
+      assert_equal 'balance_cambiado', cobro.get_data[:codigo]
+      assert_equal [[100_000.0, 50_000.0], 100_000.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
     else
-      # el cobro llegó primero: el recibo ya tiene movimientos posteriores y se rechaza sin tocar nada
       assert_match(/recibos mas recientes/, anulacion.get_msgs.join(' '))
       assert_equal [[98_900.0, 49_450.0], 98_350.0], [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance]
     end

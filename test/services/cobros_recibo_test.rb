@@ -113,7 +113,7 @@ class CobrosReciboTest < ActiveSupport::TestCase
     assert_equal HTTP_STATUS_CODE[:conflict], perdedor.get_status
   end
 
-  test 'T38b cobros concurrentes sobre facturas en distinto orden no producen deadlock y respetan balances' do
+  test 'T38b cobros concurrentes sobre facturas en distinto orden no producen deadlock ni doble aplicacion' do
     barrera = Queue.new
     ordenes = [[0, 1], [1, 0]]
     resultados = ordenes.map do |orden|
@@ -126,8 +126,12 @@ class CobrosReciboTest < ActiveSupport::TestCase
       end
     end.tap { 2.times { barrera << :go } }.map(&:value)
 
-    assert resultados.all?(&:status_valid), resultados.map(&:get_msgs).inspect
-    assert_equal [800.0, 300.0], @facturas.map { |f| f.reload.balance }
-    assert_equal 600.0, @cliente.reload.balance
+    # Ambos parten del mismo balance visto: solo uno se aplica y el otro recibe una discrepancia controlada (sin deadlock).
+    assert_equal 1, resultados.count(&:status_valid), resultados.map(&:get_msgs).inspect
+    perdedor = resultados.find { |r| !r.status_valid }
+    assert_equal HTTP_STATUS_CODE[:conflict], perdedor.get_status
+    assert_equal 'balance_cambiado', perdedor.get_data[:codigo]
+    assert_equal [900.0, 400.0], @facturas.map { |f| f.reload.balance }
+    assert_equal 800.0, @cliente.reload.balance
   end
 end

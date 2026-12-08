@@ -15,8 +15,8 @@ require 'json'
 #
 # Valores no finitos (NaN/Infinity) o no numéricos se tratan como 0; fecha_calculo explícita inválida => sin mora.
 #
-# Desempate de pagos con la misma fecha: por id. El FE recibe el id del recibo (el serializer lo sobrescribe) y este
-# servicio usa el id del detalle_recibo; ambos crecen con el orden de creación. Se unifica en la Fase 4.
+# Desempate de pagos con la misma fecha: por id del RECIBO (igual que el FE, cuyo serializer expone el id del recibo en
+# cada pago); pagos_desde_detalles ya lo toma de recibos_ingreso_id.
 #
 # Los pagos se pasan como hashes/objetos con fecha_equivalente, deposito, mora e id (desempate determinista).
 # Para registros persistidos usar MoraCalculator.pagos_desde_detalles(detalle_recibos).
@@ -33,10 +33,10 @@ class MoraCalculator
     new(**args).call
   end
 
-  # Convierte detalle_recibos persistidos (con su recibo) al formato de pagos del calculador.
+  # Convierte detalle_recibos persistidos (con su recibo) al formato de pagos del calculador; el id de desempate es el del recibo.
   def self.pagos_desde_detalles(detalles)
     detalles.map do |detalle|
-      { id: detalle.id, fecha_equivalente: detalle.recibos_ingreso&.fecha_equivalente, deposito: detalle.deposito, mora: detalle.mora }
+      { id: detalle.recibos_ingreso_id, fecha_equivalente: detalle.recibos_ingreso&.fecha_equivalente, deposito: detalle.deposito, mora: detalle.mora }
     end
   end
 

@@ -6,10 +6,11 @@ module CobrosHelper
                                telefono: '8090000000', sexo: 'M', fecha_nacimiento: Date.new(1990, 1, 1), provider: 'email', uid: SecureRandom.hex(6), encrypted_password: 'x'))
     @tipo_recibo = TipoFactura.find_by(id: 17) || registrar(TipoFactura.new(id: 17))
     @tipo_factura = TipoFactura.where.not(id: 17).first || registrar(TipoFactura.new(id: next_id(TipoFactura)))
-    @secuencia = SecuenciaFactura.find_by(id: 17) || registrar(SecuenciaFactura.new(id: 17, tipo_factura_id: 17, secuencia: 0))
+    SecuenciaFactura.where(tipo_factura_id: 17).delete_all # BD de pruebas aislada: la secuencia del recibo parte de 0
+    @secuencia = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 1000, tipo_factura_id: 17, secuencia: 0))
     @cliente = registrar(Cliente.new(nombre: 'Cliente', apellido: 'Prueba', telefono: '8090000001', sexo: 'M', direccion: 'x', balance: balance_cliente, limite_credito: 30, maximo_credito: 100_000, vendedor_id: @user.id))
     @facturas = balances_facturas.map do |balance|
-      registrar(CabeceraFactura.new(tipo_factura_id: @tipo_factura.id, user_id: @user.id, cliente_id: @cliente.id, balance: balance, total_factura: balance, estado: true, pagada: false))
+      registrar(CabeceraFactura.new(tipo_factura_id: @tipo_factura.id, user_id: @user.id, cliente_id: @cliente.id, balance: balance, total_factura: balance, estado: true, pagada: false, tipo: 'venta'))
     end
     Thread.current[:current_user] = { id: @user.id }
   end
@@ -26,12 +27,20 @@ module CobrosHelper
     @cobros_ids.each { |modelo, ids| modelo.constantize.where(id: ids).delete_all }
   end
 
-  def payload_recibo(detalles, total: nil)
+  # Arma el recibo con el contrato completo. Por defecto cada detalle viaja como mora personalizada con la mora enviada
+  # como aplicable y el balance actual de la factura como esperado; los tests pueden sobreescribir cualquier campo.
+  def payload_recibo(detalles, total: nil, fecha_calculo: Date.current.iso8601, completar: true)
+    detalles = detalles.map do |d|
+      next d unless completar
+
+      balance = CabeceraFactura.find_by(id: d[:cabecera_factura_id])&.balance
+      { modo_mora: 'personalizada', mora_aplicable: d[:mora], balance_esperado: balance }.merge(d)
+    end
     bruto = detalles.sum { |d| DetalleRecibo.monto_decimal(d[:deposito]) || 0 }
     mora  = detalles.sum { |d| DetalleRecibo.monto_decimal(d[:mora]) || 0 }
     total ||= (bruto + mora).to_f
     { cliente_id: @cliente.id, bruto: bruto.to_f, mora: mora.to_f, total: total, forma_pago: 'Efectivo', tipo_factura_id: 17,
-      metodos_de_pago: [{ forma_pago: 'Efectivo', monto: total }], devuelta: 0, estado: true,
+      metodos_de_pago: [{ forma_pago: 'Efectivo', monto: total }], devuelta: 0, estado: true, fecha_calculo: fecha_calculo,
       detalle_recibos: detalles, balance_cliente: 0 }.with_indifferent_access
   end
 
