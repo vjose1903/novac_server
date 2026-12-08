@@ -1,4 +1,5 @@
 class RecibosIngresosController < ApplicationController
+  before_action :autorizar_cobro!, only: [:create, :update]
   before_action :set_recibos_ingreso, only: [:show, :update, :destroy]
 
 
@@ -23,6 +24,8 @@ class RecibosIngresosController < ApplicationController
   def crear_actualizar_recibo
 		parametros = params
 		parametros["id"] = params["id"] if params["id"]
+    # Empresa de la solicitud (misma cabecera que usa el modulo de viajes); se valida contra la instalacion en MoraConfiguracion.
+    parametros["empresa_id"] = request.headers['X-Empresa-Id'].presence || params['empresa_id']
 
     resultado = RecibosIngreso.create_update_recibo(parametros, true)
 		resultado.send_response self
@@ -52,6 +55,17 @@ class RecibosIngresosController < ApplicationController
 
   private
 
+  # Un permiso por accion, como en el resto del sistema (seedConstantes: permiso `recibo_ingreso` + accion create/update).
+  # POST => recibo_ingreso_create, PUT/PATCH => recibo_ingreso_update. No existe un permiso especifico para mora personalizada
+  # y no se inventa uno: quien puede cobrar puede usarla.
+  PERMISO_POR_ACCION = { 'create' => 'recibo_ingreso_create', 'update' => 'recibo_ingreso_update' }.freeze
+
+  def autorizar_cobro!
+    usuario = current_user
+    return if usuario && usuario.get_permisos.map { |registro| registro['permiso'] }.include?(PERMISO_POR_ACCION.fetch(action_name))
+
+    render json: { msg: 'No tiene permisos para registrar recibos de ingreso.' }, status: HTTP_STATUS_CODE[:forbidden]
+  end
 
   def get_parametros_opcionales
     return {

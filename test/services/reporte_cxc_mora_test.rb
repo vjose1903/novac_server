@@ -29,7 +29,7 @@ class ReporteCxcMoraTest < ActiveSupport::TestCase
 
   def reporte(extra = {})
     params = { tipo: Report::CxC.por_cliente, cliente_id: @cliente.id, include_pagadas: 'true', include_mora: 'true',
-               desde: '2026-12-01', hasta: '2026-12-01' }.merge(extra).with_indifferent_access
+               desde: '2026-12-01', hasta: '2026-12-01', empresa_id: EMPRESA_PRUEBA }.merge(extra).with_indifferent_access
     usuario_reporte
     travel_to(Time.zone.local(2026, 12, 8, 10)) { Reporte.get_cuentas_cobrar(params) }
   end
@@ -114,14 +114,14 @@ class ReporteCxcMoraTest < ActiveSupport::TestCase
 
   test 'porcentaje invalido: 409 controlado; valido o sin mora: nil' do
     ['3', '2.5', '-1', 'abc', 'NaN', 'Infinity', '1e1'].each do |valor|
-      res = Reporte.validar_mora_cxc({ tipo: Report::CxC.por_cliente, include_mora: true, porcentaje_mora: valor }.with_indifferent_access)
+      res = Reporte.validar_mora_cxc({ tipo: Report::CxC.por_cliente, include_mora: true, porcentaje_mora: valor, empresa_id: EMPRESA_PRUEBA }.with_indifferent_access)
       assert_equal HTTP_STATUS_CODE[:conflict], res.get_status, valor
       assert_equal 'porcentaje_mora_invalido', res.get_data[:codigo]
     end
     ['0', '1', '1.5', '2', 2, nil, ''].each do |valor|
-      assert_nil Reporte.validar_mora_cxc({ tipo: Report::CxC.por_cliente, include_mora: true, porcentaje_mora: valor }.with_indifferent_access), valor.inspect
+      assert_nil Reporte.validar_mora_cxc({ tipo: Report::CxC.por_cliente, include_mora: true, porcentaje_mora: valor, empresa_id: EMPRESA_PRUEBA }.with_indifferent_access), valor.inspect
     end
-    assert_nil Reporte.validar_mora_cxc({ tipo: Report::CxC.por_cliente, include_mora: false, porcentaje_mora: '9' }.with_indifferent_access)
+    assert_nil Reporte.validar_mora_cxc({ tipo: Report::CxC.por_cliente, include_mora: false, porcentaje_mora: '9', empresa_id: EMPRESA_PRUEBA }.with_indifferent_access)
   end
 
   # Oraculo independiente (Rational, half-up): mora = balance * pct/100 * dias / dias_del_mes - abonos a mora (minimo 0).

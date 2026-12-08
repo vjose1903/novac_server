@@ -30,6 +30,10 @@ class RecibosIngreso < ApplicationRecord
     error_contrato                 = CobroValidator.preparar(params)
     return error_contrato if error_contrato
 
+    # Configuración de mora (Firebase): lectura de red FUERA de la transacción y de los locks; sin escritura si falla.
+    error_configuracion            = MoraConfiguracion.verificar_cobro(params, params[:empresa_id])
+    return error_configuracion if error_configuracion
+
     RecibosIngreso.transaction do
       # Orden de locks único: clientes -> facturas (por id) -> secuencia. Los balances se re-leen bajo lock.
       bloquear_para_cobro(params)

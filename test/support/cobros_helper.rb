@@ -1,5 +1,7 @@
 # Datos mínimos (sin fixtures) para probar el flujo de cobros. Se crean con save(validate: false) y se limpian en teardown.
 module CobrosHelper
+  EMPRESA_PRUEBA = 'empresa-prueba'.freeze
+
   def crear_base_cobros(balance_cliente: 1000.0, balances_facturas: [1000.0])
     @cobros_ids = Hash.new { |h, k| h[k] = [] }
     @user = registrar(User.new(id: next_id(User), email: "cobro#{SecureRandom.hex(4)}@test.local", usuario: "u#{SecureRandom.hex(4)}", nombre: 'Test', apellido: 'Cobro',
@@ -13,9 +15,19 @@ module CobrosHelper
       registrar(CabeceraFactura.new(tipo_factura_id: @tipo_factura.id, user_id: @user.id, cliente_id: @cliente.id, balance: balance, total_factura: balance, estado: true, pagada: false, tipo: 'venta'))
     end
     Thread.current[:current_user] = { id: @user.id }
+    configurar_mora(true)
+  end
+
+  # Proveedor de configuracion simulado (nunca Firebase real): true/false o una excepcion/nil para simular fallos.
+  def configurar_mora(valor)
+    MoraConfiguracion.reiniciar!
+    ENV['FIREBASE_EMPRESA_ID'] = EMPRESA_PRUEBA
+    MoraConfiguracion.proveedor = ->(_empresa) { valor.respond_to?(:call) ? valor.call : valor }
   end
 
   def limpiar_cobros
+    MoraConfiguracion.reiniciar!
+    ENV.delete('FIREBASE_EMPRESA_ID')
     return unless @cobros_ids
 
     DetalleRecibo.where(cabecera_factura_id: @facturas.map(&:id)).delete_all
@@ -40,7 +52,7 @@ module CobrosHelper
     mora  = detalles.sum { |d| DetalleRecibo.monto_decimal(d[:mora]) || 0 }
     total ||= (bruto + mora).to_f
     { cliente_id: @cliente.id, bruto: bruto.to_f, mora: mora.to_f, total: total, forma_pago: 'Efectivo', tipo_factura_id: 17,
-      metodos_de_pago: [{ forma_pago: 'Efectivo', monto: total }], devuelta: 0, estado: true, fecha_calculo: fecha_calculo,
+      metodos_de_pago: [{ forma_pago: 'Efectivo', monto: total }], devuelta: 0, estado: true, fecha_calculo: fecha_calculo, empresa_id: EMPRESA_PRUEBA, usa_mora: true,
       detalle_recibos: detalles, balance_cliente: 0 }.with_indifferent_access
   end
 

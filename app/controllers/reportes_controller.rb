@@ -24,6 +24,7 @@ class ReportesController < ApplicationController
         body   = Reporte.get_balance_cliente_historico(params)
         titulo = "Cuentas por cobrar por cliente histórico"
       else
+        params[:empresa_id] = request.headers['X-Empresa-Id'].presence || params[:empresa_id]
         error_mora = Reporte.validar_mora_cxc(params)
         return error_mora.send_response(self) if error_mora
 

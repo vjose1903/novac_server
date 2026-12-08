@@ -10,6 +10,10 @@ module Reportes
       def validar_mora_cxc(params)
         return nil unless calcula_mora?(params)
 
+        # Con mora deshabilitada (Firebase) el reporte no acepta include_mora; sin certeza de la configuracion => 503.
+        error_configuracion = MoraConfiguracion.verificar_reporte(params[:empresa_id])
+        return error_configuracion if error_configuracion
+
         return nil if porcentaje_mora_cxc(params)
 
         Response.new.tap do |res|

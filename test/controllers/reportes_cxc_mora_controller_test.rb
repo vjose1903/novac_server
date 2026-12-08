@@ -15,7 +15,7 @@ class ReportesCxcMoraControllerTest < ActionDispatch::IntegrationTest
 
   def pedir(extra)
     get '/reportes/custom/cuentas_cobrar', params: { tipo_reporte: 'cuentas_cobrar', tipo: Report::CxC.por_cliente, cliente_id: @cliente.id,
-                                                    include_mora: 'true', desde: '2026-12-01', hasta: '2026-12-01' }.merge(extra), headers: @headers
+                                                    include_mora: 'true', desde: '2026-12-01', hasta: '2026-12-01' }.merge(extra), headers: @headers.merge('X-Empresa-Id' => EMPRESA_PRUEBA)
   end
 
   test 'porcentaje_mora invalido responde 409 porcentaje_mora_invalido' do

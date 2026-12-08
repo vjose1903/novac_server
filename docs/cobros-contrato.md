@@ -35,8 +35,8 @@ Un deadlock o espera de lock agotada devuelve 409 con un mensaje de reintento (s
 
 ## Limitaciones documentadas
 
-- `usa_mora` esta en la configuracion de Firebase; leerla en el cobro agregaria una llamada de red con modo de fallo ambiguo, por lo que no se valida. Con mora deshabilitada el FE envia porcentaje 0; el servidor no puede imponer la mora.
-- No hay un permiso identificable para la mora personalizada en el backend; no se valida.
+- `usa_mora` se valida en el servidor (ver la seccion de configuracion de mora).
+- No hay un permiso especifico para la mora personalizada (ver Autorizacion del cobro): no se valida aparte.
 - La edicion de un recibo existente (`id` en el cuerpo) no esta soportada por el flujo de validacion.
 
 ## Campos que el servidor define o no admite (`cobro_invalido`)
@@ -62,5 +62,33 @@ Rollback: revertir el backend restaura el comportamiento anterior y el frontend 
 `GET custom/cuentas_cobrar` con `tipo` por_cliente e `include_mora` calcula la mora por factura con `MoraCalculator` (BigDecimal) usando el balance actual, `fecha_vencimiento`, los pagos (`detalle_recibos` con id de recibo) y la fecha de hoy del servidor. Respuesta: por factura `total_mora` y `total_calculado`; totales `mora` y `total_general` (suma de las filas). Facturas con balance 0, vencimiento nulo/invalido o sin pagos no generan mora ni error.
 
 - `porcentaje_mora`: 0, 1, 1.5 o 2 (defecto 2); otro valor => 409 `porcentaje_mora_invalido`. Es un parametro del reporte, no una configuracion de empresa.
-- Solo `por_cliente` calcula mora. `usa_mora` vive en Firebase y el backend no la lee: el FE no pide mora si esta desactivada.
+- Solo `por_cliente` calcula mora. `usa_mora` vive en Firebase y el backend la valida (409/503, ver arriba); el FE no pide mora si esta desactivada.
 - Limitacion conocida: el reporte filtra por fecha de emision y usa el balance actual (no reconstruye el balance a la fecha `hasta`); el subtitulo declara "Mora X% calculada al <hoy> con el balance actual".
+
+## Configuracion de mora (`usa_mora`) validada por el servidor
+
+El servidor conoce `usa_mora` sin duplicar la fuente de verdad: lee `Empresas/<empresa>/general_configuration/app` con `FirebaseConfigurationService#general_boolean` (reutiliza credenciales y lectura existentes) a traves de `MoraConfiguracion`.
+
+- Empresa: la define la instalacion con la variable de entorno `FIREBASE_EMPRESA_ID` (el backend no tiene otra fuente autoritativa: `ALMACEN` solo nombra la base de datos). La cabecera `X-Empresa-Id` del cliente solo se compara: si difiere, `503 configuracion_mora_no_disponible`; nunca elige la configuracion. Sin la variable (o invalida) => `503 empresa_no_configurada` en cobro y en reporte con mora, sin escribir.
+- Solo `true`/`false` booleanos explicitos son un valor. Ausente, de otro tipo, error de red/credenciales o empresa no identificable => `503 configuracion_mora_no_disponible` (cobro y reporte), sin escribir. Nunca se interpreta como habilitada ni deshabilitada (a diferencia del modulo de viajes, que devuelve false en silencio).
+- Cache de proceso por empresa, TTL 15 s para lecturas exitosas y 4 s para fallos (cache negativa: evita golpear Firebase en cada intento; tras el TTL se reintenta y un fallo jamas se interpreta como true/false). No se reutiliza el token de Google entre lecturas (cada lectura crea el servicio): solo la cache negativa mitiga la carga. Invalidacion explicita al guardar la configuracion (`FirebaseConfigurationService#update`). Con varios procesos la invalidacion solo alcanza al proceso que guarda; el TTL acota el resto.
+- La lectura de red ocurre en `create_update_recibo` ANTES de abrir la transaccion y los locks. No se re-verifica bajo lock ni se usa token de version: un cambio entre la lectura y el commit (milisegundos) no invalida un cobro que el usuario confirmo con la configuracion vigente al iniciarlo; no es proporcionado bloquear con una llamada de red.
+
+Contrato del recibo: `usa_mora` (booleano estricto) es obligatorio; ausente => `contrato_desactualizado`. Respuestas 409 con `data.codigo`:
+
+- `configuracion_mora_cambio`: `usa_mora` enviado distinto del servidor; `data.usa_mora_servidor` trae el vigente. El FE refresca su configuracion, recarga facturas y pide confirmar de nuevo.
+- `mora_deshabilitada`: con la mora deshabilitada, `mora`, `mora_aplicable` o `porcentaje_mora` (automatica) > 0 en el recibo o en un detalle. Con mora habilitada rige el flujo de validacion normal.
+
+Reporte de cuentas por cobrar: con `include_mora` y la mora deshabilitada responde `409 mora_deshabilitada` (se rechaza en vez de ignorar para no entregar un reporte distinto al pedido); sin certeza de la configuracion, `503 configuracion_mora_no_disponible`. El FE no pide mora si `usa_mora` es false.
+
+## Autorizacion del cobro
+
+`POST /recibos_ingresos` exige sesion valida (`validateUserIsLogging!`) y el permiso `recibo_ingreso_create`; `PUT/PATCH` exige `recibo_ingreso_update` (permiso + accion de `User#get_permisos`, como el resto del sistema: seedConstantes define `recibo_ingreso` con acciones create/update). Sin el permiso `403` y no se escribe nada; la autorizacion se evalua antes de buscar el recibo. El route guard del FE abre el formulario con cualquiera de create/read_one/update/destroy, pero el cobro es una creacion: un rol que solo tuviera read_one/update/destroy ya no puede cobrar y requiere `create`. No existe un permiso especifico para mora personalizada y no se inventa uno: quien puede cobrar puede usarla (acepta cualquier valor >= 0 si la mora esta habilitada). Limitacion residual: cualquier usuario con permiso de cobro puede condonar mora; restringirlo requiere una decision de negocio (nuevo permiso). Riesgo de despliegue: la base debe tener cargados esos permisos (los mismos que usa el FE para el menu).
+
+## Requisitos de despliegue / preflight de la configuracion de mora
+
+1. Definir `FIREBASE_EMPRESA_ID` en cada instalacion (el mismo valor que `firebase_empresa_id` del FE). Sin ella los cobros y el reporte con mora responden 503 `empresa_no_configurada`. No copiar secretos al repositorio ni a los logs.
+2. El documento `Empresas/<empresa>/general_configuration/app` debe tener `usa_mora` guardado como booleano (`booleanValue`). Un documento sin ese campo, con otro tipo o inexistente responde 503 `configuracion_mora_no_disponible` y BLOQUEA los cobros: decision intencional (no se asume habilitada ni deshabilitada).
+3. Discrepancia con el FE: el FE trata ausente como `false` (`usa_mora === true` habilita); el servidor trata ausente como NO DISPONIBLE. Una empresa cuyo documento no tenga `usa_mora` veria su FE sin mora pero no podria cobrar hasta guardar el campo (guardar la configuracion desde la pantalla de configuracion lo escribe).
+4. Los permisos `recibo_ingreso_create` / `recibo_ingreso_update` deben estar asignados a los roles que cobran hoy.
+5. Credenciales de servicio de Firebase disponibles para el backend (las mismas que ya usa la configuracion).

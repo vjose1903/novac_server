@@ -91,6 +91,7 @@ class FirebaseConfigurationService
     end
     commit_configuration(writes)
     self.class.instance_variable_get(:@travel_cache)&.delete(empresa_id)
+    MoraConfiguracion.invalidar(empresa_id)
     # Nunca devolver config_password en la respuesta, aunque el cliente lo envíe
     # para autorizar el guardado.
     general.except('config_password').merge(machine).merge(
@@ -121,6 +122,18 @@ class FirebaseConfigurationService
       ActiveSupport::SecurityUtils.secure_compare(stored_password, supplied_password)
 
     raise ArgumentError, 'La contraseña de configuración no es válida.' unless valid
+  end
+
+  # Booleano explícito de la configuración general de la empresa. Lanza si el documento o el campo faltan, no son
+  # booleanos o la lectura falla: quien lo consume decide cómo tratar la falta de certeza (nunca como true/false).
+  def general_boolean(empresa_id, key)
+    raise ArgumentError, 'Empresa inválida' unless empresa_id.is_a?(String) && empresa_id.match?(/\A[a-zA-Z0-9_-]{1,128}\z/)
+
+    document = read_document("Empresas/#{empresa_id}/general_configuration/app")
+    field = document.dig('fields', key)
+    raise "La configuración #{key} no está definida" unless field.is_a?(Hash) && [true, false].include?(field['booleanValue'])
+
+    field['booleanValue']
   end
 
   def read_document(document_path)
