@@ -43,18 +43,25 @@ El E2E no usa `POST /notas` porque ese endpoint depende de DGII/e-CF; la nota de
 
 ## Linea base del suite completo
 
-`rails test`: 400 runs, 196 errores, 0 fallos (con los tests de integracion incluidos). Los 196 errores son **todos** de los tests
-de controlador generados por scaffold (39 clases `*ControllerTest`, p. ej. `ClientesControllerTest`, `RecibosIngresosControllerTest`):
-llaman a accesores de fixtures (`clientes(:one)`) y, aun con fixtures, reciben 401/404 porque no se autentican. Nunca pasaron
-con la autenticacion por token actual y se consideran **obsoletos**; no se borraron ni se debilitaron.
+Estado actual del repositorio (con los 38 scaffold obsoletos todavia presentes): `rails test` = 490 runs, 1967 assertions, 0 fallos,
+**190 errores**, todos `NoMethodError` de accesores de fixtures (`clientes(:one)`) en 38 clases `*ControllerTest` generadas por scaffold,
+que ademas llaman sin sesion (la API devuelve 401). Nunca pasaron con la autenticacion por token vigente.
 
-La causa de los 203 errores iniciales era `fixtures :all`: `telefonos.yml`, `entidades.yml`, `historico_produccions.yml` y
+Tras eliminar esos 38 archivos (lista y evidencia por grupo en `docs/tests-scaffold-clasificacion.md`; simulado en una copia fuera del
+repo): `rails test` completo = **300 runs, 1967 assertions, 0 failures, 0 errors, 0 skips** (3 corridas seriales identicas).
+
+Los scaffold cubrian la intencion de acceso/CRUD; ahora la cubren `test/integration/endpoints_acceso_test.rb` (8 tests) y
+`test/controllers/cuadre_cajas_controller_test.rb` (reescrito en sitio, 9 tests, con sesion real).
+
+Los `fixtures :all` iniciales causaban 203 errores en la base `a008f729`: `telefonos.yml`, `entidades.yml`, `historico_produccions.yml` y
 `tipo_recibos.yml` apuntan a tablas que ya no existen en `db/schema.rb`, y otros .yml (p. ej. `articulos.yml`: `costo`, `precio`,
-`secuencia`) a columnas inexistentes. Cargar solo los fixtures validos dejaba filas en la base que contaminaban los tests con
-transacciones reales (violaciones de FK), por eso no se cargan fixtures globales.
+`secuencia`) a columnas inexistentes. Los .yml siguen en `test/fixtures` pero no se cargan desde que se quito `fixtures :all`: cargar
+solo los validos dejaba filas que contaminaban los tests con transacciones reales (violaciones de FK).
 
 ## Que no se prueba aqui
 
 - DGII/e-CF reales y `POST /notas` completo.
 - Firebase real (solo el proveedor simulado).
 - Generacion de Excel/PDF: la hace el frontend (ver `docs/testing.md` del frontend).
+
+Clasificacion detallada de los scaffold y el reemplazo `test/integration/endpoints_acceso_test.rb`: ver `docs/tests-scaffold-clasificacion.md`.
