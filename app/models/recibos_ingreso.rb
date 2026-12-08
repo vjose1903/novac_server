@@ -109,14 +109,20 @@ class RecibosIngreso < ApplicationRecord
   # (cliente primero, como delete_documentos; luego facturas ordenadas por id, luego la secuencia del recibo)
   # para evitar doble aplicación y deadlocks entre cobros concurrentes.
   def self.bloquear_para_cobro(params)
-    detalles     = Array(params[:detalle_recibos]).select { |detalle| detalle.respond_to?(:[]) && !detalle.is_a?(String) }
-    factura_ids  = detalles.map { |detalle| detalle[:cabecera_factura_id] }.reject(&:blank?).map(&:to_i).uniq.sort
-    clientes_ids = CabeceraFactura.where(id: factura_ids).pluck(:cliente_id)
-    clientes_ids = (clientes_ids + [params[:cliente_id]]).reject(&:blank?).map(&:to_i).uniq.sort
+    detalles    = Array(params[:detalle_recibos]).select { |detalle| detalle.respond_to?(:[]) && !detalle.is_a?(String) }
+    factura_ids = detalles.map { |detalle| detalle[:cabecera_factura_id] }.reject(&:blank?).map(&:to_i).uniq.sort
+
+    bloquear_clientes_y_facturas(params[:cliente_id], factura_ids)
+    SecuenciaFactura.where(tipo_factura_id: 17).order(:id).lock.pluck(:id)
+  end
+
+  # Tramo común de cobro y anulación: clientes (por id) y luego facturas (por id).
+  def self.bloquear_clientes_y_facturas(cliente_id, factura_ids)
+    factura_ids  = factura_ids.reject(&:blank?).map(&:to_i).uniq.sort
+    clientes_ids = (CabeceraFactura.where(id: factura_ids).pluck(:cliente_id) + [cliente_id]).reject(&:blank?).map(&:to_i).uniq.sort
 
     Cliente.where(id: clientes_ids).order(:id).lock.pluck(:id)
     CabeceraFactura.where(id: factura_ids).order(:id).lock.pluck(:id)
-    SecuenciaFactura.where(tipo_factura_id: 17).order(:id).lock.pluck(:id)
   end
 
   # =========================================================================================================================================================
@@ -144,108 +150,126 @@ class RecibosIngreso < ApplicationRecord
 
   # ===================================================================================================================================================
 
-  def self.puedeAnular(params)
-    res                 = Response.new
-    last_cuadre         = CuadreCaja.all.last
+  # Id del recibo a anular (lectura sin lock, solo para saber qué bloquear): by_id => el recibo; by_factura => el último recibo de la factura.
+  def self.recibo_id_a_anular(params)
+    return params["id"].to_i if params["tipo"] === "by_id"
+    return DetalleRecibo.get_last_recibo_by_cabecera_factura(params["id"].to_i)&.recibos_ingreso_id if params["tipo"] === "by_factura"
 
-    last_recibo         = DetalleRecibo.get_last_recibo_by_cabecera_factura(params["id"])
-    recibo_id           = params["tipo"] === "by_factura" ? last_recibo.recibos_ingreso_id : params["id"]
-    @recibo_a_anular    = RecibosIngreso.find_by_id(recibo_id)
+    nil
+  end
 
-    if !@recibo_a_anular.nil?
-      if last_cuadre.nil? || comparar_fecha(@recibo_a_anular.fecha_equivalente.to_s, last_cuadre[:created_at].to_s, ">=")
+  # Se evalúa BAJO lock, con el recibo y sus detalles releídos: cuadre, y que cada factura del recibo no tenga movimientos posteriores.
+  def self.puedeAnular(recibo)
+    res         = Response.new
+    last_cuadre = CuadreCaja.all.last
 
-        if params["tipo"] === 'by_factura'
-          if last_recibo.nil? || (!last_recibo.nil? && !last_recibo.is_ultimo)
-            res.add_msg("Solo puede anular el último recibo realizado a esta factura.")
-            res.set_status(HTTP_STATUS_CODE[:conflict])
-          end
-        elsif params["tipo"] === 'by_id'
-          unless @recibo_a_anular.detalle_recibos.all? { |detalle| detalle.is_ultimo }
-            res.add_msg("Solo puede anular el último recibo realizado a una factura, este recibo contiene una o varias facturas que tienen recibos mas recientes.")
+    unless last_cuadre.nil? || comparar_fecha(recibo.fecha_equivalente.to_s, last_cuadre[:created_at].to_s, ">=")
+      res.add_msg("El recibo no puede ser anulado, por que no es del dia de hoy.")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    posteriores = recibo.detalle_recibos.reload.any? do |detalle|
+      !detalle.is_ultimo || DetalleRecibo.where(cabecera_factura_id: detalle.cabecera_factura_id).where("id > ?", detalle.id).exists?
+    end
+
+    if posteriores
+      res.add_msg("Solo puede anular el último recibo realizado a una factura, este recibo contiene una o varias facturas que tienen recibos mas recientes.")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    end
+
+    res
+  end
+
+  # ===================================================================================================================================================
+
+  # Orden de locks idéntico al cobro: clientes -> facturas (por id). La validación y la reversión se hacen bajo lock en una sola transacción.
+  def self.revertirRecibo(params)
+    res       = Response.new
+    recibo_id = recibo_id_a_anular(params)
+    previo    = recibo_id && RecibosIngreso.find_by_id(recibo_id)
+
+    if previo.nil?
+      res.add_msg("Error buscando el recibo de ingreso solicitado.")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    begin
+      RecibosIngreso.transaction do
+        bloquear_clientes_y_facturas(previo.cliente_id, DetalleRecibo.where(recibos_ingreso_id: recibo_id).pluck(:cabecera_factura_id))
+
+        recibo = RecibosIngreso.lock.find_by_id(recibo_id)
+        if recibo.nil?
+          res.add_msg("El recibo de ingreso ya fue anulado.")
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+        else
+          res_valid = puedeAnular(recibo)
+          res_valid = recibo.procesoRevertirRecibo if res_valid.status_valid
+
+          if res_valid.status_valid
+            recibo.destroy!
+            res.add_msg(params["tipo"] === "by_factura" ? "Ultima transacción revertida correctamente." : "Recibo de ingreso anulado correctamente.")
+          else
+            res.add_msgs(res_valid.get_msgs)
             res.set_status(HTTP_STATUS_CODE[:conflict])
           end
         end
 
-      else
-        res.add_msg("El recibo no puede ser anulado, por que no es del dia de hoy.")
-        res.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback unless res.status_valid
       end
-    else
-      res.add_msg("Error buscando el recibo de ingreso solicitado.")
+    rescue ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout
+      res = Response.new
+      res.add_msg("No se pudo anular el recibo porque otro proceso lo está usando. Intente nuevamente.")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+    rescue ActiveRecord::RecordNotDestroyed => error
+      res = Response.new
+      res.add_msgs(error.record.errors.to_a.presence || ["No se pudo anular el recibo."])
       res.set_status(HTTP_STATUS_CODE[:conflict])
     end
 
     return res
   end
-
-  # ===================================================================================================================================================
-
-  def self.revertirRecibo(params)
-    res                   = Response.new
-    RecibosIngreso.transaction do
-
-      res_valid           = RecibosIngreso.puedeAnular(params)
-      if res_valid.status_valid
-        res_valid         = @recibo_a_anular.procesoRevertirRecibo
-
-        if res_valid.status_valid && @recibo_a_anular.destroy
-          msg             = params["tipo"] === "by_factura" ? "Ultima transacción revertida correctamente." : "Recibo de ingreso anulado correctamente."
-          res.add_msg(msg)
-        else
-          res.add_msgs(res_valid.get_msgs)
-          res.set_status(HTTP_STATUS_CODE[:conflict])
-        end
-
-      else
-        res.add_msgs(res_valid.get_msgs)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-      end
-
-      raise ActiveRecord::Rollback unless res.status_valid
-    end
-
-    return res
-  end
-
-
 
   # ===================================================================================================================================================
 
   def procesoRevertirRecibo
-    res_valid     = Response.new
-
-    self.detalle_recibos.each  do |item|
-      res_temp    = RecibosIngreso.revertirReciboDetalle(item, self)
+    self.detalle_recibos.reload.order(:id).each do |item|
+      res_temp = RecibosIngreso.revertirReciboDetalle(item, self)
       return res_temp unless res_temp.status_valid
     end
 
-    return res_valid
+    Response.new
   end
 
   # ===================================================================================================================================================
 
+  # Revierte EXACTAMENTE lo que hizo el cobro: balance de la factura = balance anterior; al cliente solo se le devuelve el capital
+  # (el cobro solo le restó el depósito; la mora se revierte al desaparecer el detalle). El recibo previo de la factura vuelve a ser el último.
   def self.revertirReciboDetalle(detalle, recibo)
-    res = Response.new
-
+    res              = Response.new
     cabecera_factura = detalle.cabecera_factura
 
-    obj                       = { balance: detalle["balance_anterior_factura"] }
+    obj                       = { balance: BigDecimal((detalle["balance_anterior_factura"] || 0).to_s).round(2).to_f }
     obj["fecha_completada"]   = nil   if cabecera_factura.fecha_completada
     obj["pagada"]             = false if cabecera_factura.pagada
 
-    if cabecera_factura.update(obj)
-
-      monto_recibo = (detalle["deposito"] || 0) + (detalle["mora"] || 0)
-      resultCliente           = Cliente.calculate_balance_cliente(recibo.cliente_id, monto_recibo, "+")
-      unless resultCliente.status_valid
-        res.add_msg(resultCliente.get_msgs.to_a)
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-      end
-
-    else
+    unless cabecera_factura.update(obj)
       res.add_msgs(cabecera_factura.errors.to_a)
       res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    anterior = DetalleRecibo.where(cabecera_factura_id: detalle.cabecera_factura_id).where.not(id: detalle.id).order(created_at: :desc, id: :desc).first
+    anterior&.update_columns(is_ultimo: true)
+
+    capital = DetalleRecibo.monto_decimal(detalle["deposito"]) || BigDecimal("0")
+    if capital.positive?
+      resultCliente = Cliente.calculate_balance_cliente(cabecera_factura.cliente_id || recibo.cliente_id, capital, "+")
+      unless resultCliente.status_valid
+        res.add_msgs(resultCliente.get_msgs.to_a)
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+      end
     end
 
     return res
