@@ -29,6 +29,20 @@ class SecuenciasTest < ActiveSupport::TestCase
     SecuenciaFactura.por_tipo(tipo).first.secuencia
   end
 
+  # Simula una instalacion LEGADA sin el indice unico (con filas repetidas del tipo) para probar el comportamiento por_tipo (menor id).
+  # Al terminar elimina las filas creadas dentro del bloque y restaura el indice unico (estado normal del esquema).
+  def con_indice_unico_ausente
+    conexion = ActiveRecord::Base.connection
+    ids_antes = SecuenciaFactura.pluck(:id)
+    conexion.remove_index :secuencia_facturas, name: 'index_secuencia_facturas_on_tipo_factura_id'
+    conexion.add_index :secuencia_facturas, :tipo_factura_id, name: 'index_secuencia_facturas_on_tipo_factura_id'
+    yield
+  ensure
+    SecuenciaFactura.where.not(id: ids_antes).delete_all
+    conexion.remove_index :secuencia_facturas, name: 'index_secuencia_facturas_on_tipo_factura_id'
+    conexion.add_index :secuencia_facturas, :tipo_factura_id, unique: true, name: 'index_secuencia_facturas_on_tipo_factura_id'
+  end
+
   def crear_conduce
     CabeceraConduce.create_update_conduce({ 'cliente_id' => @cliente.id }, true)
   end
@@ -84,11 +98,13 @@ class SecuenciasTest < ActiveSupport::TestCase
   end
 
   test 'find_secuencia y updateSecuencias usan la misma fila (menor id) aunque haya filas repetidas del tipo' do
-    repetida = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 200_000, tipo_factura_id: 15, secuencia: 77))
-    assert_equal '00001', SecuenciaFactura.find_secuencia(15)
-    assert updateSecuencias(15).status_valid
-    assert_equal 1, @sec_conduce.reload.secuencia
-    assert_equal 77, repetida.reload.secuencia
+    con_indice_unico_ausente do
+      repetida = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 200_000, tipo_factura_id: 15, secuencia: 77))
+      assert_equal '00001', SecuenciaFactura.find_secuencia(15)
+      assert updateSecuencias(15).status_valid
+      assert_equal 1, @sec_conduce.reload.secuencia
+      assert_equal 77, repetida.reload.secuencia
+    end
   end
 
   test 'secuencia inexistente: updateSecuencias responde 409 controlado sin excepcion' do
@@ -210,13 +226,15 @@ class SecuenciasTest < ActiveSupport::TestCase
   # --- por_tipo, has_one y Nota.find_secuencias -------------------------------------------------------------------------
 
   test 'por_tipo devuelve las filas del tipo ordenadas por id (la primera es la de menor id)' do
-    mayor = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 200_000, tipo_factura_id: 15, secuencia: 9))
-    menor = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 10_000, tipo_factura_id: 15, secuencia: 3))
-    assert_equal [menor.id, @sec_conduce.id, mayor.id], SecuenciaFactura.por_tipo(15).pluck(:id)
-    assert_equal menor.id, SecuenciaFactura.por_tipo(15).first.id
-    assert_equal menor.id, SecuenciaFactura.bloquear(15).id
-    assert_equal menor.id, TipoFactura.find(15).secuencia_factura.id
-    assert_equal '00004', SecuenciaFactura.find_secuencia(15)
+    con_indice_unico_ausente do
+      mayor = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 200_000, tipo_factura_id: 15, secuencia: 9))
+      menor = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 10_000, tipo_factura_id: 15, secuencia: 3))
+      assert_equal [menor.id, @sec_conduce.id, mayor.id], SecuenciaFactura.por_tipo(15).pluck(:id)
+      assert_equal menor.id, SecuenciaFactura.por_tipo(15).first.id
+      assert_equal menor.id, SecuenciaFactura.bloquear(15).id
+      assert_equal menor.id, TipoFactura.find(15).secuencia_factura.id
+      assert_equal '00004', SecuenciaFactura.find_secuencia(15)
+    end
   end
 
   def preparar_nota(tipo)

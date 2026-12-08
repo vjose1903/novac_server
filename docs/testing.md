@@ -28,6 +28,7 @@ El esquema de prueba se carga con `db:schema:load` (los tests no usan la base de
 | --- | --- |
 | `test/services/mora_calculator_test.rb` | calculo de mora (BigDecimal) y vectores comunes con el FE |
 | `test/services/cobro_validacion_test.rb`, `mora_configuracion_test.rb` | validacion autoritativa del cobro y configuracion de mora |
+| `test/services/secuencias_indice_unico_test.rb` | indice unico de `secuencia_facturas(tipo_factura_id)`: la BD rechaza repetidos (tipos 15/16/17), migracion up/down con duplicados sinteticos (aborta sin tocar datos) y sin ellos (aplica) |
 | `test/services/convenciones_monetarias_test.rb` | caracterizacion de las convenciones monetarias vigentes (ver `docs/convenciones-monetarias.md`) |
 | `test/services/balance_cliente_recibo_test.rb` | `balance_cliente` del recibo calculado por el servidor (capital, mora, varias facturas, valores manipulados, obsoleto, concurrencia, rollback) |
 | `test/services/cobros_recibo_test.rb`, `anulacion_recibo_test.rb`, `anulacion_notas_test.rb` | cobro, anulacion (incluye concurrencia cobro/anulacion) y notas posteriores |

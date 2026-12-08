@@ -6,7 +6,7 @@ validadas solo en sintaxis contra una base aislada con datos sinteticos; nunca s
 
 ## Contexto (que garantiza el codigo)
 
-- `secuencia_facturas` guarda el ultimo numero usado por `tipo_factura_id`. No tiene indice unico ni se identifica por el `id` de la fila.
+- `secuencia_facturas` guarda el ultimo numero usado por `tipo_factura_id`. Se identifica por `tipo_factura_id`, nunca por el `id` de la fila. Desde la migracion `20261208000000` tiene un **indice unico** sobre `tipo_factura_id` (ver "Migracion del indice unico"); `por_tipo` (menor id) se conserva como defensa para instalaciones que aun no la hayan aplicado.
 - Conduce (15), produccion (16) y recibo (17) leen el numero con `SecuenciaFactura.find_secuencia(tipo)` y lo incrementan con `updateSecuencias(tipo)`:
   ambos buscan por `tipo_factura_id` y, si hay filas repetidas del tipo, usan la de MENOR `id`. El incremento es `FOR UPDATE` dentro de la
   transaccion del documento (si esta se revierte el numero no se consume). Conduce y produccion bloquean la fila antes de leer el numero;
@@ -35,7 +35,7 @@ FROM secuencia_facturas
 GROUP BY tipo_factura_id
 HAVING COUNT(*) > 1;
 ```
-Esperado: 0 filas. Si hay repetidas, el codigo usa la de menor `id`; las demas son basura que deberia depurarse con un procedimiento aprobado (no se hace aqui).
+Esperado: 0 filas. **Es la condicion previa de la migracion del indice unico**: si devuelve filas la migracion aborta sin tocar datos. Si hay repetidas, el codigo usa la de menor `id`; las demas deben depurarse con un procedimiento aprobado (no se hace aqui ni en la migracion: no se elimina, fusiona ni repara nada).
 
 ## 3. Tipos obligatorios sin secuencia (15 conduce, 16 produccion, 17 recibo)
 
@@ -114,7 +114,29 @@ LIMIT 200;
 ```
 Informativo: los recibos anulados eliminan su fila (el numero queda como hueco). Un hueco no es un error; un duplicado (consulta 6) si.
 
+## Migracion del indice unico `secuencia_facturas(tipo_factura_id)`
+
+Evidencia de que "una fila por `tipo_factura_id`" es un invariante real: `TipoFactura has_one :secuencia_factura`; `db/seeds.rb` usa
+`SecuenciaFactura.find_or_create_by!(tipo_factura_id:)`; `config/routes.rb` declara `resources :secuencia_facturas` pero NO existe
+controlador (ningun endpoint/UI crea o edita secuencias; su test de controlador es de fixtures obsoletas); todos los consumidores
+(`find_secuencia`, `bloquear`, `updateSecuencias`, facturas con `FACTURA_DE`, notas via `tipo_factura.secuencia_factura`) toman UNA fila
+por tipo (`.first` por menor id). No hay secuencias por serie/sucursal/multiempresa (`secuencia_comprobantes` es otra tabla, para NCF).
+Una fila repetida solo podria ser un residuo de datos.
+
+Operador (solo lectura, antes de migrar): ejecutar la consulta 2. Debe devolver 0 filas.
+
+- Si devuelve 0 filas: `rails db:migrate` aplica `20261208000000_add_unique_index_to_secuencia_facturas_tipo_factura` (reemplaza el indice
+  no unico `index_secuencia_facturas_on_tipo_factura_id` por uno unico del mismo nombre; no toca datos).
+- Si devuelve filas: la migracion **aborta** con un mensaje que lista cada `tipo_factura_id` repetido y sus ids ("No se modifico ningun
+  dato"). La aplicacion sigue funcionando (usa la fila de menor id). Depure los repetidos con un procedimiento aprobado y reintente.
+- Reversible: `down` restaura el indice no unico original, sin tocar datos.
+- Despues de aplicarla, un `INSERT` duplicado falla con `PG::UniqueViolation` (`ActiveRecord::RecordNotUnique`).
+- Probada solo en la BD aislada de pruebas, up y down, con duplicados sinteticos (aborta) y sin ellos (aplica); nunca contra una base real.
+- `db/schema.rb` queda con `version: 2026_12_08_000000` y el indice `unique: true` (la regeneracion con otra version de PostgreSQL puede
+  reformatear check constraints ajenos de `dgii_send_jobs`; no se arrastraron esos cambios).
+
 ## Decisiones pendientes
 
-- Indice unico en `secuencia_facturas(tipo_factura_id)`: no se crea (requiere que la consulta 2 devuelva 0 filas en todas las instalaciones; migracion a coordinar).
 - Depuracion de duplicados historicos de numeros (consulta 6): decision de negocio.
+
+Nota: filas con `tipo_factura_id` NULL tambien aparecen como repetidas en la consulta 2 y hacen abortar la migracion (criterio mas estricto que el indice unico de PostgreSQL, a proposito: una secuencia sin tipo no pertenece a ningun documento y debe revisarse).

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_08_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1326,7 +1326,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.integer "secuencia"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
-    t.index ["tipo_factura_id"], name: "index_secuencia_facturas_on_tipo_factura_id"
+    t.index ["tipo_factura_id"], name: "index_secuencia_facturas_on_tipo_factura_id", unique: true
   end
 
   create_table "sub_tipo_articulos", force: :cascade do |t|
