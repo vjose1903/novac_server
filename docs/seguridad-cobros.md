@@ -15,10 +15,10 @@ reglas de acceso. La autorizacion es por rol/accion (`Permiso` + `Accion`), y so
 | --- | --- | --- | --- |
 | 1 | Alta | Interpolacion SQL en `RecibosIngreso.filtrarRecibos` (`GET recibos_ingresos/filtro/:arg`, cualquier usuario autenticado). | Corregido (placeholder + `sanitize_sql_like`; `%` y `_` del usuario ahora son literales) |
 | 2 | Alta | Interpolacion SQL en `Reportes::Recibos::Recibos` (`order` de la solicitud) y en `DetalleRecibo.get_last_recibo_by_cabecera_factura`. | Corregido (lista blanca ASC/DESC; id entero parametrizado) |
-| 3 | Alta | `GET /ruta/test?fecha=` (ruta de depuracion, solo autenticacion) interpolaba `fecha` en SQL. | Parametrizado. **Decision pendiente: eliminar la ruta** (no deberia existir en produccion) |
+| 3 | Alta | `GET /ruta/test?fecha=` (ruta de depuracion, solo autenticacion) interpolaba `fecha` en SQL. | Corregido y **ruta eliminada** (ver "Ruta de depuracion eliminada") |
 | 4 | Media | `estado=false` en el cobro: movia balances pero el recibo quedaba fuera de reportes y no se podia anular. | Corregido (409 `cobro_invalido`) |
 | 5 | Media | `tipo_factura_id` arbitrario en el recibo. | Corregido (solo 17) |
-| 6 | Media | Lecturas sin permiso: `GET recibos_ingresos` (index/show/filtro), `GET clientes/:id`, `GET clientes/custom/get_balances/:id`, reporte CxC. Solo exigen autenticacion; un usuario sin ningun rol obtiene 200 con datos financieros de cualquier cliente. | **Pendiente (decision)**: exigir permisos de lectura en el servidor requiere confirmar que los roles actuales tienen esas acciones; el resto del sistema comparte el patron |
+| 6 | - | Lecturas sin permiso adicional (recibos, clientes, balances, CxC): **decision de negocio confirmada**, no es un hallazgo. Se exige autenticacion; no se introducen permisos de lectura. | Con pruebas (`permisos_recibos_test.rb`) |
 | 7 | Baja | `balance_cliente` del recibo lo fija el cliente (campo informativo, no afecta balances; puede guardar un valor arbitrario). | Pendiente: calcular en el servidor |
 | 8 | Info | Ya controlados antes: sobreescritura via `id`, `fecha_equivalente`, ids de detalle, `user_id`/`numero_recibo` ignorados, factura de otro cliente (409 sin revelar su balance), 403 por accion en create/update/destroy/revertir. | Con pruebas |
 | 9 | Info | Mensajes de error de configuracion de mora son fijos (no filtran la excepcion de Firebase). `filter_parameters` no incluye montos ni ids; los parametros del cobro (montos, ids) se registran en el log de Rails, sin credenciales. | Sin cambios |
@@ -46,3 +46,24 @@ dos comportamientos; unificar la regla (recomendado: half-up) es una decision de
   serializa los cobros.
 - Reporte de recibos detallado: el `round(2)` de `estructura_reporte` oculta el ruido de Float en el JSON final, por eso el test
   verifica la totalizacion del modelo (`Reportes::Recibos::Recibos.get_recibos`) antes de ese redondeo.
+
+## Politica de acceso vigente (decision confirmada)
+
+- **Lecturas** (recibos, clientes, balances por cliente, reporte CxC): cualquier usuario autenticado, aunque no tenga roles. Sin
+  autenticacion: 401. La omision de la autenticacion existe solo cuando `RAILS_ENV == "development"` (`application_controller.rb`); en
+  produccion y en cualquier otro entorno `validateUserIsLogging!` esta activo (prueba que evalua la condicion para production, test,
+  staging y sin valor; no se arranco el entorno production).
+- **Escrituras**: `recibo_ingreso_create` (POST), `_update` (PUT/PATCH), `_destroy` (DELETE) y `_revertir_recibo` (anulacion); cada accion exige
+  su permiso y uno no sustituye a otro.
+- **Mora personalizada**: la usa quien tiene `recibo_ingreso_create`; no hay permiso adicional.
+- **PUT/update**: con `recibo_ingreso_update` el PUT pasa la autorizacion, pero el servidor no permite editar un recibo existente (409
+  `cobro_invalido`: "anule el recibo y cree uno nuevo"). El permiso y el comportamiento son coherentes: la correccion de un recibo es
+  anular y volver a cobrar. DELETE de un recibo con efecto financiero responde 409 (se debe anular).
+
+## Ruta de depuracion eliminada
+
+`GET /ruta/test` (`application#testFunction`) devolvia la suma de ventas de contado de una fecha (solo lectura, no modificaba datos); su
+origen es un commit de 2021 ("reestecturacion de la funcion de verificar update factura") con el resto del cuerpo comentado (codigo de
+pruebas de DGII). No tiene consumidores: sin referencias en el frontend (`src/`, `electron/`, scripts, e2e), documentacion, compose,
+Dockerfile ni configuracion (la salud del servicio es `GET /up`, otra ruta), y solo la mencionaban las pruebas de la fase anterior. Se
+elimino la ruta, `testFunction` y la accion sin ruta `testFunction_`. Prueba: `/ruta/test` responde 404.

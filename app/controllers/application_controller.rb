@@ -25,42 +25,6 @@ class ApplicationController < ActionController::API
     end
   end
 
-  def testFunction
-
-    res = Response.new
-    fecha            = params[:fecha] ? params[:fecha] : DateTime.now
-    ventas_contado_total_facturado_ = CabeceraFactura.where("fecha_equivalente::date = ?::date and fecha_completada::date = ?::date and lower(tipo)='venta' and lower(condicion)='contado'", fecha.to_s, fecha.to_s).sum(:total_factura)
-    # factura = CabeceraFactura.find_by_id(55723)
-    # factura = CabeceraFactura.find_by_id(55736)
-    # ncf_modificado = factura.ncf_modificado
-    #
-    # puts "ncf_modificado ".red + " #{ncf_modificado}"
-    # user_id                  = get_current_user[:id]
-    # result = Permiso.verificateUserPermiso(user_id, 'pre_venta')
-    # result = Permiso.verificateUserPermiso(user_id, 'articulo')
-    # result = Permiso.verificateUserPermiso(user_id, 'marca')
-
-    # certification_params = { TipoeCF: 34, numero_comprobante: 'E340000010001' }.with_indifferent_access
-    # document      = Nota.find_by_id(52)
-
-    # certification_params = { TipoeCF: 32, numero_comprobante: 'E320000010002' }.with_indifferent_access
-    # document        = CabeceraFactura.find_by_id(955)
-
-    # document_parsed = DGII_MANAGER.send(document, certification_params)
-    #
-    # res = document_parsed
-    res.set_data(ventas_contado_total_facturado_)
-
-    res.send_response self
-
-  end
-
-  def testFunction_
-    res = Response.new
-
-    res.send_response self
-  end
-
   # ============================================================================================
   # GET PERSONAS OF DOCUMENTO
   # ============================================================================================

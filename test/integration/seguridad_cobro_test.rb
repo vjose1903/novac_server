@@ -118,13 +118,17 @@ class SeguridadCobroTest < ActionDispatch::IntegrationTest
     assert_equal 'configuracion_mora_no_disponible', json.dig('data', 'codigo')
   end
 
-  test 'ruta de depuracion /ruta/test: la fecha se parametriza (sin inyeccion SQL)' do
-    ["2026-01-01' or '1'='1", "x'; DROP TABLE recibos_ingresos; --", "2026-12-01\\"].each do |fecha|
-      get "/ruta/test?fecha=#{CGI.escape(fecha)}", headers: @headers
-      refute_equal 200, response.status, "#{fecha.inspect} no debe interpretarse como SQL" if fecha.include?("or '1'")
+  test 'la ruta de depuracion /ruta/test fue eliminada (404) y no consulta la base' do
+    ["", "?fecha=2026-12-01", "?fecha=#{CGI.escape("x'; DROP TABLE recibos_ingresos; --")}"].each do |consulta|
+      estado = begin
+        get "/ruta/test#{consulta}", headers: @headers
+        response.status
+      rescue ActionController::RoutingError
+        404
+      end
+      assert_equal 404, estado, consulta
     end
     assert ActiveRecord::Base.connection.table_exists?('recibos_ingresos')
-    get "/ruta/test?fecha=2026-12-01", headers: @headers
-    assert_response :success
+    refute Rails.application.routes.routes.any? { |r| r.path.spec.to_s.include?('ruta/test') }
   end
 end

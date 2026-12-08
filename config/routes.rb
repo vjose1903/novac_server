@@ -231,8 +231,6 @@ Rails.application.routes.draw do
 
   # -------------------------------------------------------------------------------------------------------------------------------
 
-  get "ruta/test"              => "application#testFunction"
-
   resources :permisos do
     collection do
       get "custom/parse_permisos_front"  => "permisos#parsePermisosFront"
