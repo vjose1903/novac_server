@@ -178,6 +178,35 @@ class SecuenciasTest < ActiveSupport::TestCase
     assert_equal [1, 2, 3, 4], RecibosIngreso.where(cliente_id: @cliente.id).pluck(:numero_recibo).sort
     assert_equal 4, valor(17)
   end
+  # Un solo cliente serializa los cobros con el lock del cliente y ocultaria la falta del lock de la secuencia: con clientes
+  # distintos solo el lock de SecuenciaFactura (bloquear_para_cobro) evita numeros repetidos.
+  test 'recibos concurrentes de CLIENTES DISTINTOS: numeros unicos y consecutivos (lock de secuencia)' do
+    clientes = Array.new(4) { |i| registrar(Cliente.new(nombre: "Cliente#{i}", apellido: 'Concurrente', telefono: "80900001#{i}0", sexo: 'M', direccion: 'x', balance: 1000.0, limite_credito: 30, maximo_credito: 100_000, vendedor_id: @user.id, estado: true)) }
+    facturas = clientes.map { |c| registrar(CabeceraFactura.new(tipo_factura_id: @tipo_factura.id, user_id: @user.id, cliente_id: c.id, balance: 1000.0, total_factura: 1000.0, estado: true, pagada: false, tipo: 'venta')) }
+    pares = Queue.new
+    clientes.zip(facturas).each { |par| pares << par }
+    resultados = con_lectura_lenta do
+      en_hilos(4) do
+        cliente, factura = pares.pop
+        detalle = { cabecera_factura_id: factura.id, deposito: 10, mora: 0, pago_total: false, descripcion: 'x', pago_a_tiempo: true }
+        RecibosIngreso.create_update_recibo(payload_recibo([detalle]).merge(cliente_id: cliente.id), true)
+      end
+    end
+    assert_equal [true] * 4, resultados.map(&:status_valid), resultados.map { |r| r.get_msgs.to_a }.inspect
+    ids = clientes.map(&:id)
+    assert_equal [1, 2, 3, 4], RecibosIngreso.where(cliente_id: ids).pluck(:numero_recibo).sort
+    assert_equal 4, valor(17)
+    assert_equal [990.0] * 4, facturas.map { |f| f.reload.balance }
+  ensure
+    if clientes
+      DetalleRecibo.where(cabecera_factura_id: facturas.map(&:id)).delete_all if facturas
+      MetodoDePago.where(metodo_de_pago_able_type: 'RecibosIngreso', metodo_de_pago_able_id: RecibosIngreso.where(cliente_id: clientes.map(&:id)).select(:id)).delete_all
+      RecibosIngreso.where(cliente_id: clientes.map(&:id)).delete_all
+      CabeceraFactura.where(id: facturas.map(&:id)).delete_all if facturas
+      Cliente.where(id: clientes.map(&:id)).delete_all
+    end
+  end
+
   # --- por_tipo, has_one y Nota.find_secuencias -------------------------------------------------------------------------
 
   test 'por_tipo devuelve las filas del tipo ordenadas por id (la primera es la de menor id)' do

@@ -148,6 +148,14 @@ class ReporteRecibosPrecisionTest < ActionDispatch::IntegrationTest
     refute_match(/"(bruto|mora|total)":"/, crudo)
   end
 
+  test 'detallado: la totalizacion del modelo (antes del round(2) de estructura_reporte, que enmascara el ruido) es exacta' do
+    params = { desde: '2026-12-01', hasta: '2026-12-31', tipo: Report::ReciboIngreso.detallado, search_by: Report::ReciboBuscarPor.por_cliente, cliente_id: @cliente.id, order: 'asc' }.with_indifferent_access
+    tot = Reportes::Recibos::Recibos.get_recibos(params)[:totalizacion]
+    assert_equal [33.63, 0.31, 33.94], [tot[:bruto], tot[:mora], tot[:total]]
+    [tot[:bruto], tot[:mora], tot[:total]].each { |v| assert_kind_of Float, v }
+    # Con Float estas sumas dan 33.629999999999995 / 0.31000000000000005 / 33.940000000000005: el test detecta una regresion a Float.
+  end
+
   test 'agrupado por dia: totales numericos y exactos' do
     json, crudo = reporte(Report::ReciboIngreso.agrupado)
     filas = json['contenido_reporte']

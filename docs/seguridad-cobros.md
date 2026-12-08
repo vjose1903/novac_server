@@ -30,3 +30,19 @@ Se eliminaron Float/`eval` en `agregar_nota_a_cabecera_factura` y `retirar_nota_
 (`CabeceraFactura.aplicar_monto_a_balance`), `Cliente.monto_mayor_al_balance?`, el reporte de recibos y la totalizacion de CxC:
 BigDecimal exacto, half-up a 2 decimales solo al final. Las columnas siguen siendo `float` en la base (sin migracion); el JSON
 sigue enviando numeros (no strings). Ver `test/services/precision_monetaria_test.rb`.
+
+## Decision pendiente: truncado vs half-up en balances
+
+`Cliente.nuevo_balance_cliente` (balance del cliente en cobros y notas) **trunca** a 2 decimales (`truncate(2)`), mientras que
+`CabeceraFactura.aplicar_monto_a_balance` (balance de la factura al aplicar o retirar notas) redondea **half-up** a 2 decimales.
+Con montos de hasta 2 decimales ambos coinciden (la suma y la resta no generan mas decimales); difieren solo si un monto o un balance
+almacenado trae mas de 2 decimales (p. ej. un balance 9.985 da 9.98 en el cliente y 9.99 en la factura). No se cambio ninguno de los
+dos comportamientos; unificar la regla (recomendado: half-up) es una decision de negocio pendiente.
+
+## Cobertura de pruebas relacionada
+
+- Numeracion de recibos concurrentes de **clientes distintos** (`test/services/secuencias_test.rb`): sin el `.lock` de la secuencia en
+  `bloquear_para_cobro` la numeracion sale repetida ([1, 1, 1, 1]); el test de un solo cliente no lo detecta porque el lock del cliente
+  serializa los cobros.
+- Reporte de recibos detallado: el `round(2)` de `estructura_reporte` oculta el ruido de Float en el JSON final, por eso el test
+  verifica la totalizacion del modelo (`Reportes::Recibos::Recibos.get_recibos`) antes de ese redondeo.
