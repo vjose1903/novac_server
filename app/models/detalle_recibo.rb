@@ -109,7 +109,7 @@ class DetalleRecibo < ApplicationRecord
 
     last_recibo = DetalleRecibo
     .joins("inner join recibos_ingresos on recibos_ingresos.id = detalle_recibos.recibos_ingreso_id")
-    .where("detalle_recibos.cabecera_factura_id=#{id_cabecera} and detalle_recibos.is_ultimo = true")
+    .where("detalle_recibos.cabecera_factura_id = ? and detalle_recibos.is_ultimo = true", id_cabecera.to_i)
     .order("detalle_recibos.created_at DESC")
     .limit(1)
 

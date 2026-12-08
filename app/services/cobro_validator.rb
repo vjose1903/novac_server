@@ -5,6 +5,7 @@ require 'bigdecimal'
 #
 # Devuelve un Response: status 200 si todo es válido; si no, 409 con msg y data = { codigo:, facturas: [...] }.
 class CobroValidator
+  TIPO_RECIBO       = 17
   CODIGO_CONTRATO   = 'contrato_desactualizado'.freeze
   CODIGO_VALIDACION = 'cobro_invalido'.freeze
   CODIGO_MORA       = 'mora_discrepancia'.freeze
@@ -40,6 +41,11 @@ class CobroValidator
     return error.call('No se permite modificar un recibo existente: anule el recibo y cree uno nuevo.') if params[:id].present? || detalles.any? { |d| d[:id].present? }
     return error.call('La fecha del recibo la define el servidor: no envíe fecha_equivalente.') if params[:fecha_equivalente].present?
 
+    # Campos que define el servidor: un recibo se crea siempre activo y del tipo recibo (17). Con estado=false el cobro movía balances
+    # pero el recibo quedaba fuera de reportes y no se podía anular.
+    return error.call('El recibo se crea siempre activo: no envíe estado distinto de true.') unless params[:estado].nil? || params[:estado] == true || params[:estado].to_s == 'true'
+    return error.call("tipo_factura_id debe ser #{TIPO_RECIBO} (recibo de ingreso).") unless params[:tipo_factura_id].nil? || params[:tipo_factura_id].to_s == TIPO_RECIBO.to_s
+
     cliente_id = entero_estricto(params[:cliente_id])
     return error.call('cliente_id debe ser un entero válido.') if cliente_id.nil?
 
@@ -48,6 +54,8 @@ class CobroValidator
     return error.call('No se puede cobrar la misma factura más de una vez en un recibo.') if ids.uniq.size != ids.size
 
     params[:cliente_id] = cliente_id
+    params[:estado] = true
+    params[:tipo_factura_id] = TIPO_RECIBO
     detalles.each_with_index { |d, i| d[:cabecera_factura_id] = ids[i] }
     nil
   end

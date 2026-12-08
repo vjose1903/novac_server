@@ -154,7 +154,7 @@ class RecibosIngreso < ApplicationRecord
     .joins("inner join detalle_recibos on recibos_ingresos.id = detalle_recibos.recibos_ingreso_id")
     .joins("inner join cabecera_facturas on cabecera_facturas.id = detalle_recibos.cabecera_factura_id")
     .joins("inner join clientes on clientes.id = recibos_ingresos.cliente_id")
-    .where("lower(recibos_ingresos.numero_recibo || ' ' || clientes.nombre || ' ' || clientes.apellido || ' ' || cabecera_facturas.numero_comprobante) like lower('%#{arg}%') AND recibos_ingresos.estado = true")
+    .where("lower(recibos_ingresos.numero_recibo || ' ' || clientes.nombre || ' ' || clientes.apellido || ' ' || cabecera_facturas.numero_comprobante) like lower(?) AND recibos_ingresos.estado = true", "%#{ActiveRecord::Base.sanitize_sql_like(arg.to_s)}%")
     .group("recibos_ingresos.id")
     .order("recibos_ingresos.id DESC")
 

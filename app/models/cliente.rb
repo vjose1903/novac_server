@@ -239,7 +239,10 @@ class Cliente < ApplicationRecord
   end
 
   def self.monto_mayor_al_balance?(operacion, totalFactura, balance, ignoreMontoMayor)
-    operacion == '-' && totalFactura.to_f > balance && !ignoreMontoMayor
+    return false unless operacion == '-' && !ignoreMontoMayor
+
+    monto = BigDecimal(totalFactura.to_s.presence || '0') rescue BigDecimal('0')
+    monto > BigDecimal((balance || 0).to_s)
   end
 
   def self.nuevo_balance_cliente(balance, totalFactura, operacion)

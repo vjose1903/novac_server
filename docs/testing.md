@@ -31,6 +31,8 @@ El esquema de prueba se carga con `db:schema:load` (los tests no usan la base de
 | `test/services/cobros_recibo_test.rb`, `anulacion_recibo_test.rb`, `anulacion_notas_test.rb` | cobro, anulacion (incluye concurrencia cobro/anulacion) y notas posteriores |
 | `test/services/secuencias_test.rb` | `SecuenciaFactura.por_tipo` (menor id), `find_secuencias` de factura y nota (nula = 0) |
 | `test/services/reporte_cxc_mora_test.rb`, `test/controllers/reportes_cxc_mora_controller_test.rb` | reporte CxC con mora |
+| `test/integration/filtros_recibos_seguridad_test.rb`, `seguridad_cobro_test.rb` | filtros sin inyeccion SQL, campos definidos por el servidor, totales de reportes de recibos exactos y numericos (ver `docs/seguridad-cobros.md`) |
+| `test/services/precision_monetaria_test.rb` | notas, balance de cliente y montos en BigDecimal (caracterizacion + decimales exactos) |
 | `test/integration/cobros_mora_e2e_test.rb` | flujo completo por HTTP: cobro automatico, solo mora, capital, mora personalizada, anulacion con nota de credito posterior y reporte CxC (caso 191.03 / 49,541.03) |
 
 El E2E no usa `POST /notas` porque ese endpoint depende de DGII/e-CF; la nota de credito se aplica con

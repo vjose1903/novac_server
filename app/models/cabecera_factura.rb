@@ -1727,12 +1727,19 @@ class CabeceraFactura < ApplicationRecord
   end
 
   # =====================================================================================================================
+  # balance (+|-) |monto| en BigDecimal exacto; half-up a 2 decimales solo al final. Sin Float ni eval.
+  def self.aplicar_monto_a_balance(balance, monto, operador)
+    actual = BigDecimal((balance || 0).to_s)
+    delta  = BigDecimal((monto || 0).to_s).abs
+    (operador == '-' ? actual - delta : actual + delta).round(2, BigDecimal::ROUND_HALF_UP).to_f
+  end
+
   def self.agregar_nota_a_cabecera_factura(factura_aplicada, nota)
     res                 = Response.new
     factura             = CabeceraFactura.find_by_id(factura_aplicada[:cabecera_factura_id])
     operador            = nota.tipo_nota == TiposNotas.credito ? '-' : '+'
 
-    factura.balance      = eval "#{factura.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
+    factura.balance      = aplicar_monto_a_balance(factura.balance, factura_aplicada[:total], operador) if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
     monto_nota_credito = factura_aplicada[:total].to_d.abs.round(2)
     monto_factura = factura.total_factura.to_d.abs.round(2)
     factura.estado = false if nota.tipo_nota == TiposNotas.credito && monto_nota_credito == monto_factura
@@ -1752,7 +1759,7 @@ class CabeceraFactura < ApplicationRecord
     res               = Response.new
     operador          = factura_aplicada.tipo_nota == TiposNotas.credito ? '+' : '-'
 
-    self.balance      = eval "#{self.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !self.is_contado || (self.is_viaje && !self.pagada)
+    self.balance      = CabeceraFactura.aplicar_monto_a_balance(self.balance, factura_aplicada[:total], operador) if !self.is_contado || (self.is_viaje && !self.pagada)
     self.estado       = true
     self.tiene_nota   = self.facturas_aplicadas.any? { |factura_ap| factura_ap.id != factura_aplicada.id && factura_ap.nota.estado }
 

@@ -133,15 +133,15 @@ module Reportes
                                   .group(group_by)
                                   .order(order_by)
 
-        total_facturado = 0
-        total_pendiente = 0
+        total_facturado = BigDecimal('0')
+        total_pendiente = BigDecimal('0')
         total_mora = BigDecimal('0')
         total_general = BigDecimal('0')
 
         cuentas = facturas.map do |cf|
           cabeza = cf.attributes
-          total_facturado += cabeza['total_factura'].to_f
-          total_pendiente += cabeza['total_pendiente'].to_f
+          total_facturado += BigDecimal((cabeza['total_factura'] || 0).to_s)
+          total_pendiente += BigDecimal((cabeza['total_pendiente'] || 0).to_s)
 
           cabeza['tipo_documento'] = cabeza['tipo'] == 'venta' ? 'Factura' : 'Pre-venta'
           if tipo != Report::CxC.agrupado
@@ -168,7 +168,7 @@ module Reportes
           sub_titulo += ", Mora #{porcentaje_mora.to_s('F').sub(/\.0\z/, '')}% calculada al #{fecha_calculo_mora.strftime('%d/%m/%Y')} con el balance actual"
         end
 
-        totalizacion = { bruto: 0, descuento: 0, itbis: 0, total: total_pendiente, devuelto: 0, facturado: total_facturado }
+        totalizacion = { bruto: 0, descuento: 0, itbis: 0, total: total_pendiente.round(2, BigDecimal::ROUND_HALF_UP).to_f, devuelto: 0, facturado: total_facturado.round(2, BigDecimal::ROUND_HALF_UP).to_f }
         totalizacion.merge!(mora: total_mora.round(2).to_f, total_general: total_general.round(2).to_f) if calcular_mora
 
         {
