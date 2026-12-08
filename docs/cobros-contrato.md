@@ -123,6 +123,34 @@ Decision de negocio pendiente: se permite anular un recibo aunque existan notas 
 
 Regla de saldos menores a RD$1: `payFactura` guarda balance 0 si el resultado del cobro es < 1 (y marca pagada). `git log -S` solo la encuentra en el commit inicial importado ("solucionando problemas con git"): no hay evidencia de su origen; se CONSERVA (coherente con los filtros `balance >= 1` de listados y reportes). Efecto en la anulacion: el detalle guarda `balance_factura` sin redondear a 0, de ahi se recupera el residuo perdonado r (0 < r < 1) y se devuelve junto al capital, de modo que la factura vuelve exactamente a su balance previo (p. ej. 1000.40 -> cobro 1000 -> 0 -> anular -> 1000.40). El cliente conserva el residuo durante todo el ciclo (el cobro solo le resta el deposito), por lo que no se crean ni se pierden importes. Casos probados: 0.00, 0.01, 0.40, 0.99, 1.00, 1.01. Pendiente de negocio: el residuo perdonado queda en el balance del cliente aunque la factura figure en 0.
 
+## Anulacion: matriz verificada y rechazos conservados (Fase 17)
+
+La reversion incremental (`balance = balance_actual + capital + residuo perdonado`; al cliente solo el capital) no se modifico. Se
+verifico con la semantica real de las notas (`agregar_nota_a_cabecera_factura`) en `test/services/anulacion_notas_test.rb` y
+`anulacion_recibo_test.rb`: caso A (100,000 -> recibo 10,000 -> NC 5,000 -> anular = 95,000), caso B (ND = 105,000), varias notas,
+multi-factura (con nota o recibo posterior en una sola), solo mora, capital + mora, mora personalizada con condonacion (0 y parcial),
+residuos < RD$1, doble anulacion (secuencial y concurrente), cobro/anulacion concurrentes y fallo intermedio con rollback total.
+
+Rechazos que SE CONSERVAN (HTTP 409, sin cambios parciales, el recibo no se muestra como anulado):
+
+| Caso | Motivo | Mensaje al usuario |
+| --- | --- | --- |
+| Recibo posterior sobre alguna factura | Politica conservadora: solo se anula el ultimo recibo de cada factura | "Solo puede anular el ultimo recibo realizado a una factura..." |
+| Factura anulada por nota de credito total (`estado` false) | No hay balance de factura al que devolver lo cobrado | "La factura X fue anulada (nota de credito total)... No se realizo ningun cambio." |
+| Sobrepago historico (deposito > balance previo) o balance inconsistente | El balance resultante excederia `total - NC + ND` | "...el balance resultante de la factura X (A) excede el maximo permitido (B), posible sobrepago o datos inconsistentes. No se realizo ningun cambio; solicite la revision del administrador." |
+
+Reversion coherente posible, NO habilitada (decision de negocio futura). Para el sobrepago existe una formula matematicamente coherente
+(validada con numeros): la factura recibe `min(capital, balance_anterior_factura) + residuo perdonado` y el cliente recibe el deposito
+COMPLETO. Con deposito 10,000 sobre una factura de 5,000 restaura 5,000 y el balance previo del cliente exactos; con una NC posterior de
+1,000 deja la factura en 4,000 y el cliente en 99,000. Para la factura `estado = false` (NC total), quitar la guarda dejaria factura 0
+y cliente 0, tambien consistente. Pero habilitarlo implica **reactivar anulaciones de operaciones historicas con sobrepago** (y
+anulaciones sobre facturas anuladas por NC), con efecto en saldos ya cerrados. El dueño decidio **conservar la proteccion** (409) y exigir
+revision del administrador. Si en el futuro se decide habilitarlo, las condiciones serian: formula anterior, solo para sobrepago
+comprobado (`deposito > balance_anterior_factura`), bajo los mismos locks, con permiso/confirmacion explicita y pruebas con el
+control negativo de cada guarda. No esta implementado; el unico cambio de Fase 17 en produccion es el texto de los mensajes. El cobro
+actual ya no puede generar un sobrepago (`CobroValidator` rechaza deposito > balance). FE: `lista-recibos` muestra el mensaje del
+servidor (interceptor) y siempre recarga la lista tras el intento, sin cambios.
+
 ## Autorizacion de borrado y anulacion
 
 - `GET /recibos_ingresos/revertir/:tipo/:id` (anulacion; el FE usa `revertir/by_id/:id` desde la lista de recibos) exige `recibo_ingreso_revertir_recibo` (accion definida en seedConstantes). Riesgo de despliegue: los roles que anulan hoy deben tener esa accion; antes bastaba la sesion.

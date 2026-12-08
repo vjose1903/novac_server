@@ -163,4 +163,83 @@ class AnulacionNotasTest < ActiveSupport::TestCase
     refute anular(recibo).status_valid
     assert_equal antes, [balances, @facturas[1].reload.balance, RecibosIngreso.count, DetalleRecibo.count]
   end
+
+  # ---- Matriz de consolidacion (Fase 17): la reversion incremental no cambia; solo se completan casos y mensajes ----
+
+  test 'capital con mora y nota de credito posterior: se devuelve solo el capital (la mora no vuelve al balance)' do
+    recibo = cobrar(detalle(@facturas[0], 10_000, 500))
+    nota = aplicar_nota(@facturas[0], 1_000, :credito)
+    assert_equal [89_000.0, 89_000.0], balances
+    notas_antes = [Nota.where(cliente_id: @cliente.id).pluck(:id), FacturaAplicada.where(nota_id: nota.id).pluck(:id)]
+    assert anular(recibo).status_valid
+    assert_equal [99_000.0, 99_000.0], balances
+    assert_equal notas_antes, [Nota.where(cliente_id: @cliente.id).pluck(:id), FacturaAplicada.where(nota_id: nota.id).pluck(:id)], 'las notas se conservan'
+  end
+
+  test 'solo mora con nota de debito posterior: el capital no cambia y la nota se conserva' do
+    recibo = cobrar(detalle(@facturas[0], 0, 250))
+    nota = aplicar_nota(@facturas[0], 300, :debito)
+    assert_equal [100_300.0, 100_300.0], balances
+    assert anular(recibo).status_valid
+    assert_equal [100_300.0, 100_300.0], balances
+    assert Nota.exists?(nota.id) && FacturaAplicada.where(nota_id: nota.id).count == 1, 'la nota y su factura aplicada se conservan'
+  end
+
+  test 'mora personalizada con condonacion (0 y parcial): anular devuelve solo el capital' do
+    [0, 40].each do |mora|
+      payload = payload_recibo([detalle(@facturas[0], 1_000, mora)])
+      # Condonacion: la mora personalizada aplicable (0 o 40) es menor a la automatica; con capital se cobra toda la aplicable.
+      res = RecibosIngreso.create_update_recibo(payload, true)
+      assert res.status_valid, res.get_msgs.inspect
+      assert_equal [99_000.0, 99_000.0], balances
+      assert anular(RecibosIngreso.where(cliente_id: @cliente.id).order(:id).last).status_valid
+      assert_equal [100_000.0, 100_000.0], balances
+    end
+  end
+
+  test 'recibo posterior sobre UNA de las facturas: se rechaza todo con un mensaje claro y sin cambios' do
+    r1 = cobrar(detalle(@facturas[0], 1_000), detalle(@facturas[1], 500))
+    cobrar(detalle(@facturas[1], 200))
+    antes = [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance, RecibosIngreso.count, DetalleRecibo.count]
+    res = anular(r1)
+    refute res.status_valid
+    assert_equal HTTP_STATUS_CODE[:conflict], res.get_status
+    assert_match(/Solo puede anular el último recibo realizado a una factura/, res.get_msgs.join(' '))
+    assert_equal antes, [@facturas.map { |f| f.reload.balance }, @cliente.reload.balance, RecibosIngreso.count, DetalleRecibo.count]
+  end
+
+  test 'factura anulada por nota de credito total: 409 con mensaje claro, el recibo y los balances quedan intactos' do
+    recibo = cobrar(detalle(@facturas[0], 10_000))
+    @facturas[0].update_columns(estado: false)
+    antes = [balances, RecibosIngreso.count, DetalleRecibo.count]
+    res = anular(recibo)
+    refute res.status_valid
+    assert_equal HTTP_STATUS_CODE[:conflict], res.get_status
+    assert_match(/fue anulada \(nota de crédito total\).*No se realizó ningún cambio/, res.get_msgs.join(' '))
+    assert_equal antes, [balances, RecibosIngreso.count, DetalleRecibo.count]
+  end
+
+  # Sobrepago historico sintetico: un cobro antiguo aplico un deposito mayor al balance previo de la factura (el cobro actual lo
+  # rechaza). La factura quedo en 0 y el cliente se redujo por el deposito completo. min(deposito, balance_anterior) restauraria la
+  # factura a su total pero no el exceso que se le descontó al cliente (y con el deposito completo la factura excederia su total):
+  # no hay reversion financieramente coherente sin decidir a mano que pasa con el exceso, por eso se conserva el 409.
+  test 'sobrepago historico sintetico (deposito 10,000 sobre factura de 5,000): 409 claro, sin cambios y sin forzar el balance' do
+    factura = @facturas[0]
+    factura.update_columns(total_factura: 5_000.0, balance: 0.0, pagada: true)
+    @cliente.update_columns(balance: 90_000.0)
+    recibo = RecibosIngreso.new(user_id: @user.id, tipo_factura_id: 17, cliente_id: @cliente.id, total: 10_000, bruto: 10_000, mora: 0, fecha_equivalente: Time.zone.now, estado: true)
+    recibo.save!(validate: false)
+    DetalleRecibo.new(recibos_ingreso_id: recibo.id, cabecera_factura_id: factura.id, deposito: 10_000.0, mora: 0.0, balance_anterior_factura: 5_000.0, balance_factura: 0.0, is_ultimo: true).save!(validate: false)
+    antes = [balances, RecibosIngreso.count, DetalleRecibo.count]
+    res = anular(recibo)
+    refute res.status_valid
+    assert_equal HTTP_STATUS_CODE[:conflict], res.get_status
+    mensaje = res.get_msgs.join(' ')
+    assert_match(/balance resultante de la factura .* \(10000\.00\) excede el máximo permitido \(5000\.00\)/, mensaje)
+    assert_match(/sobrepago/, mensaje)
+    assert_match(/No se realizó ningún cambio; solicite la revisión del administrador/, mensaje)
+    assert_operator mensaje.length, :<=, 260
+    assert_equal antes, [balances, RecibosIngreso.count, DetalleRecibo.count]
+    assert RecibosIngreso.exists?(recibo.id)
+  end
 end

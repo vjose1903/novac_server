@@ -280,7 +280,7 @@ class RecibosIngreso < ApplicationRecord
     cabecera_factura = CabeceraFactura.lock.find(detalle.cabecera_factura_id)
 
     unless cabecera_factura.estado
-      res.add_msg("La factura #{cabecera_factura.numero_comprobante.presence || cabecera_factura.id} fue anulada (nota de crédito total): no se puede anular el recibo.")
+      res.add_msg("La factura #{cabecera_factura.numero_comprobante.presence || cabecera_factura.id} fue anulada (nota de crédito total): no se puede anular el recibo porque no hay un balance de factura al que devolver lo cobrado. No se realizó ningún cambio.")
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
@@ -291,7 +291,7 @@ class RecibosIngreso < ApplicationRecord
     maximo    = balance_maximo_factura(cabecera_factura)
 
     if nuevo.negative? || nuevo > maximo
-      res.add_msg("No se puede anular el recibo: el balance resultante de la factura #{cabecera_factura.numero_comprobante.presence || cabecera_factura.id} (#{format('%.2f', nuevo)}) excede el máximo permitido (#{format('%.2f', maximo)}).")
+      res.add_msg("No se puede anular el recibo: el balance resultante de la factura #{cabecera_factura.numero_comprobante.presence || cabecera_factura.id} (#{format('%.2f', nuevo)}) excede el máximo permitido (#{format('%.2f', maximo)}), posible sobrepago o datos inconsistentes. No se realizó ningún cambio; solicite la revisión del administrador.")
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
