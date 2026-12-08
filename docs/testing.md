@@ -50,6 +50,11 @@ que ademas llaman sin sesion (la API devuelve 401). Nunca pasaron con la autenti
 Tras eliminar esos 38 archivos (lista y evidencia por grupo en `docs/tests-scaffold-clasificacion.md`; simulado en una copia fuera del
 repo): `rails test` completo = **300 runs, 1967 assertions, 0 failures, 0 errors, 0 skips** (3 corridas seriales identicas).
 
+Pruebas de mutacion agregadas despues (cierre de fase 22): `orden_locks_cobro_test.rb` (orden de locks cliente -> facturas por id ascendente -> secuencia,
+por sentencias `FOR UPDATE` y con una segunda conexion real), `serializacion_documentos_test.rb` (`pg_advisory_xact_lock(874310237)` al crear factura y nota),
+`vectores_magnitud_test.rb` (mora y anulacion con montos de 9 digitos donde Float falsea el centavo) y un caso en `cobro_validacion_test.rb` (porcentaje fuera de
+{0, 1, 1.5, 2} con la mora coincidente: `cobro_invalido`). Total actual: **315 runs, 2062 assertions, 0 failures, 0 errors, 0 skips**.
+
 Los scaffold cubrian la intencion de acceso/CRUD; ahora la cubren `test/integration/endpoints_acceso_test.rb` (8 tests) y
 `test/controllers/cuadre_cajas_controller_test.rb` (reescrito en sitio, 9 tests, con sesion real).
 

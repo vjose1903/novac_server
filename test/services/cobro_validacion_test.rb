@@ -92,6 +92,29 @@ class CobroValidacionTest < ActiveSupport::TestCase
     end
   end
 
+  # Caracteriza el contrato ACTUAL (docs/cobros-contrato.md): el porcentaje valido es el conjunto fijo {0, 1, 1.5, 2} del selector del FE
+  # (CobroValidator::PORCENTAJES_PERMITIDOS), no un valor configurable. Aunque la mora enviada coincida EXACTAMENTE con la calculada con ese
+  # porcentaje, el cobro se rechaza como cobro_invalido (y no como mora_discrepancia) y no escribe nada.
+  test 'porcentaje fuera del conjunto permitido con la mora coincidente con ese porcentaje es cobro_invalido sin escrituras' do
+    hoy_caso_real do
+      pagos = MoraCalculator.pagos_desde_detalles(DetalleRecibo.where(cabecera_factura_id: @facturas[0].id).includes(:recibos_ingreso))
+      [7, 3, 0.5, 2.5, 10, -1].each do |pct|
+        mora = MoraCalculator.call(balance: 49_350, fecha_vencimiento: '2026-12-02', porcentaje: pct, pagos: pagos, fecha_calculo: '2026-12-08').mora
+        antes = estado
+        res = cobrar(payload_recibo([automatica(@facturas[0], 1000, mora.to_f, porcentaje: pct)], fecha_calculo: '2026-12-08'))
+        assert_rechazado(res, 'cobro_invalido', /el porcentaje de mora no es válido \(permitidos: 0, 1, 1\.5 y 2\)/)
+        assert_equal antes, estado, "pct #{pct} no debe escribir nada"
+      end
+      # Contraste: cada porcentaje del conjunto permitido SI se acepta cuando la mora enviada coincide con la calculada.
+      [1, 1.5, 2].each_with_index do |pct, i|
+        mora = MoraCalculator.call(balance: @facturas[0].reload.balance, fecha_vencimiento: '2026-12-02', porcentaje: pct, fecha_calculo: '2026-12-08',
+                                   pagos: MoraCalculator.pagos_desde_detalles(DetalleRecibo.where(cabecera_factura_id: @facturas[0].id).includes(:recibos_ingreso))).mora
+        res = cobrar(payload_recibo([automatica(@facturas[0], 100, mora.to_f, porcentaje: pct)], fecha_calculo: '2026-12-08'))
+        assert res.status_valid, "pct #{pct} (#{i}): #{res.get_msgs.inspect}"
+      end
+    end
+  end
+
   test 'porcentaje 0 sin mora es valido' do
     hoy_caso_real do
       res = cobrar(payload_recibo([automatica(@facturas[0], 1000, 0, porcentaje: 0)], fecha_calculo: '2026-12-08'))
