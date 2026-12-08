@@ -27,6 +27,12 @@ class CabeceraConduce < ApplicationRecord
   def self.create_update_conduce(params, is_save=false)
     res = Response.new
     CabeceraConduce.transaction do
+      # La secuencia se bloquea ANTES de leer el numero: dos conduces concurrentes no pueden recibir el mismo.
+      if SecuenciaFactura.bloquear(15).nil?
+        res.add_msg("No existe la secuencia de conduces; contacte a soporte.")
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
 
       conduce                      = CabeceraConduce.where(:id => params["id"]).first_or_initialize
 

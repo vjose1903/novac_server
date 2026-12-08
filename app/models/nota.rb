@@ -339,6 +339,11 @@ class Nota < ApplicationRecord
 
 
     data_secuencias[:actual_secuencia_nota]       = dgii_creation_context[:tipo_de_factura].secuencia_factura
+    if data_secuencias[:actual_secuencia_nota].nil?
+      res.add_msg('No existe la secuencia para este tipo de nota; contacte a soporte.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
     data_secuencias[:numero_documento]            = data_secuencias[:actual_secuencia_nota][:secuencia] + 1
 
     numero_comprobante                            = Nota.format_comprobante(next_secuencia_comprobante, params)

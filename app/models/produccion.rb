@@ -10,6 +10,12 @@ class Produccion < ApplicationRecord
   def self.create_update_produccion(params, is_save=false)
 		res                                   = Response.new
     Produccion.transaction do
+      # La secuencia se bloquea ANTES de leer el numero: dos producciones concurrentes no pueden recibir el mismo.
+      if SecuenciaFactura.bloquear(16).nil?
+        res.add_msg("No existe la secuencia de producciones; contacte a soporte.")
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
 
 			produccion                          = Produccion.where(:id => params["id"]).first_or_initialize
 

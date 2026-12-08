@@ -36,7 +36,11 @@ class RecibosIngreso < ApplicationRecord
 
     RecibosIngreso.transaction do
       # Orden de locks único: clientes -> facturas (por id) -> secuencia. Los balances se re-leen bajo lock.
-      bloquear_para_cobro(params)
+      if bloquear_para_cobro(params).empty?
+        res.add_msg('No existe la secuencia de recibos; contacte a soporte.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
 
 			recibo                       = RecibosIngreso.where(:id => params[:id]).first_or_initialize
 
@@ -130,7 +134,7 @@ class RecibosIngreso < ApplicationRecord
     factura_ids = detalles.map { |detalle| detalle[:cabecera_factura_id] }.reject(&:blank?).map(&:to_i).uniq.sort
 
     bloquear_clientes_y_facturas(params[:cliente_id], factura_ids)
-    SecuenciaFactura.where(tipo_factura_id: 17).order(:id).lock.pluck(:id)
+    SecuenciaFactura.por_tipo(17).lock.pluck(:id)
   end
 
   # Tramo común de cobro y anulación: clientes (por id) y luego facturas (por id).

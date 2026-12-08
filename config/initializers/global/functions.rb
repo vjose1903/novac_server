@@ -385,12 +385,19 @@ def dobleDesEncriptar(data_to_compress)
   return data_uncompressed
 end
 # ---------------------------------------------------------------------------------------------------------
-def updateSecuencias(tipo_secuencia_id)
+# Incrementa la secuencia del documento identificada por `tipo_factura_id` (NO por el id de la fila), con FOR UPDATE y dentro
+# de la transaccion del documento: si esta se revierte, el numero no se consume. Si la secuencia no existe responde 409.
+def updateSecuencias(tipo_factura_id)
     res                         = Response.new
 
-    # La secuencia se lee (find_secuencia) por tipo_factura_id: se incrementa por la misma clave y bajo lock.
-    secuenciaBackend            = SecuenciaFactura.lock.find_by(tipo_factura_id: tipo_secuencia_id)
-    actual                      = secuenciaBackend.secuencia
+    secuenciaBackend            = SecuenciaFactura.bloquear(tipo_factura_id)
+    if secuenciaBackend.nil?
+      res.add_msg("No existe la secuencia del documento (tipo #{tipo_factura_id}); contacte a soporte.")
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+
+    actual                      = secuenciaBackend.secuencia || 0
     secuenciaBackend.secuencia  = actual + 1
 
     unless secuenciaBackend.save!

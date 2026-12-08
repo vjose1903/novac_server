@@ -474,8 +474,13 @@ class CabeceraFactura < ApplicationRecord
 
     entidad_secuencia_id                            = params[:FACTURA_DE].present? && !params[:FACTURA_DE].nil? ? params[:FACTURA_DE] : params[:tipo_factura_id]
 
-    data_secuencias[:actual_secuencia_entidad]      = SecuenciaFactura.find_by_tipo_factura_id(entidad_secuencia_id)
-    data_secuencias[:numero_factura]                = data_secuencias[:actual_secuencia_entidad][:secuencia] + 1
+    data_secuencias[:actual_secuencia_entidad]      = SecuenciaFactura.por_tipo(entidad_secuencia_id).first
+    if data_secuencias[:actual_secuencia_entidad].nil?
+      res.add_msg('No existe la secuencia para este tipo de documento; contacte a soporte.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    data_secuencias[:numero_factura]                = (data_secuencias[:actual_secuencia_entidad][:secuencia] || 0) + 1
 
     numero_comprobante                              = CabeceraFactura.format_comprobante(next_secuencia_comprobante, params)
     data_secuencias[:numero_comprobante]            = numero_comprobante
