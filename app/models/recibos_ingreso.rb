@@ -73,7 +73,8 @@ class RecibosIngreso < ApplicationRecord
       recibo.bruto                 = params[:bruto]
       recibo.mora                  = params[:mora]
       recibo.total                 = params[:total]
-      recibo.balance_cliente       = params[:balance_cliente]
+      # balance_cliente lo define el servidor tras aplicar los detalles (ver mas abajo); el valor enviado por el cliente se ignora.
+      recibo.balance_cliente       = nil
 
 			recibo.valid?
 
@@ -91,6 +92,10 @@ class RecibosIngreso < ApplicationRecord
       }
 
       if res.status_valid
+        # Balance del cliente DESPUES del cobro: el persistido (ya descontado el capital de cada detalle, con la convencion
+        # existente de truncado a 2 decimales de Cliente.nuevo_balance_cliente), leido en esta transaccion bajo el lock del cliente.
+        recibo.balance_cliente = Cliente.where(id: recibo.cliente_id).pick(:balance)
+
         if recibo.errors.empty? && (!is_save || (is_save && recibo.save!))
           MetodoDePago.reemplazar!(recibo, pagos)
 

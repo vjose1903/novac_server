@@ -19,7 +19,7 @@ reglas de acceso. La autorizacion es por rol/accion (`Permiso` + `Accion`), y so
 | 4 | Media | `estado=false` en el cobro: movia balances pero el recibo quedaba fuera de reportes y no se podia anular. | Corregido (409 `cobro_invalido`) |
 | 5 | Media | `tipo_factura_id` arbitrario en el recibo. | Corregido (solo 17) |
 | 6 | - | Lecturas sin permiso adicional (recibos, clientes, balances, CxC): **decision de negocio confirmada**, no es un hallazgo. Se exige autenticacion; no se introducen permisos de lectura. | Con pruebas (`permisos_recibos_test.rb`) |
-| 7 | Baja | `balance_cliente` del recibo lo fija el cliente (campo informativo, no afecta balances; puede guardar un valor arbitrario). | Pendiente: calcular en el servidor |
+| 7 | Baja | `balance_cliente` del recibo lo fija el cliente (campo informativo, no afecta balances; puede guardar un valor arbitrario). | Corregido (Fase 15): lo calcula el servidor; ver `docs/cobros-contrato.md` |
 | 8 | Info | Ya controlados antes: sobreescritura via `id`, `fecha_equivalente`, ids de detalle, `user_id`/`numero_recibo` ignorados, factura de otro cliente (409 sin revelar su balance), 403 por accion en create/update/destroy/revertir. | Con pruebas |
 | 9 | Info | Mensajes de error de configuracion de mora son fijos (no filtran la excepcion de Firebase). `filter_parameters` no incluye montos ni ids; los parametros del cobro (montos, ids) se registran en el log de Rails, sin credenciales. | Sin cambios |
 | 10 | Info | La autenticacion se omite cuando `RAILS_ENV == development` (`application_controller.rb`). | Verificar que produccion nunca corra en ese entorno |

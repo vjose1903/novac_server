@@ -51,6 +51,17 @@ class SeguridadCobroTest < ActionDispatch::IntegrationTest
     [@facturas[0].reload.balance, @cliente.reload.balance, RecibosIngreso.where(cliente_id: @cliente.id).count, DetalleRecibo.where(cabecera_factura_id: @facturas[0].id).count]
   end
 
+  test 'balance_cliente de la respuesta HTTP es el confirmado por el servidor aunque el cliente envie otro (o ninguno)' do
+    [123_456.78, nil].each_with_index do |valor, i|
+      estado_http, cuerpo_resp = cobrar({ balance_cliente: valor })
+      assert_equal 200, estado_http, response.body
+      esperado = 4_900.0 - (i * 100)
+      assert_equal esperado, cuerpo_resp.dig('data', 'recibo', 'balance_cliente')
+      assert_equal esperado, RecibosIngreso.where(cliente_id: @cliente.id).order(:id).last.balance_cliente
+      assert_equal esperado, @cliente.reload.balance
+    end
+  end
+
   test 'cobro normal sigue funcionando y el recibo queda activo, del tipo 17 y a nombre del usuario autenticado' do
     estado_http, = cobrar
     assert_equal 200, estado_http, response.body

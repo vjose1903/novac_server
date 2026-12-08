@@ -81,6 +81,24 @@ Contrato del recibo: `usa_mora` (booleano estricto) es obligatorio; ausente => `
 
 Reporte de cuentas por cobrar: con `include_mora` y la mora deshabilitada responde `409 mora_deshabilitada` (se rechaza en vez de ignorar para no entregar un reporte distinto al pedido); sin certeza de la configuracion, `503 configuracion_mora_no_disponible`. El FE no pide mora si `usa_mora` es false.
 
+## `balance_cliente` del recibo: lo define el servidor
+
+Semantica (verificada en el codigo): `recibos_ingresos.balance_cliente` es el **balance del cliente DESPUES del cobro**, es decir el
+valor persistido de `clientes.balance` una vez descontado el capital (`deposito`) de cada detalle. La mora no se resta del balance del
+cliente (solo el capital), por lo que un cobro solo de mora deja el balance igual. Se usa la convencion existente de
+`Cliente.nuevo_balance_cliente` (truncado a 2 decimales); no se unifica con el half-up de mora/factura. El perdon de saldos menores a
+RD$1 aplica solo a la factura, no al balance del cliente.
+
+- Se calcula en `RecibosIngreso.create_update_recibo`, en la misma transaccion del cobro, despues de aplicar todos los detalles y bajo el
+  lock del cliente (el mismo que toma `ajustarBalanceCliente`): `Cliente.where(id:).pick(:balance)`.
+- El valor que envie el cliente se **ignora siempre** (negativo, enorme, texto, nulo o ausente): no hay error por discrepancia, para no
+  romper a un front antiguo que todavia lo envia. El front nuevo ya no lo envia.
+- La respuesta del `POST /recibos_ingresos` devuelve el valor confirmado en `data.recibo.balance_cliente` (mismo valor que se persiste y
+  que el balance real del cliente tras el cobro). Un cobro concurrente del mismo cliente se serializa por el lock: cada recibo guarda el
+  balance que ese cobro dejo, y el ultimo coincide con el balance final.
+- Ante un fallo se revierte todo, incluido el recibo; no hay valor confirmado.
+- Cobros previos a este cambio conservan el valor historico que envio el cliente (no se reescribe historia).
+
 ## Autorizacion del cobro
 
 `POST /recibos_ingresos` exige sesion valida (`validateUserIsLogging!`) y el permiso `recibo_ingreso_create`; `PUT/PATCH` exige `recibo_ingreso_update` (permiso + accion de `User#get_permisos`, como el resto del sistema: seedConstantes define `recibo_ingreso` con acciones create/update). Sin el permiso `403` y no se escribe nada; la autorizacion se evalua antes de buscar el recibo. El route guard del FE abre el formulario con cualquiera de create/read_one/update/destroy, pero el cobro es una creacion: un rol que solo tuviera read_one/update/destroy ya no puede cobrar y requiere `create`. No existe un permiso especifico para mora personalizada y no se inventa uno: quien puede cobrar puede usarla (acepta cualquier valor >= 0 si la mora esta habilitada). Limitacion residual: cualquier usuario con permiso de cobro puede condonar mora; restringirlo requiere una decision de negocio (nuevo permiso). Riesgo de despliegue: la base debe tener cargados esos permisos (los mismos que usa el FE para el menu).
