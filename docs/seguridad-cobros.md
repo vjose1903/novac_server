@@ -37,7 +37,7 @@ sigue enviando numeros (no strings). Ver `test/services/precision_monetaria_test
 `CabeceraFactura.aplicar_monto_a_balance` (balance de la factura al aplicar o retirar notas) redondea **half-up** a 2 decimales.
 Con montos de hasta 2 decimales ambos coinciden (la suma y la resta no generan mas decimales); difieren solo si un monto o un balance
 almacenado trae mas de 2 decimales (p. ej. un balance 9.985 da 9.98 en el cliente y 9.99 en la factura). No se cambio ninguno de los
-dos comportamientos; unificar la regla (recomendado: half-up) es una decision de negocio pendiente.
+dos comportamientos; unificar la regla (recomendado: half-up) es una decision de negocio pendiente. Detalle y pruebas de caracterizacion: `docs/convenciones-monetarias.md`.
 
 ## Cobertura de pruebas relacionada
 
