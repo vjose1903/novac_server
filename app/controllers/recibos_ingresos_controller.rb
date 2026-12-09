@@ -73,11 +73,20 @@ class RecibosIngresosController < ApplicationController
     'revertirRecibos' => 'recibo_ingreso_revertir_recibo'
   }.freeze
 
+  # Mensaje por accion (el permiso exigido no cambia). Formato estandar de errores del API: { data: nil, msg: [..] } (lista), que el
+  # interceptor del FE muestra como notificacion; un string en msg no se mostraba y el usuario veia un 403 silencioso.
+  MENSAJE_SIN_PERMISO = {
+    'create' => 'No tienes permiso para registrar recibos.',
+    'update' => 'No tienes permiso para modificar recibos.',
+    'destroy' => 'No tienes permiso para eliminar recibos.',
+    'revertirRecibos' => 'No tienes permiso para anular recibos.'
+  }.freeze
+
   def autorizar_cobro!
     usuario = current_user
     return if usuario && usuario.get_permisos.map { |registro| registro['permiso'] }.include?(PERMISO_POR_ACCION.fetch(action_name))
 
-    render json: { msg: 'No tiene permisos para registrar recibos de ingreso.' }, status: HTTP_STATUS_CODE[:forbidden]
+    render json: { data: nil, msg: [MENSAJE_SIN_PERMISO.fetch(action_name)] }, status: HTTP_STATUS_CODE[:forbidden]
   end
 
   def get_parametros_opcionales

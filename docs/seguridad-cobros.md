@@ -55,6 +55,10 @@ dos comportamientos; unificar la regla (recomendado: half-up) es una decision de
   staging y sin valor; no se arranco el entorno production).
 - **Escrituras**: `recibo_ingreso_create` (POST), `_update` (PUT/PATCH), `_destroy` (DELETE) y `_revertir_recibo` (anulacion); cada accion exige
   su permiso y uno no sustituye a otro.
+- **Mensaje del 403**: el rechazo por falta de permiso responde `{ data: null, msg: ["..."] }` (lista) con un mensaje por accion (registrar,
+  modificar, eliminar, anular recibos). El interceptor del FE solo notifica `msg` en lista y, para el 403, tambien un `msg` en texto
+  (compatibilidad con un BE anterior); un 401/409/500 con `msg` en texto sigue sin notificarse (comportamiento previo, no modificado).
+  El icono Anular del listado solo se muestra con `recibo_ingreso_revertir_recibo` (el BE rechaza igualmente la anulacion sin el permiso).
 - **Mora personalizada**: la usa quien tiene `recibo_ingreso_create`; no hay permiso adicional.
 - **PUT/update**: con `recibo_ingreso_update` el PUT pasa la autorizacion, pero el servidor no permite editar un recibo existente (409
   `cobro_invalido`: "anule el recibo y cree uno nuevo"). El permiso y el comportamiento son coherentes: la correccion de un recibo es

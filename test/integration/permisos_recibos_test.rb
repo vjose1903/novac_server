@@ -142,6 +142,45 @@ class PermisosRecibosTest < ActionDispatch::IntegrationTest
     assert RecibosIngreso.exists?(recibo.id)
   end
 
+  # El 403 usa el formato estandar { data: nil, msg: [..] } (lista: el interceptor del FE solo notifica listas) con un mensaje por accion.
+  # Un msg string producia un 403 silencioso en la pantalla. El permiso exigido por accion no cambia (ver pruebas anteriores).
+  test '403 por accion: formato estandar (msg lista, data nil) con mensaje propio y sin escrituras' do
+    recibo = recibo_existente
+    quitar_roles
+    antes = balances
+    esperado = {
+      'crear' => 'No tienes permiso para registrar recibos.',
+      'modificar' => 'No tienes permiso para modificar recibos.',
+      'eliminar' => 'No tienes permiso para eliminar recibos.',
+      'anular' => 'No tienes permiso para anular recibos.'
+    }
+    obtenido = {}
+    cobrar
+    obtenido['crear'] = JSON.parse(response.body)
+    put "/recibos_ingresos/#{recibo.id}", params: payload_recibo([detalle(10)]).to_json, headers: @headers
+    obtenido['modificar'] = JSON.parse(response.body)
+    delete "/recibos_ingresos/#{recibo.id}", headers: @headers
+    obtenido['eliminar'] = JSON.parse(response.body)
+    get "/recibos_ingresos/revertir/by_id/#{recibo.id}", headers: @headers
+    obtenido['anular'] = JSON.parse(response.body)
+    esperado.each do |accion, mensaje|
+      cuerpo = obtenido.fetch(accion)
+      assert_kind_of Array, cuerpo['msg'], "#{accion}: msg debe ser una lista"
+      assert_equal [mensaje], cuerpo['msg'], accion
+      assert cuerpo.key?('data') && cuerpo['data'].nil?, "#{accion}: data debe ser null"
+    end
+    assert_equal antes, balances
+    assert RecibosIngreso.exists?(recibo.id)
+  end
+
+  test 'anular sin revertir_recibo no menciona registrar y la peticion directa sigue siendo 403' do
+    recibo = recibo_existente # solo create
+    get "/recibos_ingresos/revertir/by_id/#{recibo.id}", headers: @headers
+    assert_response :forbidden
+    assert_equal ['No tienes permiso para anular recibos.'], JSON.parse(response.body)['msg']
+    refute_match(/registrar/, response.body)
+  end
+
   test 'solo create: cobra (200) pero PUT, DELETE y anular siguen siendo 403' do
     recibo = recibo_existente
     antes = balances
