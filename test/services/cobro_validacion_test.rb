@@ -209,17 +209,36 @@ class CobroValidacionTest < ActiveSupport::TestCase
     end
   end
 
-  test 'contrato incompleto o desactualizado es rechazado con codigo estable' do
+  # Mensaje al usuario sin nombres de campos (tecnicismos); el detalle de lo que faltaba va solo al log del servidor.
+  def capturar_log
+    io = StringIO.new
+    anterior = Rails.logger
+    Rails.logger = Logger.new(io)
+    yield
+    io.string
+  ensure
+    Rails.logger = anterior
+  end
+
+  test 'contrato incompleto o desactualizado es rechazado con codigo estable, sin tecnicismos en el mensaje y con el detalle en el log' do
     antes = estado
-    assert_rechazado(cobrar(payload_recibo([detalle(@facturas[0], 100, 0)], completar: false)), 'contrato_desactualizado', /desactualizado/)
-    sin_fecha = payload_recibo([detalle(@facturas[0], 100, 0)]); sin_fecha.delete(:fecha_calculo)
-    assert_rechazado(cobrar(sin_fecha), 'contrato_desactualizado')
-    [:modo_mora, :mora_aplicable, :balance_esperado].each do |campo|
-      p = payload_recibo([detalle(@facturas[0], 100, 0)]); p[:detalle_recibos][0].delete(campo)
-      assert_rechazado(cobrar(p), 'contrato_desactualizado', /#{campo}/)
+    log = capturar_log do
+      assert_rechazado(cobrar(payload_recibo([detalle(@facturas[0], 100, 0)], completar: false)), 'contrato_desactualizado', /desactualizado.*Actualice la aplicación/)
+      sin_fecha = payload_recibo([detalle(@facturas[0], 100, 0)]); sin_fecha.delete(:fecha_calculo)
+      assert_rechazado(cobrar(sin_fecha), 'contrato_desactualizado')
+      [:modo_mora, :mora_aplicable, :balance_esperado].each do |campo|
+        p = payload_recibo([detalle(@facturas[0], 100, 0)]); p[:detalle_recibos][0].delete(campo)
+        res = cobrar(p)
+        assert_rechazado(res, 'contrato_desactualizado')
+        refute_match(/#{campo}|fecha_calculo|usa_mora/, res.get_msgs.join(' '), 'el mensaje al usuario no debe nombrar campos tecnicos')
+        assert_equal ['La solicitud usa un contrato de cobro desactualizado. Actualice la aplicación.'], res.get_msgs
+      end
+      p = payload_recibo([detalle(@facturas[0], 100, 0, modo_mora: 'automatica')]); # automática sin porcentaje_mora
+      assert_rechazado(cobrar(p), 'contrato_desactualizado')
     end
-    p = payload_recibo([detalle(@facturas[0], 100, 0, modo_mora: 'automatica')]); # automática sin porcentaje_mora
-    assert_rechazado(cobrar(p), 'contrato_desactualizado', /porcentaje_mora/)
+    assert_match(/modo_mora/, log)
+    assert_match(/porcentaje_mora/, log)
+    assert_match(/fecha_calculo/, log)
     assert_equal antes, estado
   end
 

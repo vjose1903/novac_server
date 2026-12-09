@@ -21,12 +21,30 @@ class MoraConfiguracion
   TTL_NEGATIVO         = 4
   EMPRESA_VALIDA       = /\A[a-zA-Z0-9_-]{1,128}\z/
 
-  class NoDisponible < StandardError
-    attr_reader :codigo
+  # Motivo del 503 (campo `motivo` de la respuesta; el HTTP y el `codigo` existentes no cambian) y si reintentar puede resolverlo.
+  # Mensaje al usuario: sin variables, causas ni credenciales (el detalle tecnico solo va al log del servidor).
+  MOTIVOS = {
+    'empresa_no_configurada' => { reintentable: false, mensaje: 'El sistema de cobros no está configurado correctamente. Contacta al administrador.' },
+    'empresa_no_corresponde' => { reintentable: false, mensaje: 'El sistema de cobros no está configurado correctamente. Contacta al administrador.' },
+    'mora_no_definida'       => { reintentable: false, mensaje: 'La configuración de mora de la empresa no es válida. Contacta al administrador.' },
+    'servicio_no_disponible' => { reintentable: true,  mensaje: 'No se pudo consultar la configuración de cobros. Intenta nuevamente en unos momentos.' }
+  }.freeze
 
-    def initialize(mensaje = nil, codigo: CODIGO_NO_DISPONIBLE)
+  class NoDisponible < StandardError
+    attr_reader :codigo, :motivo
+
+    def initialize(mensaje = nil, codigo: CODIGO_NO_DISPONIBLE, motivo: 'servicio_no_disponible')
       super(mensaje)
       @codigo = codigo
+      @motivo = motivo
+    end
+
+    def reintentable?
+      MOTIVOS.fetch(motivo)[:reintentable]
+    end
+
+    def mensaje_usuario
+      MOTIVOS.fetch(motivo)[:mensaje]
     end
   end
 
@@ -56,11 +74,11 @@ class MoraConfiguracion
     def resolver_empresa(solicitada)
       fija = ENV['FIREBASE_EMPRESA_ID'].to_s.strip
       unless fija.match?(EMPRESA_VALIDA)
-        raise NoDisponible.new('La instalación no tiene configurada la empresa (FIREBASE_EMPRESA_ID); contacte a soporte.', codigo: CODIGO_SIN_EMPRESA)
+        raise NoDisponible.new('La instalación no tiene configurada la empresa (FIREBASE_EMPRESA_ID); contacte a soporte.', codigo: CODIGO_SIN_EMPRESA, motivo: 'empresa_no_configurada')
       end
 
       solicitada = solicitada.to_s.strip
-      raise NoDisponible, 'La empresa de la solicitud no corresponde a esta instalación.' if solicitada.present? && solicitada != fija
+      raise NoDisponible.new('La empresa de la solicitud no corresponde a esta instalación.', motivo: 'empresa_no_corresponde') if solicitada.present? && solicitada != fija
 
       fija
     end
@@ -72,7 +90,7 @@ class MoraConfiguracion
       @mutex.synchronize do
         entrada = @cache[empresa]
         if entrada && entrada[:expira] > ahora
-          raise NoDisponible, entrada[:error] if entrada[:error]
+          raise NoDisponible.new(entrada[:error], motivo: entrada[:motivo]) if entrada[:error]
 
           return entrada[:valor]
         end
@@ -80,11 +98,17 @@ class MoraConfiguracion
 
       valor = begin
         proveedor.call(empresa)
+      rescue FirebaseConfigurationService::ConfiguracionNoDefinida => e
+        Rails.logger.error("Configuración de mora (#{empresa}): #{e.class}: #{e.message.to_s[0, 200]}")
+        recordar_fallo(empresa, 'La configuración de mora no está definida para la empresa.', 'mora_no_definida')
       rescue StandardError => e
-        Rails.logger.error("Configuración de mora (#{empresa}): #{e.class}")
-        recordar_fallo(empresa, ahora, 'No se pudo leer la configuración de mora.')
+        Rails.logger.error("Configuración de mora (#{empresa}): #{e.class}: #{e.message.to_s[0, 200]}")
+        recordar_fallo(empresa, 'No se pudo leer la configuración de mora.', 'servicio_no_disponible')
       end
-      recordar_fallo(empresa, ahora, 'La configuración de mora no está definida para la empresa.') unless [true, false].include?(valor)
+      unless [true, false].include?(valor)
+        Rails.logger.error("Configuración de mora (#{empresa}): el proveedor devolvió un valor no booleano (#{valor.class})")
+        recordar_fallo(empresa, 'La configuración de mora no está definida para la empresa.', 'mora_no_definida')
+      end
 
       @mutex.synchronize { @cache[empresa] = { valor: valor, expira: ahora + TTL } }
       valor
@@ -95,7 +119,8 @@ class MoraConfiguracion
       habilitada = habilitada?(empresa_solicitada)
       informada = params[:usa_mora]
       unless [true, false].include?(informada)
-        return error(409, CobroValidator::CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado: falta usa_mora. Actualice la aplicación.')
+        Rails.logger.warn('Cobro rechazado: la solicitud no trae usa_mora booleano (contrato desactualizado).')
+        return error(409, CobroValidator::CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado. Actualice la aplicación.')
       end
       if informada != habilitada
         return error(409, CODIGO_CAMBIO, 'La configuración de mora cambió. Revise los montos y confirme nuevamente.', usa_mora_servidor: habilitada)
@@ -105,7 +130,7 @@ class MoraConfiguracion
 
       nil
     rescue NoDisponible => e
-      error(503, e.codigo, "#{e.message} Intente de nuevo; no se registró el cobro.")
+      error_no_disponible(e)
     end
 
     # Reporte: con mora deshabilitada no se acepta include_mora.
@@ -114,15 +139,16 @@ class MoraConfiguracion
 
       error(409, CODIGO_DESHABILITADA, 'La mora está deshabilitada: no se puede incluir mora en el reporte.')
     rescue NoDisponible => e
-      error(503, e.codigo, "#{e.message} Intente de nuevo; no se generó el reporte.")
+      error_no_disponible(e)
     end
 
     private
 
     # Caché negativa corta: el fallo no equivale a true/false, solo evita repetir la lectura inmediatamente.
-    def recordar_fallo(empresa, ahora, mensaje)
-      @mutex.synchronize { @cache[empresa] = { error: mensaje, expira: ahora + TTL_NEGATIVO } }
-      raise NoDisponible, mensaje
+    # El TTL corre desde que falla la lectura: con timeouts de varios segundos, contarlo desde antes de leer lo dejaba vencido de entrada.
+    def recordar_fallo(empresa, mensaje, motivo)
+      @mutex.synchronize { @cache[empresa] = { error: mensaje, motivo: motivo, expira: @reloj.call + TTL_NEGATIVO } }
+      raise NoDisponible.new(mensaje, motivo: motivo)
     end
 
     def leer_firebase(empresa_id)
@@ -142,6 +168,12 @@ class MoraConfiguracion
 
         positivo?(d[:mora]) || positivo?(d[:mora_aplicable]) || (d[:modo_mora].to_s == 'automatica' && positivo?(d[:porcentaje_mora]))
       end
+    end
+
+    # 503: el mensaje al usuario no incluye detalles tecnicos (ver MOTIVOS); `motivo` y `reintentable` ayudan al cliente a decidir.
+    def error_no_disponible(excepcion)
+      Rails.logger.error("Configuración de mora no disponible (#{excepcion.codigo}/#{excepcion.motivo}): #{excepcion.message}")
+      error(503, excepcion.codigo, excepcion.mensaje_usuario, motivo: excepcion.motivo, reintentable: excepcion.reintentable?)
     end
 
     def error(status, codigo, mensaje, extra = {})

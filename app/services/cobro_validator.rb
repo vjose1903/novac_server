@@ -77,9 +77,15 @@ class CobroValidator
     detalles = Array(@params[:detalle_recibos]).select { |d| d.respond_to?(:key?) || d.is_a?(Hash) }
     return fallo(CODIGO_VALIDACION, 'El recibo debe tener al menos una factura.') if detalles.empty?
 
-    return fallo(CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado: falta fecha_calculo. Actualice la aplicación.') unless fecha_calculo_valida?
+    unless fecha_calculo_valida?
+      Rails.logger.warn('Cobro rechazado: la solicitud no trae fecha_calculo valida (contrato desactualizado).')
+      return fallo(CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado. Actualice la aplicación.')
+    end
     faltantes = detalles.each_with_index.flat_map { |d, i| campos_contrato_faltantes(d, i) }
-    return fallo(CODIGO_CONTRATO, "La solicitud usa un contrato de cobro desactualizado: #{faltantes.join(', ')}. Actualice la aplicación.") if faltantes.any?
+    if faltantes.any?
+      Rails.logger.warn("Cobro rechazado: contrato desactualizado (#{faltantes.join(', ')}).")
+      return fallo(CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado. Actualice la aplicación.')
+    end
 
     unless @fecha_calculo == Date.current
       return fallo(CODIGO_FECHA, "La fecha de cálculo de la mora (#{@fecha_calculo}) no coincide con la fecha del servidor (#{Date.current}). Verifique la fecha y la zona horaria del equipo, revise los montos y confirme nuevamente.", fecha_servidor: Date.current.iso8601)

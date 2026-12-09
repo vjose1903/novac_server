@@ -54,6 +54,7 @@ El BE viejo es mas riesgoso de lo que sugiere la anulacion con mora. Mediciones 
 ### Que combinaciones son seguras
 
 - **Seguras para operar**: FE nuevo + BE nuevo.
+- Un FE sin la Fase 24 contra el BE nuevo muestra dos notificaciones por error de cobro (la del interceptor y la de la pantalla); el FE con la Fase 24 muestra una sola.
 - **Seguras pero sin cobros** (se rechazan sin escribir y con mensaje claro): FE viejo + BE nuevo. Es el estado de una maquina no actualizada cuando se activa el BE nuevo.
 - **No seguras para anular ni borrar**: cualquier combinacion con BE viejo. **Con el BE viejo no se debe anular NINGUN recibo (no solo los de mora) ni usar DELETE**: ademas de inflar el cliente por la mora, deja mal el balance de la factura cuando hay NC/ND posteriores y DELETE no restaura nada. Los cobros siguen siendo posibles pero sin validar la mora y sin validar sobrepagos ni permisos. La prohibicion es total y la ventana con BE viejo debe ser la minima.
 - El FE nuevo con el BE viejo empeora la experiencia, no el dinero: falla el reporte de CxC con mora y el recibo no imprime el balance del cliente.
@@ -182,7 +183,7 @@ pg_restore --list respaldo_pre_mora_<fecha>.dump | head   # comprobar que el arc
 
 ## 7. Mensajes en el FE
 
-`contrato_desactualizado` y `empresa_no_configurada` se muestran en espanol (actualizar la aplicacion / avisar al administrador); no reenvian ni recargan y liberan `isSubmitting`. El doble envio con el primer POST en vuelo produce un solo POST (verificado con y sin el guard en una copia). `configuracion_mora_cambio` actualiza la configuracion local con el valor del servidor, recarga las facturas y avisa.
+`contrato_desactualizado` (titulo ACTUALIZACION REQUERIDA) y los 503 de configuracion (titulo ERROR, mensaje segun `motivo`: configuracion de cobros / mora invalida / reintentar) se muestran en espanol con UNA sola notificacion por error (el interceptor no duplica los codigos que atiende la pantalla de ingresos); no reenvian ni recargan y liberan `isSubmitting`. El doble envio con el primer POST en vuelo produce un solo POST (verificado con y sin el guard en una copia). `configuracion_mora_cambio` actualiza la configuracion local con el valor del servidor, recarga las facturas y avisa.
 
 ## 8. Limites y pendientes
 

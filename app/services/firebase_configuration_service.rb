@@ -36,6 +36,8 @@ class FirebaseConfigurationService
   end
 
   class Conflict < StandardError; end
+  # El documento o el campo no existen o no son booleanos (configuracion permanente: reintentar no la corrige).
+  class ConfiguracionNoDefinida < RuntimeError; end
 
   def update(empresa_id:, machine_id:, config:, only_missing: false, expected_general_revision: nil, expected_machine_revision: nil, schema_version: nil)
     [empresa_id, machine_id].each do |id|
@@ -131,7 +133,7 @@ class FirebaseConfigurationService
 
     document = read_document("Empresas/#{empresa_id}/general_configuration/app")
     field = document.dig('fields', key)
-    raise "La configuración #{key} no está definida" unless field.is_a?(Hash) && [true, false].include?(field['booleanValue'])
+    raise ConfiguracionNoDefinida, "La configuración #{key} no está definida" unless field.is_a?(Hash) && [true, false].include?(field['booleanValue'])
 
     field['booleanValue']
   end
