@@ -171,11 +171,15 @@ module Reportes
         totalizacion = { bruto: 0, descuento: 0, itbis: 0, total: total_pendiente.round(2, BigDecimal::ROUND_HALF_UP).to_f, devuelto: 0, facturado: total_facturado.round(2, BigDecimal::ROUND_HALF_UP).to_f }
         totalizacion.merge!(mora: total_mora.round(2).to_f, total_general: total_general.round(2).to_f) if calcular_mora
 
-        {
+        resultado = {
           body: cuentas,
           totalizacion: totalizacion,
           sub_t: sub_titulo
         }
+        # Valores reales con los que el servidor calculo la mora (el cliente no debe inferirlos de lo que pidio ni de su reloj).
+        # Solo en reportes con mora; se agregan a la respuesta sin cambiar el resto de la estructura.
+        resultado[:mora_reporte] = { porcentaje_mora: porcentaje_mora.to_f, fecha_calculo_mora: fecha_calculo_mora.iso8601 } if calcular_mora
+        resultado
       end
 
       alias call get_cuentas_cobrar

@@ -64,6 +64,7 @@ Documento canonico: `docs/despliegue-mora.md` (matriz 2x2 medida con revisiones 
 
 - `porcentaje_mora`: 0, 1, 1.5 o 2 (defecto 2); otro valor => 409 `porcentaje_mora_invalido`. Es un parametro del reporte, no una configuracion de empresa.
 - Solo `por_cliente` calcula mora. `usa_mora` vive en Firebase y el backend la valida (409/503, ver arriba); el FE no pide mora si esta desactivada.
+- Respuesta con mora: ademas del subtitulo, expone `porcentaje_mora` (numero, el usado) y `fecha_calculo_mora` (ISO `aaaa-mm-dd`, la fecha del servidor con la que se calculo). Sin mora no se envian. El PDF y el Excel del FE muestran «Porcentaje de mora mensual» y «Fecha de calculo de mora» con esos valores; un FE anterior los ignora.
 - Limitacion conocida: el reporte filtra por fecha de emision y usa el balance actual (no reconstruye el balance a la fecha `hasta`); el subtitulo declara "Mora X% calculada al <hoy> con el balance actual".
 
 ## Configuracion de mora (`usa_mora`) validada por el servidor
