@@ -50,13 +50,14 @@ Un deadlock o espera de lock agotada devuelve 409 con un mensaje de reintento (s
 
 ## Despliegue y rollback
 
-Documento canonico: `docs/despliegue-mora.md` (matriz 2x2 medida con revisiones reales, orden, rollback parcial y procedimiento de 15 puntos). Resumen:
+Orden unico, matriz de compatibilidad, rollback, requisitos de Firebase, permisos, checklist y condiciones de parada: **`docs/despliegue-mora.md`** (fuente canonica; no se repite aqui). En una linea: **backend primero y frontend despues** (el FE no se publica hasta tener el BE desplegado y verificado). Datos de contrato que si se documentan aqui:
 
-- Orden recomendado: respaldo y preflight -> migracion -> **BE nuevo primero** (con `usa_mora=false`) -> FE nuevo en todas las maquinas -> `usa_mora=true`. Con BE primero, una maquina sin actualizar recibe 409 `contrato_desactualizado` sin escribir; con FE primero el BE viejo acepta la mora sin validarla y, al anular recibos con mora, infla el balance del cliente, sin ningun aviso.
-- Regla firme: **no publicar la release del FE hasta tener el BE nuevo desplegado y verificado** (el actualizador avisa a todas las maquinas al abrirse; las que cancelan quedan con FE viejo y reciben 409 sin escribir).
-- Rollback: volver solo el BE **no es valido para operar**: con el BE viejo no se debe anular ningun recibo ni usar DELETE (infla/descuadra balances, no valida sobrepagos ni permisos). Volver solo el FE bloquea los cobros (409). La contingencia es `usa_mora=false`.
-- Restriccion nueva del BE nuevo: 403 sin `recibo_ingreso_create/_update/_destroy/_revertir_recibo` (el BE viejo no controlaba permisos); el FE no oculta el boton de anular. Consulta de roles/usuarios afectados en `docs/despliegue-mora.md`.
-- `updateSecuencias` incrementa por `tipo_factura_id` bajo lock (el BE viejo lo hacia por `id` de la fila): ver `docs/secuencias-preflight.md` antes de volver el BE.
+- Restriccion nueva del BE: 403 sin `recibo_ingreso_create/_update/_destroy/_revertir_recibo` (el BE viejo no controlaba permisos). Quien queda afectado y el diagnostico de solo lectura: seccion 10 de `docs/despliegue-mora.md`.
+- `updateSecuencias` incrementa por `tipo_factura_id` bajo lock (el BE viejo lo hacia por `id` de la fila): ver `docs/secuencias-preflight.md`.
+
+## Decision intencional: balance del cliente del recibo vs. pantalla de cobros
+
+Decision aceptada del dueño; no es un defecto y **no se unifica** sin nueva decision. El recibo muestra el `balance_cliente` autoritativo calculado por el BE (balance real del cliente despues del cobro, solo capital: la mora no se suma). La pantalla de cobros muestra "Faltando" con el pendiente **incluyendo la mora** de las otras facturas del cliente. Ejemplo: capital 15,000.00 + mora 74.20 -> el recibo imprime 15,000.00 y la pantalla muestra Faltando 15,074.20. Detalle en la seccion 11 de `docs/despliegue-mora.md`.
 
 ## Reporte de cuentas por cobrar con mora
 
@@ -110,9 +111,9 @@ RD$1 aplica solo a la factura, no al balance del cliente.
 ## Requisitos de despliegue / preflight de la configuracion de mora
 
 1. Definir `FIREBASE_EMPRESA_ID` en cada instalacion (el mismo valor que `firebase_empresa_id` del FE). Sin ella los cobros y el reporte con mora responden 503 `empresa_no_configurada`. No copiar secretos al repositorio ni a los logs.
-2. El documento `Empresas/<empresa>/general_configuration/app` debe tener `usa_mora` guardado como booleano (`booleanValue`). Un documento sin ese campo, con otro tipo o inexistente responde 503 `configuracion_mora_no_disponible` y BLOQUEA los cobros: decision intencional (no se asume habilitada ni deshabilitada).
+2. El documento `Empresas/<empresa>/general_configuration/app` debe tener `usa_mora` guardado como booleano explicito (`booleanValue`; `false` tambien en las empresas que nunca usaron mora). Un documento sin ese campo, con otro tipo o inexistente responde 503 `configuracion_mora_no_disponible` y BLOQUEA los cobros: decision intencional (no se asume habilitada ni deshabilitada).
 3. Discrepancia con el FE: el FE trata ausente como `false` (`usa_mora === true` habilita); el servidor trata ausente como NO DISPONIBLE. Una empresa cuyo documento no tenga `usa_mora` veria su FE sin mora pero no podria cobrar hasta guardar el campo (guardar la configuracion desde la pantalla de configuracion lo escribe).
-4. Los permisos `recibo_ingreso_create` / `recibo_ingreso_update` deben estar asignados a los roles que cobran hoy.
+4. Los permisos `recibo_ingreso_create` / `recibo_ingreso_update` (y `_destroy` / `_revertir_recibo` para borrar y anular) deben estar asignados, por decision del operador, a los roles que cobran y anulan hoy: seccion 10 de `docs/despliegue-mora.md`.
 5. Credenciales de servicio de Firebase disponibles para el backend (las mismas que ya usa la configuracion).
 
 ## Anulacion de recibos: movimientos posteriores y saldos menores a RD$1

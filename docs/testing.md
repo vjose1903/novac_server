@@ -43,17 +43,19 @@ El E2E no usa `POST /notas` porque ese endpoint depende de DGII/e-CF; la nota de
 
 ## Linea base del suite completo
 
-Estado actual del repositorio (con los 38 scaffold obsoletos todavia presentes): `rails test` = 490 runs, 1967 assertions, 0 fallos,
+Estado HISTORICO inicial (con los 38 scaffold obsoletos todavia presentes, ya eliminados): `rails test` = 490 runs, 1967 assertions, 0 fallos,
 **190 errores**, todos `NoMethodError` de accesores de fixtures (`clientes(:one)`) en 38 clases `*ControllerTest` generadas por scaffold,
 que ademas llaman sin sesion (la API devuelve 401). Nunca pasaron con la autenticacion por token vigente.
 
 Tras eliminar esos 38 archivos (lista y evidencia por grupo en `docs/tests-scaffold-clasificacion.md`; simulado en una copia fuera del
-repo): `rails test` completo = **300 runs, 1967 assertions, 0 failures, 0 errors, 0 skips** (3 corridas seriales identicas).
+repo): `rails test` completo = 300 runs, 1967 assertions, 0 failures, 0 errors, 0 skips (3 corridas seriales identicas; cifra historica de esa fase).
 
 Pruebas de mutacion agregadas despues (cierre de fase 22): `orden_locks_cobro_test.rb` (orden de locks cliente -> facturas por id ascendente -> secuencia,
 por sentencias `FOR UPDATE` y con una segunda conexion real), `serializacion_documentos_test.rb` (`pg_advisory_xact_lock(874310237)` al crear factura y nota),
 `vectores_magnitud_test.rb` (mora y anulacion con montos de 9 digitos donde Float falsea el centavo) y un caso en `cobro_validacion_test.rb` (porcentaje fuera de
-{0, 1, 1.5, 2} con la mora coincidente: `cobro_invalido`). Total actual: **315 runs, 2062 assertions, 0 failures, 0 errors, 0 skips**.
+{0, 1, 1.5, 2} con la mora coincidente: `cobro_invalido`). Total en el cierre de la fase 22: 315 runs, 2062 assertions.
+
+**Total actual (cierre de la fase 27, `rails test` completo en serie contra una BD aislada): 331 runs, 2242 assertions, 0 failures, 0 errors, 0 skips.**
 
 Los scaffold cubrian la intencion de acceso/CRUD; ahora la cubren `test/integration/endpoints_acceso_test.rb` (8 tests) y
 `test/controllers/cuadre_cajas_controller_test.rb` (reescrito en sitio, 9 tests, con sesion real).
@@ -71,4 +73,4 @@ solo los validos dejaba filas que contaminaban los tests con transacciones reale
 
 Clasificacion detallada de los scaffold y el reemplazo `test/integration/endpoints_acceso_test.rb`: ver `docs/tests-scaffold-clasificacion.md`.
 
-E2E con navegador/Electron y matriz de compatibilidad FE/BE entre revisiones: `scripts/e2e/` (este repo, preparacion del BE aislado) y `scripts/e2e/`, `scripts/compat/` y `docs/e2e.md` del frontend; resultados y conclusiones en `docs/despliegue-mora.md`.
+E2E con navegador/Electron y matriz de compatibilidad FE/BE entre revisiones: `scripts/e2e/` (este repo, preparacion del BE aislado) y `scripts/e2e/`, `scripts/compat/` y `docs/e2e.md` del frontend; resultados, conclusiones y checklist final del operador (con lo automatizado y lo que debe verificar el operador) en `docs/despliegue-mora.md`.

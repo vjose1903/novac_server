@@ -60,6 +60,7 @@ dos comportamientos; unificar la regla (recomendado: half-up) es una decision de
   (compatibilidad con un BE anterior); un 401/409/500 con `msg` en texto sigue sin notificarse (comportamiento previo, no modificado).
   El icono Anular del listado solo se muestra con `recibo_ingreso_revertir_recibo` (el BE rechaza igualmente la anulacion sin el permiso).
 - **Mora personalizada**: la usa quien tiene `recibo_ingreso_create`; no hay permiso adicional.
+- **Despliegue**: los roles sembrados Vendedor y Chofer, el usuario semilla `adm01`, los usuarios sin rol y los roles personalizados pierden el acceso a cobrar y anular si no se les asignan los permisos; la asignacion es decision del operador. Diagnostico de solo lectura y procedimiento: `docs/despliegue-mora.md` (seccion 10); orden de despliegue: ese mismo documento (seccion 4).
 - **PUT/update**: con `recibo_ingreso_update` el PUT pasa la autorizacion, pero el servidor no permite editar un recibo existente (409
   `cobro_invalido`: "anule el recibo y cree uno nuevo"). El permiso y el comportamiento son coherentes: la correccion de un recibo es
   anular y volver a cobrar. DELETE de un recibo con efecto financiero responde 409 (se debe anular).

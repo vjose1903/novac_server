@@ -1,6 +1,6 @@
 # Despliegue, compatibilidad y rollback de la mora (documento canonico)
 
-Este es el documento canonico del despliegue. El frontend (`docs/ai/10-backend-contracts.md`) y `docs/cobros-contrato.md` solo apuntan aqui.
+Este es el documento canonico del despliegue y la UNICA fuente del orden: **backend primero, frontend despues** (seccion 4). Los demas documentos (`docs/cobros-contrato.md`, `docs/secuencias-preflight.md`, `docs/seguridad-cobros.md`, `docs/testing.md`, y del frontend `docs/ai/10-backend-contracts.md`, `docs/testing.md`) solo apuntan aqui y no repiten el procedimiento. La lista operativa para el dia del despliegue esta en la seccion 12 (checklist final).
 
 Revisiones comparadas, ejecutadas de verdad (no simuladas) con el E2E aislado:
 
@@ -63,8 +63,8 @@ El BE viejo es mas riesgoso de lo que sugiere la anulacion con mora. Mediciones 
 
 | Orden | Ventana intermedia | Que falla | Riesgo monetario |
 | --- | --- | --- | --- |
-| **FE primero** | FE nuevo + BE viejo, hasta que se despliega el BE | No hay validacion de la mora; el CxC con mora falla en las maquinas actualizadas; el recibo no imprime el balance del cliente; el BE viejo infla el cliente al anular recibos con mora | **Si**, silencioso: todo parece funcionar ("Recibo creado correctamente") |
-| **BE primero** | FE viejo + BE nuevo, hasta que cada maquina se actualiza | Las maquinas sin actualizar no pueden cobrar (409 `contrato_desactualizado`, "Actualice la aplicacion"); lectura, listados, CxC y anulacion siguen funcionando | **No** (rechazo explicito, no se escribe nada) |
+| **Release del FE antes del BE (PROHIBIDO)** | FE nuevo + BE viejo, hasta que se despliega el BE | No hay validacion de la mora; el CxC con mora falla en las maquinas actualizadas; el recibo no imprime el balance del cliente; el BE viejo infla el cliente al anular recibos con mora | **Si**, silencioso: todo parece funcionar ("Recibo creado correctamente") |
+| **BE antes del FE (orden unico)** | FE viejo + BE nuevo, hasta que cada maquina se actualiza | Las maquinas sin actualizar no pueden cobrar (409 `contrato_desactualizado`, "Actualice la aplicacion"); lectura, listados, CxC y anulacion siguen funcionando | **No** (rechazo explicito, no se escribe nada) |
 
 ## 3. Rollback parcial (medido)
 
@@ -77,15 +77,16 @@ El BE viejo es mas riesgoso de lo que sugiere la anulacion con mora. Mediciones 
 | Migracion `20261208000000` (medida en BD aislada propia) | Con duplicados sembrados: aborta (rc=1, mensaje "No se creo el indice unico"), **huella de la tabla identica**, el indice sigue no unico y la version no queda aplicada. Sin duplicados: aplica (indice unico). Insertar un duplicado despues falla con `duplicate key`. `down` restaura el indice no unico con los datos intactos. |
 | BE viejo: secuencia del recibo | El BE viejo busca la secuencia del recibo por `id = 17` (no por tipo). Si la fila del tipo 17 tiene otro id, el cobro responde 500. No se volvio a medir en esta fase (verificado antes, fase 18); comprobarlo con la consulta 1 de `docs/secuencias-preflight.md` antes de volver el BE. |
 
-## 4. Orden recomendado (resuelve la contradiccion)
+## 4. Orden unico de despliegue: backend primero, frontend despues
 
-Los documentos anteriores decian "FE primero" (este documento, `docs/cobros-contrato.md` y `docs/ai/10-backend-contracts.md` del FE); QA sugeria "BE primero". La evidencia medida da la razon al **BE primero**:
+**Orden:** respaldo y preflight -> **pausar cobros** -> migracion -> **BE nuevo** (verificado) -> `usa_mora=false` -> **publicar el FE y actualizarlo en todas las maquinas** -> `usa_mora=true`. No hay orden alterno. Lo que se midio son las ventanas intermedias de la matriz 2x2 de compatibilidad (secciones 1 a 3), no la secuencia completa de despliegue.
 
-1. Con FE primero, la ventana FE nuevo + BE viejo no bloquea nada y **parece correcta**, pero acepta moras y sobrepagos sin validar, no controla permisos, infla o descuadra balances al anular y rompe el CxC con mora: el fallo es silencioso. Con BE primero, la ventana FE viejo + BE nuevo falla de forma **explicita, sin escribir y con un mensaje que dice que hay que actualizar**.
-2. El efecto del BE primero es disponibilidad (maquinas sin actualizar no cobran), no dinero; se acota actualizando las maquinas inmediatamente despues. El efecto del FE primero es dinero y no es visible.
-3. La migracion es compatible con ambos BE, de modo que no impone orden.
+Por que (evidencia medida en las secciones 1 a 3):
 
-Orden: respaldo y preflight -> **pausar cobros** -> migracion -> **BE nuevo** -> `usa_mora=false` -> **FE nuevo en todas las maquinas** -> `usa_mora=true`.
+1. Si el FE se publicara antes, la ventana FE nuevo + BE viejo no bloquea nada y **parece correcta**, pero acepta moras y sobrepagos sin validar, no controla permisos, infla o descuadra balances al anular y rompe el CxC con mora: el fallo es silencioso. Con el BE primero, la ventana FE viejo + BE nuevo falla de forma **explicita, sin escribir y con un mensaje que dice que hay que actualizar**.
+2. El efecto del BE primero es disponibilidad (maquinas sin actualizar no cobran), no dinero; se acota actualizando las maquinas inmediatamente despues. El efecto de publicar el FE antes del BE es dinero y no es visible.
+3. La migracion es compatible con ambos BE, de modo que no impone orden respecto al BE (ver seccion 12, punto de migraciones).
+4. Mientras el BE viejo siga activo: **no anular ningun recibo ni usar DELETE**. Puede requerirse **suspender los cobros durante toda la transicion** (desde el paso 6 hasta el 12 del procedimiento de la seccion 6).
 
 ### Regla firme sobre la publicacion del FE
 
@@ -100,43 +101,13 @@ El FE se distribuye con `electron-updater` (`electron/auto-update.ts`, `src/app/
 ## 5. Configuracion de produccion que debe verificar el operador (solo lectura; no se ejecuto contra produccion)
 
 1. **Variables del BE** (ninguna esta en `docker-compose.yml` ni en `docker-compose.prod.yml`: se definen en el entorno del contenedor del BE, por el mecanismo que use la instalacion):
-   - `FIREBASE_EMPRESA_ID`: obligatoria. Sin ella, cobro y reporte responden 503 `empresa_no_configurada`. Debe ser el id del documento de la empresa en Firestore (`Empresas/<id>/general_configuration/app`); el operador lo toma de Firebase, no se inventa.
+   - `FIREBASE_EMPRESA_ID`: obligatoria. Sin ella, cobro y reporte responden 503 `empresa_no_configurada`. Debe ser el id del documento de la empresa en Firestore (`Empresas/<id>/general_configuration/app`); el operador lo toma de Firebase, no se inventa. Detalle de requisitos y mensajes: seccion 9.
    - `FIREBASE_PROJECT_ID`: **si no se define, el BE usa por defecto `novac-pc-configuration`** (`FirebaseConfigurationService`). El operador debe fijarla explicitamente con el proyecto de produccion y comprobar que coincide con el del FE. (Analogamente `FIREBASE_STORAGE_BUCKET` para los logos.)
    - `GOOGLE_APPLICATION_CREDENTIALS` ya esta en los compose y apunta a `secrets/firebase-service-account.json` montado de solo lectura.
-2. `usa_mora` en ese documento como **booleano**. Un string, entero, `null` o campo ausente produce 503 `configuracion_mora_no_disponible` (no se asume "deshabilitada"). La lectura se cachea 15 s si es valida y 4 s si falla: un cambio de `usa_mora` tarda hasta 15 s en aplicarse en el BE. **Importante**: el FE (incluido el viejo) lee `usa_mora` de la configuracion para decidir si calcula y muestra la mora; no cambiarlo mientras haya maquinas cobrando (ver paso 9).
+2. `usa_mora` en ese documento como **booleano explicito** (`false` tambien en las empresas que nunca usaron mora). Un string, entero, `null` o campo ausente produce 503 `configuracion_mora_no_disponible` con motivo `mora_no_definida` (no se asume "deshabilitada"; ver seccion 9). La lectura se cachea 15 s si es valida y 4 s si falla: un cambio de `usa_mora` tarda hasta 15 s en aplicarse en el BE. **Importante**: el FE (incluido el viejo) lee `usa_mora` de la configuracion para decidir si calcula y muestra la mora; no cambiarlo mientras haya maquinas cobrando (ver paso 9).
 3. **Entorno Rails de produccion**: `docker-compose.yml` (por defecto) fija `RAILS_ENV=development` y `docker-compose.prod.yml` fija `production`. En `development` `ApplicationController` **no registra `validateUserIsLogging!`** (no exige sesion). Confirmar que produccion corre con `docker-compose.prod.yml`/`RAILS_ENV=production`: una peticion sin sesion a `GET /recibos_ingresos` debe responder 401, no datos.
-4. **Permisos (restriccion NUEVA)**: el BE viejo no tenia control de permisos (cobrar y anular respondian 200 a cualquier usuario autenticado, incluso sin roles; medido). El BE nuevo exige `recibo_ingreso_create` (POST), `recibo_ingreso_update` (PUT/PATCH), `recibo_ingreso_destroy` (DELETE) y `recibo_ingreso_revertir_recibo` (anular) y responde 403 sin ellos. El FE **no oculta ni deshabilita** el boton de anular segun `recibo_ingreso_revertir_recibo` (esa clave solo esta definida en `permisos.ts`; la UI no la consulta), de modo que un rol que hoy anula y no tenga el permiso vera el boton y recibira 403. No se cambia codigo del FE aqui; queda como **pendiente/recomendacion** (condicionar la UI a esos permisos). Antes del paso de activacion (paso 12) el operador debe revisar quien cobra y anula y, por **decision del dueño**, asignar los permisos a esos roles. Consulta de solo lectura (`scripts/compat/permisos.sql` del FE; probada en la BD aislada, devuelve el catalogo de los 4 permisos, los roles y los usuarios a los que les falta alguno):
-
-```sql
-BEGIN READ ONLY;
--- 0. catalogo: debe haber 4 filas (los 4 permisos existen como permiso+accion)
-SELECT CONCAT(p.descripcion, '_', a.descripcion) AS permiso
-FROM permisos_acciones pa JOIN permisos p ON p.id = pa.permiso_id JOIN acciones a ON a.id = pa.accion_id
-WHERE CONCAT(p.descripcion, '_', a.descripcion) IN ('recibo_ingreso_create', 'recibo_ingreso_update', 'recibo_ingreso_destroy', 'recibo_ingreso_revertir_recibo')
-ORDER BY 1;
--- 1. roles a los que les falta alguno
-WITH req(permiso) AS (VALUES ('recibo_ingreso_create'), ('recibo_ingreso_update'), ('recibo_ingreso_destroy'), ('recibo_ingreso_revertir_recibo')),
-tiene AS (SELECT rpa.role_id, CONCAT(p.descripcion, '_', a.descripcion) AS permiso
-  FROM roles_permisos_acciones rpa JOIN permisos_acciones pa ON pa.id = rpa.permiso_accion_id
-  JOIN acciones a ON a.id = pa.accion_id JOIN permisos p ON p.id = pa.permiso_id)
-SELECT r.id AS role_id, r.nombre, ARRAY_AGG(q.permiso ORDER BY q.permiso) AS permisos_faltantes
-FROM roles r CROSS JOIN req q
-WHERE NOT EXISTS (SELECT 1 FROM tiene t WHERE t.role_id = r.id AND t.permiso = q.permiso)
-GROUP BY r.id, r.nombre ORDER BY r.id;
--- 2. usuarios a los que (sumando sus roles) les falta alguno, incluidos los que no tienen roles
-WITH req(permiso) AS (VALUES ('recibo_ingreso_create'), ('recibo_ingreso_update'), ('recibo_ingreso_destroy'), ('recibo_ingreso_revertir_recibo')),
-tiene AS (SELECT ur.user_id, CONCAT(p.descripcion, '_', a.descripcion) AS permiso
-  FROM users_roles ur JOIN roles_permisos_acciones rpa ON rpa.role_id = ur.role_id
-  JOIN permisos_acciones pa ON pa.id = rpa.permiso_accion_id JOIN acciones a ON a.id = pa.accion_id JOIN permisos p ON p.id = pa.permiso_id)
-SELECT u.id AS user_id, u.uid, ARRAY_AGG(q.permiso ORDER BY q.permiso) AS permisos_faltantes
-FROM users u CROSS JOIN req q
-WHERE NOT EXISTS (SELECT 1 FROM tiene t WHERE t.user_id = u.id AND t.permiso = q.permiso)
-GROUP BY u.id, u.uid ORDER BY u.id;
-ROLLBACK;
-```
-
-   Si el catalogo (consulta 0) no tiene las 4 filas, los permisos no estan sembrados en esa instalacion: resolverlo antes de activar (no se hace aqui). Los usuarios que solo leen no necesitan ninguno (decision de negocio: las lecturas no piden permisos).
-5. Migracion `20261208000000` (indice unico de `secuencia_facturas.tipo_factura_id`): ejecutar antes `docs/secuencias-preflight.md` (solo `SELECT`). La consulta 2 debe devolver 0 filas. Si hay duplicados la migracion **aborta sin tocar datos** y el BE actual sigue funcionando; es reversible (`down` restaura el indice no unico) y su ventana es un reemplazo de indice sobre una tabla de decenas de filas (instantaneo). Ambos comportamientos (abortar con duplicados y `down`) se midieron en una BD aislada.
+4. **Permisos (restriccion NUEVA)**: el BE nuevo exige `recibo_ingreso_create` (POST), `recibo_ingreso_update` (PUT/PATCH), `recibo_ingreso_destroy` (DELETE) y `recibo_ingreso_revertir_recibo` (anular) y responde 403 sin ellos; el BE viejo no controlaba permisos (medido: cobrar y anular respondian 200 a cualquier usuario autenticado, incluso sin roles). Las lecturas no piden permisos. Quien queda sin acceso, la consulta de diagnostico de solo lectura (`scripts/compat/permisos.sql` del FE) y el procedimiento: seccion 10.
+5. Migracion `20261208000000` (indice unico de `secuencia_facturas.tipo_factura_id`): ejecutar antes `docs/secuencias-preflight.md` (solo `SELECT`). La consulta 2 debe devolver 0 filas. Si hay duplicados la migracion **aborta sin tocar datos** y el BE actual sigue funcionando; es reversible (`down` restaura el indice no unico) y consiste en reemplazar un indice de `secuencia_facturas`; en la BD de prueba (33 filas sembradas) tardo unos 4 ms, en produccion no se midio (revisar el conteo de filas con la consulta 1 del preflight). Ambos comportamientos (abortar con duplicados y `down`) se midieron en una BD aislada.
 6. Tipos de secuencia 15, 16 y 17 existentes (consulta 3 del preflight).
 7. Respaldo previo de la BD (ejemplo para el operador; ajustar host, usuario y nombre):
 
@@ -156,7 +127,7 @@ pg_restore --list respaldo_pre_mora_<fecha>.dump | head   # comprobar que el arc
 2. Respaldo de la BD con `pg_dump -Fc`, verificado con `pg_restore --list`; guardar el BE y el FE anteriores para el rollback.
 3. Preflight de `docs/secuencias-preflight.md` (solo lectura) y guardar su resultado. **Detener** si la consulta 2 (tipos repetidos) o la 3 (tipos 15/16/17 sin secuencia) devuelven filas, o si la consulta 5 muestra una secuencia menor al maximo emitido.
 4. Verificar la configuracion del servidor: `FIREBASE_EMPRESA_ID`, `FIREBASE_PROJECT_ID` con el valor de produccion (el defecto es `novac-pc-configuration`), `RAILS_ENV=production` con `docker-compose.prod.yml` (seccion 5, puntos 1 y 3).
-5. Verificar (sin cambiar) que `usa_mora` en Firebase es booleano; y ejecutar la consulta de permisos de la seccion 5 punto 4: asignar, por decision del dueño, los 4 permisos a los roles que cobran y anulan (o aceptar el 403 para el resto).
+5. Verificar (sin cambiar) que `usa_mora` en Firebase es booleano explicito (seccion 9) y ejecutar el diagnostico de permisos de la seccion 10: el operador decide, segun las responsabilidades reales, que roles reciben los permisos (o acepta el 403 para el resto).
 
 **Ventana de despliegue (BE primero)**
 
@@ -187,8 +158,123 @@ pg_restore --list respaldo_pre_mora_<fecha>.dump | head   # comprobar que el arc
 
 ## 8. Limites y pendientes
 
-- Se probaron las dos revisiones reales de cada lado, con el FE real en Chrome (no en el Electron empaquetado, que se probo aparte en la fase de E2E) y el BE real en Docker. Firebase siempre emulado; no se probo el Firebase real, ni produccion, ni el instalador/auto-actualizacion del FE (el comportamiento del actualizador se documenta por lectura del codigo, no por ejecucion).
+- Se probaron las dos revisiones reales de cada lado, con el FE real en Chrome (tampoco en el Electron empaquetado: solo se probo un harness de Electron con el `main` de prueba) y el BE real en Docker. Firebase siempre emulado; no se probo el Firebase real, ni produccion, ni el instalador/auto-actualizacion del FE (el comportamiento del actualizador se documenta por lectura del codigo, no por ejecucion).
 - **No medido**: facturas, conduces y producciones con FE viejo + BE nuevo; concurrencia entre versiones (cobros simultaneos con BE viejo y nuevo); el fallo del BE viejo con la secuencia 17 de otro id (documentado en la fase 18).
 - El CxC del FE nuevo con el BE viejo falla sin PDF; el mensaje visible al usuario no se pudo capturar de forma estable (el error queda en consola: "El servidor no devolvio la mora del reporte").
 - La mora personalizada solo existe en el FE nuevo (se envio por HTTP con el contrato nuevo, no por la UI).
-- **Pendiente (decision del dueño, no se cambio codigo)**: condicionar la UI del FE a `recibo_ingreso_create` / `_revertir_recibo` / `_destroy` (hoy el boton de anular se muestra aunque el BE nuevo responda 403).
+- El FE actual condiciona la UI: el icono Anular del listado de recibos solo se muestra con `recibo_ingreso_revertir_recibo` y el boton de nuevo cobro con `recibo_ingreso_create` (el BE rechaza igualmente con 403). La matriz 2x2 de la seccion 1 se midio con el FE nuevo de entonces; las fases posteriores solo cambiaron avisos de error y condicionaron esa UI.
+
+## 9. Requisitos de Firebase (para cobrar y para el reporte CxC con mora)
+
+El BE lee `usa_mora` de Firebase antes de abrir la transaccion de cobro y **falla cerrado**: si no puede determinar el valor con certeza, no cobra (503) y no escribe nada.
+
+| Requisito | Detalle | Si falta |
+| --- | --- | --- |
+| `FIREBASE_EMPRESA_ID` valido | Variable del contenedor del BE (no esta en `docker-compose.yml` ni en `docker-compose.prod.yml`: definirla en el entorno del servicio). Solo letras, numeros, `_` y `-` (1 a 128). Debe ser igual al `firebase_empresa_id` del FE; el BE ignora el que envie la cabecera `X-Empresa-Id` y solo comprueba que coincida. | 503, motivo `empresa_no_configurada` (ausente o invalida) o `empresa_no_corresponde` (la cabecera difiere) |
+| Configuracion de la empresa existente | Documento `Empresas/<FIREBASE_EMPRESA_ID>/general_configuration/app` en el proyecto `FIREBASE_PROJECT_ID`. | 503, motivo `mora_no_definida` |
+| `usa_mora` booleano **explicito** | `true` si la empresa usa mora; **`false` explicito tambien en las empresas que nunca usaron mora**. Ausente, `null`, texto o numero no son "false": se rechazan. | 503, motivo `mora_no_definida` |
+| Credenciales | `GOOGLE_APPLICATION_CREDENTIALS` (ya en ambos compose, apunta a `secrets/firebase-service-account.json` montado de solo lectura) con acceso de lectura a Firestore; `FIREBASE_PROJECT_ID` (por defecto `novac-pc-configuration` si no se define: fijarlo al proyecto de produccion). | 503, motivo `servicio_no_disponible` |
+| Conectividad | El contenedor del BE debe alcanzar Google (OAuth y Firestore REST). | 503, motivo `servicio_no_disponible` |
+
+Cache del BE (por proceso y por empresa): una lectura valida se reutiliza **15 s** (`TTL`); un fallo se recuerda **4 s** (`TTL_NEGATIVO`, conserva el motivo) para no golpear Firebase en cada intento. Guardar la configuracion desde la aplicacion invalida la cache. Efecto practico: un cambio de `usa_mora` tarda hasta 15 s en el BE y, tras corregir un fallo, el cobro vuelve a funcionar en hasta 4 s.
+
+### Mensajes que ve el usuario y que hacer
+
+El 503 lleva `codigo` `configuracion_mora_no_disponible` (o `empresa_no_configurada` cuando falta la variable), `motivo` y `reintentable`; el FE muestra un toast ERROR con estos textos y no registra nada:
+
+| Motivo | Mensaje al usuario | Que hacer |
+| --- | --- | --- |
+| `empresa_no_configurada`, `empresa_no_corresponde` | "El sistema de cobros no está configurado correctamente. Contacta al administrador." | Corregir `FIREBASE_EMPRESA_ID` en el BE y/o `firebase_empresa_id` en el FE (deben coincidir). No se arregla reintentando. |
+| `mora_no_definida` | "La configuración de mora de la empresa no es válida. Contacta al administrador." | Guardar `usa_mora` como booleano (`true` o `false`) en el documento de la empresa; esperar hasta 4 s. |
+| `servicio_no_disponible` | "No se pudo consultar la configuración de cobros. Intenta nuevamente en unos momentos." | Reintentar; si persiste, revisar conectividad, credenciales y proyecto en los logs del BE (linea "Configuración de mora"). |
+
+Con la mora deshabilitada (`usa_mora=false`) los cobros sin mora siguen funcionando; uno con mora responde 409 `mora_deshabilitada` y el FE refresca su configuracion.
+
+### Que se verifico y que NO
+
+- Verificado: pruebas del BE con el proveedor de configuracion inyectado (`test/services/mora_configuracion_test.rb`: valores, cache positiva y negativa, motivos, empresa); matriz del E2E contra el BE real con el **emulador de Firestore** y fallos inyectados por un proxy local (`scripts/e2e/matriz-firebase.js` del FE: `usa_mora` true, false, ausente y no booleano, empresa ausente o invalida, caida del servicio).
+- **NO verificado: Firebase real** (ni credenciales reales, ni el proyecto de produccion, ni la latencia o cuotas reales). El operador debe comprobar el documento de la empresa y un cobro/reporte reales (seccion 12).
+
+## 10. Permisos de cobro y anulacion (restriccion nueva)
+
+Con el BE nuevo pierden el acceso a cobrar y a anular, **salvo que se les asignen los permisos**: el rol **Vendedor** y el rol **Chofer** sembrados (se siembran sin permisos), el usuario semilla `adm01` (recibe el rol Vendedor), los usuarios **sin rol** y los **roles personalizados** que no incluyan los 4 permisos. El rol Administrador sembrado los tiene. Permisos y alcance:
+
+| Permiso | Efecto |
+| --- | --- |
+| `recibo_ingreso_create` | POST `/recibos_ingresos` (cobrar); tambien muestra el boton de nuevo cobro en el FE |
+| `recibo_ingreso_update` | PUT/PATCH (el servidor no permite editar un recibo; ver `docs/cobros-contrato.md`) |
+| `recibo_ingreso_destroy` | DELETE (rechaza recibos con detalles; el FE no lo usa) |
+| `recibo_ingreso_revertir_recibo` | Anular recibos; tambien muestra el icono Anular en el FE |
+
+Las lecturas (listados, balances, CxC) **no cambian**: cualquier usuario autenticado. Sin el permiso: 403 y no se escribe nada.
+
+**La asignacion NO es automatica ni la hace este despliegue**: el operador decide segun las responsabilidades reales (quien cobra, quien puede anular). El BE nuevo no otorga permisos por si solo y el script del FE no los asigna.
+
+Procedimiento:
+
+1. **Antes del despliegue** (solo lectura): ejecutar `scripts/compat/permisos.sql` del frontend (`psql -h <host> -U <usuario> -d <base> -f scripts/compat/permisos.sql`; todo va en `BEGIN READ ONLY ... ROLLBACK`). Sus consultas: 0 catalogo (deben salir 4 filas; si no, los permisos no estan sembrados en esa instalacion y debe resolverse antes de activar), 1 matriz por rol, 2 roles a los que les falta alguno, 3 usuarios a los que les falta alguno (con sus roles), 4 usuarios activos sin rol, 5 usuarios activos que si tienen los 4.
+2. Decidir con el responsable del negocio que roles/usuarios deben cobrar y anular y asignar los permisos desde la pantalla de Roles de la aplicacion (el script trae una plantilla SQL totalmente comentada, solo como referencia).
+3. **Despues del despliegue**: repetir el script y verificar con **un usuario de cada rol** (Administrador, Vendedor, Chofer, un rol personalizado, un usuario sin rol): el que debe cobrar cobra (200); el que no, ve 403 con el mensaje de permiso y el FE no le muestra "Nuevo" / "Anular". Hacerlo en una copia restaurada del respaldo, no creando documentos en produccion.
+4. Una maquina con un usuario sin permiso no es un fallo del despliegue: es la restriccion nueva.
+
+## 11. Decision intencional: balance del cliente en el recibo vs. pantalla de cobros
+
+Decision aceptada del dueño. **No es un defecto y no se debe unificar** sin una nueva decision del dueño; si se reporta de nuevo, esta es la referencia.
+
+- El **recibo** (impreso/PDF) muestra `balance_cliente`: el balance real del cliente DESPUES del cobro, calculado por el BE en la misma transaccion. Solo capital; la mora no forma parte del balance del cliente.
+- La **pantalla de cobros** muestra "Faltando" = capital pendiente + mora de las facturas del cliente cargadas, menos lo que se esta recibiendo; incluye por tanto la mora de otras facturas.
+- Ejemplo: capital pendiente 15,000.00 y mora de 74.20 en otras facturas -> el recibo muestra **Balance cliente 15,000.00** y la pantalla muestra **Faltando 15,074.20**. Las dos cifras responden a preguntas distintas y ambas son correctas.
+- Con el FE anterior a la mora el recibo imprimia 15,074.20 (lo calculaba el FE); con un BE anterior, el FE nuevo omite la linea (ver matriz de la seccion 1).
+
+## 12. Checklist final del operador (un solo lugar)
+
+Leyenda: **[AUTO]** ya automatizado y ejecutado en esta fase de pruebas (suites, arnes E2E con navegador, emulador de Firestore, matriz de compatibilidad, pruebas de concurrencia del BE); **[OPERADOR]** debe verificarlo el operador en su entorno; no hay evidencia previa. **No esta probado**: Firebase real, DGII real, instaladores Electron, auto-actualizacion real, Windows, impresion nativa.
+
+**Antes**
+
+- [ ] [OPERADOR] Respaldo con `pg_dump -Fc` y `pg_restore --list` (seccion 5 punto 7); guardar el BE y el instalador FE anteriores.
+- [ ] [OPERADOR] Variables del BE en el entorno del servicio: `FIREBASE_EMPRESA_ID`, `FIREBASE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` (ya en compose), `FIREBASE_STORAGE_BUCKET` (logos) y `RAILS_ENV=production` con `docker-compose.prod.yml` (con `docker-compose.yml` el entorno es `development` y no se exige sesion). Una peticion sin sesion a `GET /recibos_ingresos` debe dar 401. [AUTO: la condicion de `validateUserIsLogging!` esta probada; no se arranco el entorno production]
+- [ ] [OPERADOR] Firebase (seccion 9): documento de la empresa existente y `usa_mora` booleano **explicito en todas las empresas**, `false` incluso en las que nunca usaron mora. [AUTO: comportamiento con emulador; NO Firebase real]
+- [ ] [OPERADOR] Permisos (seccion 10): ejecutar `scripts/compat/permisos.sql`, decidir y asignar. [AUTO: script probado en solo lectura contra una BD aislada con el esquema real]
+- [ ] [OPERADOR] Preflight de secuencias: `docs/secuencias-preflight.md`. Detener si la consulta 2 (tipos repetidos) o la 3 (tipos 15/16/17 sin secuencia) devuelven filas, o si la 5 muestra una secuencia menor al maximo emitido. [AUTO: sintaxis validada solo en BD aislada]
+- [ ] [OPERADOR] Confirmar que la release del FE **no esta publicada** todavia.
+
+**Migraciones.** Solo hay una desde la version anterior del BE: `20261208000000_add_unique_index_to_secuencia_facturas_tipo_factura.rb` (indice unico de `secuencia_facturas.tipo_factura_id`). `run_server.sh` y `.update_novac.sh` **no ejecutan migraciones**: correrla explicitamente. Con el helper del repo: `node scripts/start.js -p -e migrate` (`scripts/start.js`, tabla `rakeCommands`: ejecuta `rake db:migrate` en el contenedor del cliente actual; `-e migrate-status` muestra el estado; comprobar que el contenedor resuelto sea el de produccion). Alternativa, como ejemplo: `docker compose -f docker-compose.prod.yml exec <servicio> bundle exec rails db:migrate`, donde `<servicio>` es el nombre del servicio del BE en el compose del cliente. Es **reversible** (`down` restaura el indice no unico sin tocar datos) y **aborta sin tocar datos** si hay tipos repetidos. Es compatible con el BE viejo y el nuevo, asi que puede aplicarse antes o despues de actualizar el BE; el procedimiento la ubica antes. [AUTO: medida en BD aislada con y sin duplicados, up/down]
+
+**Ventana (orden unico: seccion 4; pasos detallados: seccion 6)**
+
+- [ ] [OPERADOR] **Suspender los cobros** en todas las maquinas y prohibir anular recibos y usar DELETE hasta el paso final.
+- [ ] [OPERADOR] Migracion -> **BE nuevo** (`.update_novac.sh` reconstruye y reinicia los contenedores y ejecuta `git reset --hard`/`git clean -fd` en el servidor: respaldar secretos locales antes) -> comprobar arranque, login, 401 sin sesion y ausencia de 503 en los logs.
+- [ ] [OPERADOR] `usa_mora=false` en Firebase, esperar 15 s.
+- [ ] [OPERADOR] **Solo ahora publicar el FE** y actualizar **todas** las maquinas: Electron comprueba al arrancar (`autoDownload=false`, `autoInstallOnAppQuit=false`) y el operador de cada maquina debe pulsar "Actualizar"; verificar la version de cada una. [AUTO: comportamiento por lectura del codigo; NO se ejecuto un instalador ni una auto-actualizacion real, ni en Windows]
+- [ ] [OPERADOR] `usa_mora=true` (si la empresa usa mora), esperar 15 s; una maquina con configuracion local distinta recibe 409 `configuracion_mora_cambio` sin escribir y la adopta.
+
+**Pruebas manuales** (en una copia restaurada del respaldo antes de la release; en produccion solo lecturas y supervisar el primer cobro real). Flujo, calculos y contrato: [AUTO] suites y E2E, pero la configuracion real, la impresion nativa y los datos reales son [OPERADOR]:
+
+- [ ] Cobro sin mora; con mora (automatica); solo mora (sin capital); mora personalizada; varias facturas en un recibo. Balance de la factura y del cliente bajan solo por el capital; el recibo imprime el balance del cliente del BE (seccion 11).
+- [ ] Recibos: listado, ver, imprimir (la impresion nativa y el PDF en Windows no estan probados).
+- [ ] Reportes: CxC por cliente con y sin mora, en PDF y en Excel (nombres distintos por modalidad; con mora lleva el porcentaje y la fecha de calculo).
+- [ ] Anulaciones **autorizadas**: con `recibo_ingreso_revertir_recibo` anula y el cliente vuelve a su balance; sin el permiso no aparece el icono y el BE responde 403.
+- [ ] Un usuario de cada rol (seccion 10).
+
+**Compatibilidad FE/BE** (matriz medida, seccion 1): FE nuevo + BE nuevo = operativo; FE viejo + BE nuevo = no cobra (409, sin escribir); FE nuevo + BE viejo = cobra sin validar, sin CxC con mora, sin balance impreso y **no anular**; FE viejo + BE viejo = estado anterior con su defecto original. Reproducible con `scripts/compat/ejecutar.sh` (`docs/e2e.md` del FE). [AUTO]
+
+**Rollback y CONDICIONES DE PARADA** (detalle: seccion 3 y paso 13 de la seccion 6). **Detenerse y no avanzar al paso siguiente** si ocurre cualquiera de:
+
+1. La consulta 2 o la 3 del preflight devuelven filas, o la 5 muestra una secuencia menor al maximo emitido.
+2. La migracion aborta (no se toco ningun dato; resolver fuera de este despliegue).
+3. Tras el BE nuevo aparece cualquier 503 (`empresa_no_configurada`, `configuracion_mora_no_disponible`) o no responde el login / el 401 sin sesion.
+4. El respaldo no se puede leer con `pg_restore --list`.
+5. Una maquina muestra "Actualice la aplicacion" y no puede actualizarse: no cobrar con ella.
+6. En el primer cobro real el balance de la factura o del cliente no baja exactamente por el capital, o aparece un 409 `mora_discrepancia` / `balance_cambiado` repetido.
+7. Se detecta que se esta operando con `RAILS_ENV=development`.
+
+Accion ante una parada: no editar balances ni recibos a mano; si el problema es la mora, `usa_mora=false` (los cobros sin mora siguen); volver el BE viejo solo con cobros suspendidos y **sin anular ni borrar ningun recibo**; volver solo el FE bloquea los cobros (409) pero es seguro.
+
+## 13. Limitaciones conocidas
+
+- Limitacion preexistente (no es regresion): con permiso de preventa y mora, la configuracion `cxc_preventa_mora` no existe en el mapa de `pdf/reportes.ts` y el PDF de ese caso queda sin configuracion (detalle en `docs/ai/09-reports-printing-export.md` del FE).
+- En el PDF de CxC con mora, un encabezado muy largo omite la aclaracion para no desbordar el margen.
+- La validacion del rango de fechas invertido (fecha inicial posterior a la final) existe solo en el FE; llamando a la API directamente el BE devuelve el reporte vacio.
+- En el historial de pagos de **ingresos**, los pagos de la misma fecha se ordenan por id de recibo descendente (determinista); el comportamiento anterior dejaba ese empate en el orden no definido del servidor. El historial de **viajes** conserva el orden del servidor.
+- Lo no probado: Firebase real, DGII real, instaladores Electron, auto-actualizacion real, Windows e impresion nativa (ver la leyenda de la seccion 12).

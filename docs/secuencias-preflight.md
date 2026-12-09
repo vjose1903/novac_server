@@ -3,6 +3,7 @@
 Consultas para revisar en cada instalacion ANTES de desplegar. Son exclusivamente `SELECT`: no modifican datos. Ejecutarlas
 con un usuario de solo lectura (o dentro de `BEGIN READ ONLY; ... ROLLBACK;`) y guardar el resultado como evidencia. Fueron
 validadas solo en sintaxis contra una base aislada con datos sinteticos; nunca se ejecutaron contra una base real.
+Este preflight es el paso "preflight de secuencias" del checklist de `docs/despliegue-mora.md` (seccion 12), que es la unica fuente del orden de despliegue (backend primero, frontend despues); aqui no se repite el orden.
 
 ## Contexto (que garantiza el codigo)
 

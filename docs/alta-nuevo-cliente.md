@@ -167,7 +167,7 @@ Comprueba que:
 1. El contenedor Rails aparece como `Up`.
 2. El microservicio DGII inicia sin errores de `.env`.
 3. Nginx permite las peticiones de logos (`client_max_body_size 20m`).
-4. Electron envía `empresa_id`; Rails no tiene una empresa fija.
+4. Electron envía `empresa_id` al guardar la configuración (esas rutas no usan una empresa fija), pero la verificación de `usa_mora` en cobros y reportes sí usa una empresa fija por instalación: `FIREBASE_EMPRESA_ID` (no está en los compose; defínela en el entorno del servicio) debe ser igual al `firebase_empresa_id` de Electron. Si falta, los cobros responden 503. Requisitos de Firebase: `docs/despliegue-mora.md` (sección 9).
 5. El formulario de configuración guarda logos y configuración en Firebase.
 6. Si una empresa aún no tiene logos, Electron conserva el logo local de fallback.
 
