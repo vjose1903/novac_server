@@ -128,11 +128,15 @@ class FirebaseConfigurationService
 
   # Booleano explícito de la configuración general de la empresa. Lanza si el documento o el campo faltan, no son
   # booleanos o la lectura falla: quien lo consume decide cómo tratar la falta de certeza (nunca como true/false).
-  def general_boolean(empresa_id, key)
+  # `si_ausente`: valor a devolver cuando el documento existe pero no trae la clave (:error = lanzar ConfiguracionNoDefinida).
+  # Un documento inexistente, o un valor presente que no es booleano, siempre lanza.
+  def general_boolean(empresa_id, key, si_ausente: :error)
     raise ArgumentError, 'Empresa inválida' unless empresa_id.is_a?(String) && empresa_id.match?(/\A[a-zA-Z0-9_-]{1,128}\z/)
 
     document = read_document("Empresas/#{empresa_id}/general_configuration/app")
     field = document.dig('fields', key)
+    return si_ausente if field.nil? && si_ausente != :error && document.key?('name')
+
     raise ConfiguracionNoDefinida, "La configuración #{key} no está definida" unless field.is_a?(Hash) && [true, false].include?(field['booleanValue'])
 
     field['booleanValue']

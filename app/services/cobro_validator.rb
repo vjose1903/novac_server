@@ -19,8 +19,10 @@ class CobroValidator
   # Tope de importes: evita desbordes numéricos (las columnas son float y los totales se redondean a 2 decimales).
   MAX_MONTO = BigDecimal('999999999999.99')
 
-  def self.call(params)
-    new(params).call
+  # `legado: true`: cliente anterior al contrato en una empresa sin mora (ya verificado por MoraConfiguracion): sin campos de
+  # mora/fecha de cálculo; se valida existencia, pertenencia, disponibilidad, balance suficiente y totales (mora = 0).
+  def self.call(params, legado: false)
+    new(params, legado: legado).call
   end
 
   # Normalización previa a cualquier lock o escritura: estructura del cuerpo e identificadores enteros estrictos.
@@ -66,7 +68,8 @@ class CobroValidator
     entero&.positive? ? entero : nil
   end
 
-  def initialize(params)
+  def initialize(params, legado: false)
+    @legado     = legado
     @params     = params
     @mensajes   = []
     @facturas   = []
@@ -76,6 +79,7 @@ class CobroValidator
   def call
     detalles = Array(@params[:detalle_recibos]).select { |d| d.respond_to?(:key?) || d.is_a?(Hash) }
     return fallo(CODIGO_VALIDACION, 'El recibo debe tener al menos una factura.') if detalles.empty?
+    return call_legado(detalles) if @legado
 
     unless fecha_calculo_valida?
       Rails.logger.warn('Cobro rechazado: la solicitud no trae fecha_calculo valida (contrato desactualizado).')
@@ -111,6 +115,21 @@ class CobroValidator
   end
 
   private
+
+  def call_legado(detalles)
+    facturas = CabeceraFactura.where(id: detalles.map { |d| d[:cabecera_factura_id] }).index_by(&:id)
+    items = detalles.map { |d| validar_detalle(d, facturas, @params[:cliente_id]) }
+    return resultado_error if @mensajes.any?
+
+    validar_cabecera(items)
+    items.each do |i|
+      balance = BigDecimal((i[:factura].balance || 0).to_s).round(2)
+      @mensajes << "#{i[:etiqueta]}: el depósito (#{fmt(i[:deposito])}) es mayor que el balance pendiente (#{fmt(balance)})." if i[:deposito] > balance
+    end
+    return resultado_error if @mensajes.any?
+
+    Response.new
+  end
 
   def fecha_calculo_valida?
     @fecha_calculo = parse_fecha(@params[:fecha_calculo])
@@ -177,15 +196,15 @@ class CobroValidator
     {
       factura: factura, detalle: detalle, etiqueta: etiqueta,
       deposito: monto(detalle[:deposito], "#{etiqueta}: el depósito"),
-      mora: monto(detalle[:mora], "#{etiqueta}: la mora"),
-      mora_aplicable: monto(detalle[:mora_aplicable], "#{etiqueta}: la mora aplicable"),
-      balance_esperado: monto(detalle[:balance_esperado], "#{etiqueta}: el balance esperado")
+      mora: monto(@legado && blank?(detalle[:mora]) ? 0 : detalle[:mora], "#{etiqueta}: la mora"),
+      mora_aplicable: @legado ? nil : monto(detalle[:mora_aplicable], "#{etiqueta}: la mora aplicable"),
+      balance_esperado: @legado ? nil : monto(detalle[:balance_esperado], "#{etiqueta}: el balance esperado")
     }
   end
 
   def validar_cabecera(items)
     bruto = monto(@params[:bruto], 'El bruto del recibo')
-    mora  = monto(@params[:mora], 'La mora del recibo')
+    mora  = monto(@legado && blank?(@params[:mora]) ? 0 : @params[:mora], 'La mora del recibo')
     total = monto(@params[:total], 'El total del recibo')
     monto(@params[:devuelta] || 0, 'La devuelta del recibo')
     return if @mensajes.any?

@@ -62,7 +62,7 @@ class RecibosIngreso < ApplicationRecord
         return res
       end
       # El servidor es la autoridad del cobro: valida contrato, balances, mora y totales bajo los locks, sin escribir nada.
-      res_cobro                    = CobroValidator.call(params)
+      res_cobro                    = CobroValidator.call(params, legado: MoraConfiguracion.solicitud_legada?(params))
       return res_cobro unless res_cobro.status_valid
 
       recibo.forma_pago            = MetodoDePago.resumen(pagos)

@@ -229,4 +229,72 @@ class MoraConfiguracionTest < ActiveSupport::TestCase
     end
     assert_raises(ArgumentError) { servicio.general_boolean('../x', 'usa_mora') }
   end
+  def cliente_anterior(extra = {})
+    detalles = [{ cabecera_factura_id: @facturas[0].id, deposito: 1000, mora: 0, pago_total: false, descripcion: 'Abono', pago_a_tiempo: true }]
+    { cliente_id: @cliente.id, bruto: 1000.0, mora: 0.0, total: 1000.0, forma_pago: 'Efectivo', tipo_factura_id: 17, estado: true,
+      metodos_de_pago: [{ forma_pago: 'Efectivo', monto: 1000.0 }], devuelta: 0, empresa_id: EMPRESA_PRUEBA, detalle_recibos: detalles, balance_cliente: 0 }.merge(extra).with_indifferent_access
+  end
+
+  test 'empresa sin mora: un cliente anterior al contrato (sin usa_mora ni campos de mora) registra el cobro sin desplegar en dos pasos' do
+    configurar_mora(false)
+    res = cobrar(cliente_anterior)
+    assert res.status_valid, res.get_msgs.inspect
+    assert_equal 0.0, DetalleRecibo.where(cabecera_factura_id: @facturas[0].id).order(:id).last.mora
+    assert_equal 48_350.0, @facturas[0].reload.balance
+  end
+
+  test 'empresa sin mora: el cliente anterior sigue validado (mora, depositos mayores al balance, factura ajena) y no escribe' do
+    configurar_mora(false)
+    antes = estado
+    assert_codigo cobrar(cliente_anterior(mora: 5.0, total: 1005.0)), 'mora_deshabilitada', :conflict
+    exceso = cliente_anterior
+    exceso[:detalle_recibos][0][:deposito] = 60_000
+    exceso.merge!(bruto: 60_000.0, total: 60_000.0, metodos_de_pago: [{ forma_pago: 'Efectivo', monto: 60_000.0 }])
+    assert_codigo cobrar(exceso), 'cobro_invalido', :conflict
+    assert_codigo cobrar(cliente_anterior(total: 1.0)), 'cobro_invalido', :conflict
+    assert_equal antes, estado
+  end
+
+  test 'empresa con mora: el cliente anterior al contrato sigue rechazado con contrato_desactualizado' do
+    configurar_mora(true)
+    antes = estado
+    assert_codigo cobrar(cliente_anterior), 'contrato_desactualizado', :conflict
+    assert_equal antes, estado
+  end
+
+  test 'usa_mora presente pero no booleano sigue rechazado como contrato desactualizado' do
+    configurar_mora(false)
+    assert_codigo cobrar(cliente_anterior(usa_mora: 'false')), 'contrato_desactualizado', :conflict
+  end
+
+  test 'general_boolean con si_ausente: documento existente sin la clave devuelve el valor; documento inexistente o valor invalido siguen lanzando' do
+    servicio = FirebaseConfigurationService.new
+    documento = nil
+    servicio.define_singleton_method(:read_document) { |_ruta| documento }
+    documento = { 'name' => 'Empresas/emp/general_configuration/app', 'fields' => { 'otra' => { 'booleanValue' => true } } }
+    assert_equal false, servicio.general_boolean('emp', 'usa_mora', si_ausente: false)
+    documento = { 'name' => 'Empresas/emp/general_configuration/app' }
+    assert_equal false, servicio.general_boolean('emp', 'usa_mora', si_ausente: false)
+    assert_raises(FirebaseConfigurationService::ConfiguracionNoDefinida) { servicio.general_boolean('emp', 'usa_mora') }
+    [{}, { 'name' => 'x', 'fields' => { 'usa_mora' => { 'stringValue' => 'true' } } }, { 'name' => 'x', 'fields' => { 'usa_mora' => { 'nullValue' => nil } } }].each do |doc|
+      documento = doc
+      assert_raises(FirebaseConfigurationService::ConfiguracionNoDefinida) { servicio.general_boolean('emp', 'usa_mora', si_ausente: false) }
+    end
+  end
+
+  test 'MoraConfiguracion: empresa que nunca definio usa_mora se trata como sin mora (el proveedor por defecto pasa si_ausente: false)' do
+    MoraConfiguracion.reiniciar!
+    ENV['FIREBASE_EMPRESA_ID'] = EMPRESA_PRUEBA
+    recibido = nil
+    servicio = FirebaseConfigurationService.new
+    servicio.define_singleton_method(:general_boolean) { |emp, key, si_ausente: :error| recibido = [emp, key, si_ausente]; si_ausente }
+    original = FirebaseConfigurationService.method(:new)
+    FirebaseConfigurationService.define_singleton_method(:new) { |*| servicio }
+    begin
+      assert_equal false, MoraConfiguracion.habilitada?(EMPRESA_PRUEBA)
+    ensure
+      FirebaseConfigurationService.define_singleton_method(:new, original)
+    end
+    assert_equal [EMPRESA_PRUEBA, 'usa_mora', false], recibido
+  end
 end

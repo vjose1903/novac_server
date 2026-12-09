@@ -79,7 +79,7 @@ El BE viejo es mas riesgoso de lo que sugiere la anulacion con mora. Mediciones 
 
 ## 4. Orden unico de despliegue: backend primero, frontend despues
 
-**Orden:** respaldo y preflight -> **pausar cobros** -> migracion -> **BE nuevo** (verificado) -> `usa_mora=false` -> **publicar el FE y actualizarlo en todas las maquinas** -> `usa_mora=true`. No hay orden alterno. Lo que se midio son las ventanas intermedias de la matriz 2x2 de compatibilidad (secciones 1 a 3), no la secuencia completa de despliegue.
+**Orden:** respaldo y preflight -> **pausar cobros** -> migracion -> **BE nuevo** (verificado) -> **publicar el FE y actualizarlo en todas las maquinas**. La configuracion de cada empresa se conserva tal cual esta (no hay que poner `usa_mora=false` ni `true` como paso de despliegue). No hay orden alterno. Empresas sin mora (`false` o sin definir): el FE viejo sigue cobrando con el BE nuevo (modo cliente anterior, seccion 9). Empresas con mora (`true`): una maquina con FE viejo recibe 409 `contrato_desactualizado` (sin escribir) hasta que se actualice. Lo que se midio son las ventanas intermedias de la matriz 2x2 de compatibilidad (secciones 1 a 3), no la secuencia completa de despliegue.
 
 Por que (evidencia medida en las secciones 1 a 3):
 
@@ -104,7 +104,7 @@ El FE se distribuye con `electron-updater` (`electron/auto-update.ts`, `src/app/
    - `FIREBASE_EMPRESA_ID`: obligatoria. Sin ella, cobro y reporte responden 503 `empresa_no_configurada`. Debe ser el id del documento de la empresa en Firestore (`Empresas/<id>/general_configuration/app`); el operador lo toma de Firebase, no se inventa. Detalle de requisitos y mensajes: seccion 9.
    - `FIREBASE_PROJECT_ID`: **si no se define, el BE usa por defecto `novac-pc-configuration`** (`FirebaseConfigurationService`). El operador debe fijarla explicitamente con el proyecto de produccion y comprobar que coincide con el del FE. (Analogamente `FIREBASE_STORAGE_BUCKET` para los logos.)
    - `GOOGLE_APPLICATION_CREDENTIALS` ya esta en los compose y apunta a `secrets/firebase-service-account.json` montado de solo lectura.
-2. `usa_mora` en ese documento como **booleano explicito** (`false` tambien en las empresas que nunca usaron mora). Un string, entero, `null` o campo ausente produce 503 `configuracion_mora_no_disponible` con motivo `mora_no_definida` (no se asume "deshabilitada"; ver seccion 9). La lectura se cachea 15 s si es valida y 4 s si falla: un cambio de `usa_mora` tarda hasta 15 s en aplicarse en el BE. **Importante**: el FE (incluido el viejo) lee `usa_mora` de la configuracion para decidir si calcula y muestra la mora; no cambiarlo mientras haya maquinas cobrando (ver paso 9).
+2. `usa_mora` en ese documento: booleano (`true`/`false`). Si el documento existe pero **no trae el campo**, la empresa se trata como sin mora (igual que el FE). Un string, entero o `null` produce 503 `configuracion_mora_no_disponible` con motivo `mora_no_definida` (ver seccion 9). La lectura se cachea 15 s si es valida y 4 s si falla: un cambio de `usa_mora` tarda hasta 15 s en aplicarse en el BE. **Importante**: el FE (incluido el viejo) lee `usa_mora` de la configuracion para decidir si calcula y muestra la mora; no cambiarlo mientras haya maquinas cobrando (ver paso 9).
 3. **Entorno Rails de produccion**: `docker-compose.yml` (por defecto) fija `RAILS_ENV=development` y `docker-compose.prod.yml` fija `production`. En `development` `ApplicationController` **no registra `validateUserIsLogging!`** (no exige sesion). Confirmar que produccion corre con `docker-compose.prod.yml`/`RAILS_ENV=production`: una peticion sin sesion a `GET /recibos_ingresos` debe responder 401, no datos.
 4. **Permisos (restriccion NUEVA)**: el BE nuevo exige `recibo_ingreso_create` (POST), `recibo_ingreso_update` (PUT/PATCH), `recibo_ingreso_destroy` (DELETE) y `recibo_ingreso_revertir_recibo` (anular) y responde 403 sin ellos; el BE viejo no controlaba permisos (medido: cobrar y anular respondian 200 a cualquier usuario autenticado, incluso sin roles). Las lecturas no piden permisos. Quien queda sin acceso, la consulta de diagnostico de solo lectura (`scripts/compat/permisos.sql` del FE) y el procedimiento: seccion 10.
 5. Migracion `20261208000000` (indice unico de `secuencia_facturas.tipo_factura_id`): ejecutar antes `docs/secuencias-preflight.md` (solo `SELECT`). La consulta 2 debe devolver 0 filas. Si hay duplicados la migracion **aborta sin tocar datos** y el BE actual sigue funcionando; es reversible (`down` restaura el indice no unico) y consiste en reemplazar un indice de `secuencia_facturas`; en la BD de prueba (33 filas sembradas) tardo unos 4 ms, en produccion no se midio (revisar el conteo de filas con la consulta 1 del preflight). Ambos comportamientos (abortar con duplicados y `down`) se midieron en una BD aislada.
@@ -134,13 +134,13 @@ pg_restore --list respaldo_pre_mora_<fecha>.dump | head   # comprobar que el arc
 6. **Pausar los cobros** en todas las maquinas y prohibir **anular recibos y usar DELETE** desde este punto hasta el 12 (el BE viejo no es seguro para anular; con el BE nuevo si lo es, pero la prohibicion cubre la ventana de transicion). No cambiar `usa_mora` antes de este punto: el FE viejo lo lee y dejaria de calcular mora mientras el BE viejo aun acepta cobros.
 7. Aplicar `rails db:migrate` (migracion `20261208000000`). Si aborta por duplicados: **detenerse**, no se toco ningun dato; el BE actual sigue operando; resolver con un procedimiento aprobado fuera de este despliegue.
 8. Desplegar el BE nuevo. Comprobar arranque, login, 401 sin sesion, listados y que no hay 503 (`empresa_no_configurada`, `configuracion_mora_no_disponible`) en los logs. Verificar tambien `FIREBASE_PROJECT_ID`/`FIREBASE_EMPRESA_ID` efectivos del proceso.
-9. Con los cobros aun pausados, poner `usa_mora=false` en Firebase y esperar 15 s (cache del BE). El FE de las maquinas toma la configuracion al arrancar; una maquina con FE nuevo que conserve un valor local distinto del servidor recibe 409 `configuracion_mora_cambio` sin escribir.
+9. No cambiar `usa_mora`: cada empresa conserva su valor actual. Un cambio posterior tarda hasta 15 s en aplicarse en el BE; una maquina cuyo valor local difiera del servidor recibe 409 `configuracion_mora_cambio` sin escribir.
 10. **Publicar la release del FE** (solo ahora: BE verificado) y actualizar **todas** las maquinas (aviso modal -> "Actualizar" -> instala). Comprobar la version de cada una. Una maquina que cancelo el aviso recibira 409 `contrato_desactualizado` y no escribe nada.
 
 **Verificacion y activacion**
 
 11. Humo de solo lectura en produccion: listados, reporte CxC con mora de un cliente existente, balances sin cambios, logs sin 503. El humo con cobros y anulacion se hizo antes en una copia restaurada del respaldo.
-12. Reanudar cobros con `usa_mora=false` si se quiere un periodo de observacion, o pasar a `usa_mora=true` en Firebase y esperar 15 s. Las maquinas con FE nuevo que aun conserven `false` reciben 409 `configuracion_mora_cambio`: es seguro (no escribe); el FE adopta el valor del servidor, recarga las facturas, avisa y el usuario repite el cobro. Reiniciar la aplicacion tambien refresca la configuracion. Supervisar el primer cobro real: balance de la factura y del cliente bajan solo por el capital, la mora queda en el recibo y el recibo imprime el balance del cliente del BE; sin 503 ni 409 inesperados.
+12. Reanudar cobros con la configuracion existente. Si algun dia se cambia `usa_mora`, las maquinas con valor local distinto reciben 409 `configuracion_mora_cambio`: es seguro (no escribe); el FE adopta el valor del servidor, recarga las facturas, avisa y el usuario repite el cobro. Reiniciar la aplicacion tambien refresca la configuracion. Supervisar el primer cobro real: balance de la factura y del cliente bajan solo por el capital, la mora queda en el recibo y el recibo imprime el balance del cliente del BE; sin 503 ni 409 inesperados.
 
 **Rollback y cierre**
 
@@ -172,7 +172,7 @@ El BE lee `usa_mora` de Firebase antes de abrir la transaccion de cobro y **fall
 | --- | --- | --- |
 | `FIREBASE_EMPRESA_ID` valido | Variable del contenedor del BE (no esta en `docker-compose.yml` ni en `docker-compose.prod.yml`: definirla en el entorno del servicio). Solo letras, numeros, `_` y `-` (1 a 128). Debe ser igual al `firebase_empresa_id` del FE; el BE ignora el que envie la cabecera `X-Empresa-Id` y solo comprueba que coincida. | 503, motivo `empresa_no_configurada` (ausente o invalida) o `empresa_no_corresponde` (la cabecera difiere) |
 | Configuracion de la empresa existente | Documento `Empresas/<FIREBASE_EMPRESA_ID>/general_configuration/app` en el proyecto `FIREBASE_PROJECT_ID`. | 503, motivo `mora_no_definida` |
-| `usa_mora` booleano **explicito** | `true` si la empresa usa mora; **`false` explicito tambien en las empresas que nunca usaron mora**. Ausente, `null`, texto o numero no son "false": se rechazan. | 503, motivo `mora_no_definida` |
+| `usa_mora` booleano | `true` si la empresa usa mora, `false` si no. Campo ausente en un documento existente = `false` (como el FE). `null`, texto o numero se rechazan. | 503, motivo `mora_no_definida` |
 | Credenciales | `GOOGLE_APPLICATION_CREDENTIALS` (ya en ambos compose, apunta a `secrets/firebase-service-account.json` montado de solo lectura) con acceso de lectura a Firestore; `FIREBASE_PROJECT_ID` (por defecto `novac-pc-configuration` si no se define: fijarlo al proyecto de produccion). | 503, motivo `servicio_no_disponible` |
 | Conectividad | El contenedor del BE debe alcanzar Google (OAuth y Firestore REST). | 503, motivo `servicio_no_disponible` |
 
@@ -188,7 +188,7 @@ El 503 lleva `codigo` `configuracion_mora_no_disponible` (o `empresa_no_configur
 | `mora_no_definida` | "La configuración de mora de la empresa no es válida. Contacta al administrador." | Guardar `usa_mora` como booleano (`true` o `false`) en el documento de la empresa; esperar hasta 4 s. |
 | `servicio_no_disponible` | "No se pudo consultar la configuración de cobros. Intenta nuevamente en unos momentos." | Reintentar; si persiste, revisar conectividad, credenciales y proyecto en los logs del BE (linea "Configuración de mora"). |
 
-Con la mora deshabilitada (`usa_mora=false`) los cobros sin mora siguen funcionando; uno con mora responde 409 `mora_deshabilitada` y el FE refresca su configuracion.
+Con la mora deshabilitada (`usa_mora=false` o sin definir) los cobros sin mora siguen funcionando, tambien los de un FE viejo que no envia `usa_mora` (cliente anterior al contrato; con mora > 0 responden 409 `mora_deshabilitada`); uno con mora responde 409 `mora_deshabilitada` y el FE refresca su configuracion.
 
 ### Que se verifico y que NO
 
@@ -245,9 +245,8 @@ Leyenda: **[AUTO]** ya automatizado y ejecutado en esta fase de pruebas (suites,
 
 - [ ] [OPERADOR] **Suspender los cobros** en todas las maquinas y prohibir anular recibos y usar DELETE hasta el paso final.
 - [ ] [OPERADOR] Migracion -> **BE nuevo** (`.update_novac.sh` reconstruye y reinicia los contenedores y ejecuta `git reset --hard`/`git clean -fd` en el servidor: respaldar secretos locales antes) -> comprobar arranque, login, 401 sin sesion y ausencia de 503 en los logs.
-- [ ] [OPERADOR] `usa_mora=false` en Firebase, esperar 15 s.
 - [ ] [OPERADOR] **Solo ahora publicar el FE** y actualizar **todas** las maquinas: Electron comprueba al arrancar (`autoDownload=false`, `autoInstallOnAppQuit=false`) y el operador de cada maquina debe pulsar "Actualizar"; verificar la version de cada una. [AUTO: comportamiento por lectura del codigo; NO se ejecuto un instalador ni una auto-actualizacion real, ni en Windows]
-- [ ] [OPERADOR] `usa_mora=true` (si la empresa usa mora), esperar 15 s; una maquina con configuracion local distinta recibe 409 `configuracion_mora_cambio` sin escribir y la adopta.
+- [ ] [OPERADOR] No cambiar `usa_mora`: se conserva la configuracion de cada empresa.
 
 **Pruebas manuales** (en una copia restaurada del respaldo antes de la release; en produccion solo lecturas y supervisar el primer cobro real). Flujo, calculos y contrato: [AUTO] suites y E2E, pero la configuracion real, la impresion nativa y los datos reales son [OPERADOR]:
 

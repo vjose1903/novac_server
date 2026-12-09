@@ -118,6 +118,9 @@ class MoraConfiguracion
     def verificar_cobro(params, empresa_solicitada)
       habilitada = habilitada?(empresa_solicitada)
       informada = params[:usa_mora]
+      # Cliente anterior al contrato (no envía usa_mora): solo es válido si la empresa no usa mora y el recibo no trae mora.
+      return solicitud_sin_contrato(params, habilitada) if informada.nil?
+
       unless [true, false].include?(informada)
         Rails.logger.warn('Cobro rechazado: la solicitud no trae usa_mora booleano (contrato desactualizado).')
         return error(409, CobroValidator::CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado. Actualice la aplicación.')
@@ -131,6 +134,11 @@ class MoraConfiguracion
       nil
     rescue NoDisponible => e
       error_no_disponible(e)
+    end
+
+    # true si la solicitud proviene de un cliente anterior al contrato y la empresa no usa mora (ya validada por verificar_cobro).
+    def solicitud_legada?(params)
+      params[:usa_mora].nil?
     end
 
     # Reporte: con mora deshabilitada no se acepta include_mora.
@@ -152,7 +160,9 @@ class MoraConfiguracion
     end
 
     def leer_firebase(empresa_id)
-      FirebaseConfigurationService.new.general_boolean(empresa_id, 'usa_mora')
+      # Empresas que nunca definieron `usa_mora` (documento de configuración existente sin la clave) no usan mora: igual que el FE
+      # (`usa_mora === true`). Documento inexistente, valor no booleano o error de lectura siguen siendo NoDisponible.
+      FirebaseConfigurationService.new.general_boolean(empresa_id, 'usa_mora', si_ausente: false)
     end
 
     def positivo?(valor)
@@ -168,6 +178,16 @@ class MoraConfiguracion
 
         positivo?(d[:mora]) || positivo?(d[:mora_aplicable]) || (d[:modo_mora].to_s == 'automatica' && positivo?(d[:porcentaje_mora]))
       end
+    end
+
+    def solicitud_sin_contrato(params, habilitada)
+      if habilitada
+        Rails.logger.warn('Cobro rechazado: la solicitud no trae usa_mora booleano (contrato desactualizado).')
+        return error(409, CobroValidator::CODIGO_CONTRATO, 'La solicitud usa un contrato de cobro desactualizado. Actualice la aplicación.')
+      end
+      return error(409, CODIGO_DESHABILITADA, 'La mora está deshabilitada: el recibo no puede incluir mora.') if mora_solicitada?(params)
+
+      nil
     end
 
     # 503: el mensaje al usuario no incluye detalles tecnicos (ver MOTIVOS); `motivo` y `reintentable` ayudan al cliente a decidir.
