@@ -3,8 +3,9 @@ class SecuenciaFactura < ApplicationRecord
   # ========================================================================================================================
 
   # Las secuencias de documentos propios (conduce 15, produccion 16, recibo 17) se identifican SIEMPRE por `tipo_factura_id`
-  # (nunca por el id de la fila). La tabla no tiene indice unico: si hubiera filas repetidas para un tipo se usa siempre la de
-  # menor id, tanto al leer como al incrementar, para que ambas operaciones apunten a la misma fila.
+  # (nunca por el id de la fila). La migracion 20261208000000 crea un indice unico sobre tipo_factura_id (una fila por tipo).
+  # Este codigo funciona con o sin ese indice: si por no haberse aplicado la migracion hubiera filas repetidas para un tipo,
+  # se usa siempre la de menor id, tanto al leer como al incrementar, para que ambas operaciones apunten a la misma fila.
   def self.por_tipo(tipo_factura_id)
     where(tipo_factura_id: tipo_factura_id).order(:id)
   end
