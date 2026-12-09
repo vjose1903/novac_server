@@ -169,6 +169,24 @@ class CobrosMoraE2eTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'caso original por HTTP: la mora 604.94 se RECHAZA (409 mora_discrepancia, nada escrito) y 191.03 liquida la factura con total 49,541.03' do
+    travel_to(HOY) do
+      assert_equal 191.03, mora(49_350, 6, 31)
+      antes = balances
+      recibos_antes = RecibosIngreso.where(cliente_id: @cliente.id).count
+      cobrar([detalle(@facturas[0], 49_350, 604.94)])
+      assert_response :conflict
+      assert_equal 'mora_discrepancia', JSON.parse(response.body).dig('data', 'codigo')
+      assert_equal antes, balances
+      assert_equal recibos_antes, RecibosIngreso.where(cliente_id: @cliente.id).count
+
+      r = cobrar([detalle(@facturas[0], 49_350, 191.03)])
+      assert_response :success, response.body
+      assert_equal 49_541.03, r.total
+      assert_equal [0.0, 10_000.0, 20_000.0, 30_000.0], balances
+    end
+  end
+
   test 'sin permiso create el cobro es 403 y no cambia balances (control negativo del flujo)' do
     travel_to(HOY) do
       ActiveRecord::Base.connection.execute("DELETE FROM users_roles WHERE user_id = #{@user.id}")
