@@ -128,7 +128,14 @@ class CobroValidator
     end
     return resultado_error if @mensajes.any?
 
+    normalizar_mora_cero(detalles)
     Response.new
+  end
+
+  # Cliente anterior: sin mora el valor persistido es siempre 0 (nunca NULL ni -0).
+  def normalizar_mora_cero(detalles)
+    @params[:mora] = 0
+    detalles.each { |d| d[:mora] = 0 }
   end
 
   def fecha_calculo_valida?

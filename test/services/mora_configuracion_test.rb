@@ -91,7 +91,7 @@ class MoraConfiguracionTest < ActiveSupport::TestCase
     assert_codigo cobrar(con_mora(usa_mora: 'true')), 'contrato_desactualizado', :conflict
   end
 
-  test 'configuracion ausente, de otro tipo, nil o Firebase caido: 503 configuracion_mora_no_disponible sin escribir' do
+  test 'proveedor nil, valor de otro tipo o Firebase caido: 503 configuracion_mora_no_disponible sin escribir' do
     antes = estado
     [nil, 'true', 1, -> { raise 'Firestore respondio 503' }, -> { raise Timeout::Error }].each do |valor|
       configurar_mora(valor)
@@ -296,5 +296,31 @@ class MoraConfiguracionTest < ActiveSupport::TestCase
       FirebaseConfigurationService.define_singleton_method(:new, original)
     end
     assert_equal [EMPRESA_PRUEBA, 'usa_mora', false], recibido
+  end
+
+  test 'cliente anterior: factura ajena, mora solo en detalle y usa_mora no booleano en empresa sin mora se rechazan sin escribir' do
+    configurar_mora(false)
+    antes = estado
+    ajeno = Cliente.where.not(id: @cliente.id).first || begin
+      c = Cliente.new(nombre: 'Ajeno', balance: 0); c.save!(validate: false); c
+    end
+    @facturas[0].update_columns(cliente_id: ajeno.id)
+    assert_codigo cobrar(cliente_anterior), 'cobro_invalido', :conflict
+    @facturas[0].update_columns(cliente_id: @cliente.id)
+    solo_detalle = cliente_anterior
+    solo_detalle[:detalle_recibos][0][:mora] = 7
+    assert_codigo cobrar(solo_detalle), 'mora_deshabilitada', :conflict
+    assert_codigo cobrar(cliente_anterior(usa_mora: 0)), 'contrato_desactualizado', :conflict
+    assert_equal antes, estado
+  end
+
+  test 'cliente anterior: mora vacia o nula se persiste como 0' do
+    configurar_mora(false)
+    payload = cliente_anterior(mora: nil)
+    payload[:detalle_recibos][0][:mora] = ''
+    res = cobrar(payload)
+    assert res.status_valid, res.get_msgs.inspect
+    assert_equal 0.0, RecibosIngreso.where(cliente_id: @cliente.id).order(:id).last.mora
+    assert_equal 0.0, DetalleRecibo.where(cabecera_factura_id: @facturas[0].id).order(:id).last.mora
   end
 end

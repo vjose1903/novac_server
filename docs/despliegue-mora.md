@@ -18,7 +18,7 @@ Datos: cliente con balance 64,350; factura A 49,350 vencida 6 dias (mora automat
 
 | Escenario | FE viejo + BE viejo | FE nuevo + BE viejo | FE viejo + BE nuevo | FE nuevo + BE nuevo |
 | --- | --- | --- | --- | --- |
-| Cobro sin mora (5,000) | 200 | 200 | **409 `contrato_desactualizado`**, nada escrito | 200 |
+| Cobro sin mora (5,000) | 200 | 200 | **409 `contrato_desactualizado`**, nada escrito (solo empresas con mora; con mora deshabilitada el BE nuevo acepta al cliente anterior: 200) | 200 |
 | Cobro con mora (49,541.03) | 200, mora enviada aceptada sin validar | 200, sin validar | **409**, nada escrito | 200, mora validada por el BE (191.03) |
 | Abono (10,000 que cubre 191.03 de mora) | 200 | 200 | **409** | 200 |
 | Mora personalizada | no existe en el FE viejo | 200, mora aceptada sin validar | no existe | 200 |
@@ -64,7 +64,7 @@ El BE viejo es mas riesgoso de lo que sugiere la anulacion con mora. Mediciones 
 | Orden | Ventana intermedia | Que falla | Riesgo monetario |
 | --- | --- | --- | --- |
 | **Release del FE antes del BE (PROHIBIDO)** | FE nuevo + BE viejo, hasta que se despliega el BE | No hay validacion de la mora; el CxC con mora falla en las maquinas actualizadas; el recibo no imprime el balance del cliente; el BE viejo infla el cliente al anular recibos con mora | **Si**, silencioso: todo parece funcionar ("Recibo creado correctamente") |
-| **BE antes del FE (orden unico)** | FE viejo + BE nuevo, hasta que cada maquina se actualiza | Las maquinas sin actualizar no pueden cobrar (409 `contrato_desactualizado`, "Actualice la aplicacion"); lectura, listados, CxC y anulacion siguen funcionando | **No** (rechazo explicito, no se escribe nada) |
+| **BE antes del FE (orden unico)** | FE viejo + BE nuevo, hasta que cada maquina se actualiza | Empresas con mora: las maquinas sin actualizar no pueden cobrar (409 `contrato_desactualizado`, "Actualice la aplicacion"). Empresas sin mora (`false` o sin definir): siguen cobrando sin mora (cliente anterior al contrato). Lectura, listados, CxC y anulacion siguen funcionando | **No** (rechazo explicito, no se escribe nada) |
 
 ## 3. Rollback parcial (medido)
 
@@ -127,7 +127,7 @@ pg_restore --list respaldo_pre_mora_<fecha>.dump | head   # comprobar que el arc
 2. Respaldo de la BD con `pg_dump -Fc`, verificado con `pg_restore --list`; guardar el BE y el FE anteriores para el rollback.
 3. Preflight de `docs/secuencias-preflight.md` (solo lectura) y guardar su resultado. **Detener** si la consulta 2 (tipos repetidos) o la 3 (tipos 15/16/17 sin secuencia) devuelven filas, o si la consulta 5 muestra una secuencia menor al maximo emitido.
 4. Verificar la configuracion del servidor: `FIREBASE_EMPRESA_ID`, `FIREBASE_PROJECT_ID` con el valor de produccion (el defecto es `novac-pc-configuration`), `RAILS_ENV=production` con `docker-compose.prod.yml` (seccion 5, puntos 1 y 3).
-5. Verificar (sin cambiar) que `usa_mora` en Firebase es booleano explicito (seccion 9) y ejecutar el diagnostico de permisos de la seccion 10: el operador decide, segun las responsabilidades reales, que roles reciben los permisos (o acepta el 403 para el resto).
+5. Verificar (sin cambiar) que el documento de configuracion de la empresa existe y que `usa_mora` no tiene un tipo invalido; la ausencia del campo equivale a `false` (seccion 9) y ejecutar el diagnostico de permisos de la seccion 10: el operador decide, segun las responsabilidades reales, que roles reciben los permisos (o acepta el 403 para el resto).
 
 **Ventana de despliegue (BE primero)**
 
@@ -185,7 +185,7 @@ El 503 lleva `codigo` `configuracion_mora_no_disponible` (o `empresa_no_configur
 | Motivo | Mensaje al usuario | Que hacer |
 | --- | --- | --- |
 | `empresa_no_configurada`, `empresa_no_corresponde` | "El sistema de cobros no está configurado correctamente. Contacta al administrador." | Corregir `FIREBASE_EMPRESA_ID` en el BE y/o `firebase_empresa_id` en el FE (deben coincidir). No se arregla reintentando. |
-| `mora_no_definida` | "La configuración de mora de la empresa no es válida. Contacta al administrador." | Guardar `usa_mora` como booleano (`true` o `false`) en el documento de la empresa; esperar hasta 4 s. |
+| `mora_no_definida` | "La configuración de mora de la empresa no es válida. Contacta al administrador." | Crear el documento de configuracion de la empresa o corregir `usa_mora` a booleano si tiene otro tipo; esperar hasta 4 s. |
 | `servicio_no_disponible` | "No se pudo consultar la configuración de cobros. Intenta nuevamente en unos momentos." | Reintentar; si persiste, revisar conectividad, credenciales y proyecto en los logs del BE (linea "Configuración de mora"). |
 
 Con la mora deshabilitada (`usa_mora=false` o sin definir) los cobros sin mora siguen funcionando, tambien los de un FE viejo que no envia `usa_mora` (cliente anterior al contrato; con mora > 0 responden 409 `mora_deshabilitada`); uno con mora responde 409 `mora_deshabilitada` y el FE refresca su configuracion.
@@ -234,7 +234,7 @@ Leyenda: **[AUTO]** ya automatizado y ejecutado en esta fase de pruebas (suites,
 
 - [ ] [OPERADOR] Respaldo con `pg_dump -Fc` y `pg_restore --list` (seccion 5 punto 7); guardar el BE y el instalador FE anteriores.
 - [ ] [OPERADOR] Variables del BE en el entorno del servicio: `FIREBASE_EMPRESA_ID`, `FIREBASE_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` (ya en compose), `FIREBASE_STORAGE_BUCKET` (logos) y `RAILS_ENV=production` con `docker-compose.prod.yml` (con `docker-compose.yml` el entorno es `development` y no se exige sesion). Una peticion sin sesion a `GET /recibos_ingresos` debe dar 401. [AUTO: la condicion de `validateUserIsLogging!` esta probada; no se arranco el entorno production]
-- [ ] [OPERADOR] Firebase (seccion 9): documento de la empresa existente y `usa_mora` booleano **explicito en todas las empresas**, `false` incluso en las que nunca usaron mora. [AUTO: comportamiento con emulador; NO Firebase real]
+- [ ] [OPERADOR] Firebase (seccion 9): documento de la empresa existente y `usa_mora`, si esta presente, de tipo booleano (ausente = sin mora; no hace falta escribirlo). En compilaciones con `default_config` `usa_mora=true` (agrodemi), confirmar que la clave exista o se sincronice al primer inicio de sesion del FE nuevo. [AUTO: comportamiento con emulador; NO Firebase real]
 - [ ] [OPERADOR] Permisos (seccion 10): ejecutar `scripts/compat/permisos.sql`, decidir y asignar. [AUTO: script probado en solo lectura contra una BD aislada con el esquema real]
 - [ ] [OPERADOR] Preflight de secuencias: `docs/secuencias-preflight.md`. Detener si la consulta 2 (tipos repetidos) o la 3 (tipos 15/16/17 sin secuencia) devuelven filas, o si la 5 muestra una secuencia menor al maximo emitido. [AUTO: sintaxis validada solo en BD aislada]
 - [ ] [OPERADOR] Confirmar que la release del FE **no esta publicada** todavia.
