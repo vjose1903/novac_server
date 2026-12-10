@@ -114,8 +114,7 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
     return if pago_factura_id.blank? || request_key.blank? || request_fingerprint.blank?
 
     misma_solicitud = self.class.where(pago_factura_id: pago_factura_id, request_key: request_key).where.not(id: id)
-    existente = misma_solicitud.first
-    if existente && existente.request_fingerprint.to_s != request_fingerprint.to_s
+    if misma_solicitud.where.not(request_fingerprint: request_fingerprint).exists?
       errors.add(:request_key, 'ya fue utilizado con una carga distinta para este pago.')
     elsif misma_solicitud.exists?(pago_factura_detalle_id: pago_factura_detalle_id)
       errors.add(:request_key, 'ya fue registrado para este detalle; el servicio debe devolver el evento existente.')

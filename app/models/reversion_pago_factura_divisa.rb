@@ -40,8 +40,11 @@ class ReversionPagoFacturaDivisa < ApplicationRecord
       cabeza_asiento_reverso&.estado == true && cabeza_asiento_reverso&.is_validated == true
     errors.add(:contabilizacion_automatica_original, 'debe ser el posting FX procesado de este pago.') unless valido_original
     errors.add(:contabilizacion_automatica_reversa, 'debe ser el posting de reversa procesado de esta operación.') unless valido_reverso
+    errors.add(:fecha_efectiva, 'debe coincidir con la fecha del asiento de reversa.') unless
+      cabeza_asiento_reverso&.fecha_equivalente&.to_date == fecha_efectiva&.to_date
     errors.add(:fecha_efectiva, 'no puede preceder a la fecha del asiento original.') if
-      cabeza_asiento_original&.fecha_equivalente && fecha_efectiva && cabeza_asiento_original.fecha_equivalente > fecha_efectiva
+      cabeza_asiento_original&.fecha_equivalente && fecha_efectiva &&
+      cabeza_asiento_original.fecha_equivalente.to_date > fecha_efectiva.to_date
   end
 
   def lineas_cxp_reversa_espejan_todo_el_pago
