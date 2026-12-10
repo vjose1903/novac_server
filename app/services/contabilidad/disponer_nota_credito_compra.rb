@@ -45,6 +45,7 @@ module Contabilidad
         factura = CabeceraFactura.lock.find_by(id: nota.cabecera_factura_id)
         raise Error, 'No se encontró la factura de compra asociada.' unless factura
         AdvisoryLock.acquire!("#{LOCK_PREFIX}:#{factura.id}")
+        raise Error, 'Una nota de crédito contabilizada no puede descartarse localmente; requiere una reversa contable compensatoria.' if nota.contabilizada?
         document_key = normalizar_numero(nota.numero_documento)
         AdvisoryLock.acquire!("nota-credito-compra-documento:#{nota.suplidor_id}:#{document_key}")
         raise Error, 'La captura ya fue marcada como no aplicable.' if nota.dispuesta?

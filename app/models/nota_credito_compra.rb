@@ -13,6 +13,8 @@ class NotaCreditoCompra < ApplicationRecord
     dependent: :restrict_with_error
   has_one :disposicion_local, class_name: 'DisposicionNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
     dependent: :restrict_with_error
+  has_one :reversion_local, class_name: 'ReversionNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
+    dependent: :restrict_with_error
   has_many :detalles, class_name: 'DetalleNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
     inverse_of: :nota_credito_compra, dependent: :restrict_with_error
 
@@ -33,7 +35,20 @@ class NotaCreditoCompra < ApplicationRecord
   before_destroy :rechazar_eliminacion
 
   def contabilizada?
-    false
+    ContabilizacionAutomatica.exists?(evento_key: 'nota_credito_compra_fx', origen_type: self.class.name,
+      origen_id: id, revision: 1, estado: 'procesada')
+  end
+
+  def revertida?
+    reversion_local.present?
+  end
+
+  def estado_contable
+    return 'no_aplicar_localmente' if dispuesta?
+    return 'revertida' if revertida?
+    return 'contabilizada' if contabilizada?
+
+    'pendiente_contabilizar'
   end
 
   def anulable?

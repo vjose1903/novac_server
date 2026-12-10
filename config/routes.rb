@@ -278,6 +278,8 @@ Rails.application.routes.draw do
   resources :notas_credito_compras, only: [:index, :create] do
     member do
       post :disponer
+      post :procesar
+      post :revertir
     end
   end
 

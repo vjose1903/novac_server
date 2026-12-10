@@ -18,6 +18,8 @@ class MovimientosInventario < ApplicationRecord
   validate :regularizacion_faltante_solo_por_flujo_interno, if: -> { evento == 'regularizacion_faltante' }
   validate :reversa_parcial_regularizacion_solo_por_flujo_interno, if: -> { evento == 'regularizacion_faltante_reversa_parcial' }
   validate :asignacion_regularizada_solo_por_flujo_interno, if: -> { evento == AsignacionFaltanteNotaCredito::EVENTO_FISICO_REGULARIZADO }
+  validate :devolucion_compra_nota_credito_verificada, if: -> { evento == 'nota_credito_compra_devolucion' }
+  validate :reversa_devolucion_compra_nota_verificada, if: -> { evento == 'nota_credito_compra_reversa' }
 
 
   # --------------------------------------------------------------------------------------------------------------------------------
@@ -75,6 +77,30 @@ class MovimientosInventario < ApplicationRecord
   def prevenir_borrado_de_historial
     errors.add(:base, 'Los movimientos de inventario son parte del historial y no se pueden borrar.')
     throw :abort
+  end
+
+  def devolucion_compra_nota_credito_verificada
+    wac = origen_detalle&.movimiento_wac_devolucion
+    consistente = origen.is_a?(NotaCreditoCompra) && origen.persisted? &&
+      origen_detalle.is_a?(DetalleNotaCreditoCompra) && origen_detalle.nota_credito_compra_id == origen.id &&
+      origen_detalle.naturaleza == 'devolucion_fisica' && origen_detalle.articulo_id == articulo_id &&
+      origen_detalle.cantidad_base.to_d == cantidad_en_unidades.to_d && wac&.tipo == 'devolucion_compra' &&
+      wac.origen_id == origen.id && wac.origen_detalle_id == origen_detalle.id &&
+      OperadoresMovimiento.return_operador(accion) == '-'
+    errors.add(:base, 'La salida física de devolución de compra debe enlazarse a la nota, detalle y WAC exactos.') unless consistente
+  end
+
+  def reversa_devolucion_compra_nota_verificada
+    original = reversa_de
+    nota = origen
+    detalle = origen_detalle
+    wac_original = detalle&.movimiento_wac_devolucion
+    consistente = original&.evento == 'nota_credito_compra_devolucion' && original.reversa.blank? &&
+      nota.is_a?(NotaCreditoCompra) && detalle.is_a?(DetalleNotaCreditoCompra) &&
+      original.origen_id.to_s == nota.id.to_s && original.origen_detalle_id.to_s == detalle.id.to_s &&
+      articulo_id == original.articulo_id && cantidad_en_unidades.to_d == original.cantidad_en_unidades.to_d &&
+      wac_original&.reverso.present? && OperadoresMovimiento.return_operador(accion) == '+'
+    errors.add(:base, 'La entrada física de reversa debe compensar la devolución y su WAC exactos.') unless consistente
   end
 
   def asignacion_regularizada_solo_por_flujo_interno

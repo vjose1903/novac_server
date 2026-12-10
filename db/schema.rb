@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1387,6 +1387,47 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
     t.index ["tipo_factura_id"], name: "index_detalles_facturas_notas_on_tipo_factura_id"
   end
 
+  create_table "detalles_notas_credito_compras", force: :cascade do |t|
+    t.bigint "nota_credito_compra_id", null: false
+    t.bigint "detalle_factura_id", null: false
+    t.bigint "movimiento_inventario_valorizado_id"
+    t.string "naturaleza", limit: 24, null: false
+    t.string "codigo_origen_snapshot", limit: 100
+    t.string "descripcion_origen_snapshot", limit: 500, null: false
+    t.string "unidad_origen_snapshot", limit: 100, null: false
+    t.decimal "cantidad_documento", precision: 30, scale: 12
+    t.decimal "cantidad_base", precision: 30, scale: 12
+    t.decimal "cantidad_origen_snapshot", precision: 30, scale: 12, null: false
+    t.decimal "cantidad_base_origen_snapshot", precision: 30, scale: 12, null: false
+    t.decimal "importe_base_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_descuento_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_itbis_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_total_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_total_funcional_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_itbis_funcional_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_descuento_funcional_origen_snapshot", precision: 20, scale: 6, null: false
+    t.boolean "calcular_itbis_snapshot"
+    t.decimal "importe_base", precision: 20, scale: 6, null: false
+    t.decimal "importe_descuento", precision: 20, scale: 6, null: false
+    t.decimal "importe_itbis", precision: 20, scale: 6, null: false
+    t.decimal "importe_otros", precision: 20, scale: 6, null: false
+    t.decimal "importe_total", precision: 20, scale: 6, null: false
+    t.string "divisa_codigo_snapshot", limit: 30, null: false
+    t.decimal "tasa_factura_snapshot", precision: 20, scale: 10, null: false
+    t.decimal "cantidad_wac_origen_snapshot", precision: 30, scale: 12
+    t.decimal "costo_unitario_wac_funcional_snapshot", precision: 20, scale: 10
+    t.decimal "valor_wac_funcional_snapshot", precision: 20, scale: 6
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "movimiento_wac_devolucion_id"
+    t.index ["detalle_factura_id"], name: "idx_det_ncc_factura_linea"
+    t.index ["movimiento_inventario_valorizado_id"], name: "idx_det_ncc_wac_fuente"
+    t.index ["movimiento_wac_devolucion_id"], name: "idx_det_ncc_wac_devolucion_unico", unique: true
+    t.index ["nota_credito_compra_id", "detalle_factura_id"], name: "idx_det_ncc_nota_linea_unica", unique: true
+    t.index ["nota_credito_compra_id"], name: "idx_det_ncc_nota"
+    t.check_constraint "(naturaleza::text = ANY (ARRAY['devolucion_fisica'::character varying, 'ajuste_no_fisico'::character varying]::text[])) AND importe_base > 0::numeric AND importe_descuento >= 0::numeric AND importe_itbis >= 0::numeric AND importe_otros >= 0::numeric AND importe_total > 0::numeric AND importe_descuento <= importe_base AND importe_total = (importe_base - importe_descuento + importe_itbis + importe_otros) AND (naturaleza::text = 'devolucion_fisica'::text AND cantidad_documento > 0::numeric AND cantidad_base > 0::numeric OR naturaleza::text = 'ajuste_no_fisico'::text AND cantidad_documento IS NULL AND cantidad_base IS NULL) AND cantidad_origen_snapshot > 0::numeric AND cantidad_base_origen_snapshot > 0::numeric AND importe_base_origen_snapshot > 0::numeric AND importe_descuento_origen_snapshot >= 0::numeric AND importe_itbis_origen_snapshot >= 0::numeric AND importe_total_origen_snapshot > 0::numeric AND importe_total_funcional_origen_snapshot > 0::numeric AND importe_itbis_funcional_origen_snapshot >= 0::numeric AND importe_descuento_funcional_origen_snapshot >= 0::numeric AND tasa_factura_snapshot > 0::numeric AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0", name: "detalle_ncc_snapshot_valido"
+  end
+
   create_table "detalles_periodos_fiscales", force: :cascade do |t|
     t.bigint "periodo_fiscal_id", null: false
     t.boolean "enero"
@@ -2298,11 +2339,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
     t.date "fecha_equivalente", null: false
     t.decimal "importe_divisa", precision: 20, scale: 6, null: false
     t.decimal "tasa_factura_snapshot", precision: 20, scale: 10, null: false
-    t.decimal "tasa_documento_suplidor_snapshot", precision: 20, scale: 10
     t.decimal "importe_funcional_estimado", precision: 20, scale: 6, null: false
     t.text "descripcion"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.decimal "tasa_documento_suplidor_snapshot", precision: 20, scale: 10
     t.index ["cabecera_factura_id", "fecha_equivalente"], name: "idx_notas_credito_compras_factura_fecha"
     t.index ["cabecera_factura_id"], name: "index_notas_credito_compras_on_cabecera_factura_id"
     t.index ["divisa_id"], name: "index_notas_credito_compras_on_divisa_id"
@@ -2311,45 +2352,6 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
     t.index ["tasa_cambio_id"], name: "index_notas_credito_compras_on_tasa_cambio_id"
     t.index ["user_id"], name: "index_notas_credito_compras_on_user_id"
     t.check_constraint "(tipo_documento::text = ANY (ARRAY['regular'::character varying, 'electronico'::character varying]::text[])) AND estado::text = 'pendiente_contabilizar'::text AND importe_divisa > 0::numeric AND tasa_factura_snapshot > 0::numeric AND importe_funcional_estimado > 0::numeric AND length(TRIM(BOTH FROM numero_documento)) > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) = 64", name: "nota_credito_compra_snapshot_pendiente_valido"
-  end
-
-  create_table "detalles_notas_credito_compras", force: :cascade do |t|
-    t.bigint "nota_credito_compra_id", null: false
-    t.bigint "detalle_factura_id", null: false
-    t.bigint "movimiento_inventario_valorizado_id"
-    t.string "naturaleza", limit: 24, null: false
-    t.string "codigo_origen_snapshot", limit: 100
-    t.string "descripcion_origen_snapshot", limit: 500, null: false
-    t.string "unidad_origen_snapshot", limit: 100, null: false
-    t.decimal "cantidad_documento", precision: 30, scale: 12
-    t.decimal "cantidad_base", precision: 30, scale: 12
-    t.decimal "cantidad_origen_snapshot", precision: 30, scale: 12, null: false
-    t.decimal "cantidad_base_origen_snapshot", precision: 30, scale: 12, null: false
-    t.decimal "importe_base_origen_snapshot", precision: 20, scale: 6, null: false
-    t.decimal "importe_descuento_origen_snapshot", precision: 20, scale: 6, null: false
-    t.decimal "importe_itbis_origen_snapshot", precision: 20, scale: 6, null: false
-    t.decimal "importe_total_origen_snapshot", precision: 20, scale: 6, null: false
-    t.decimal "importe_total_funcional_origen_snapshot", precision: 20, scale: 6, null: false
-    t.decimal "importe_itbis_funcional_origen_snapshot", precision: 20, scale: 6, null: false
-    t.decimal "importe_descuento_funcional_origen_snapshot", precision: 20, scale: 6, null: false
-    t.boolean "calcular_itbis_snapshot"
-    t.decimal "importe_base", precision: 20, scale: 6, null: false
-    t.decimal "importe_descuento", precision: 20, scale: 6, null: false
-    t.decimal "importe_itbis", precision: 20, scale: 6, null: false
-    t.decimal "importe_otros", precision: 20, scale: 6, null: false
-    t.decimal "importe_total", precision: 20, scale: 6, null: false
-    t.string "divisa_codigo_snapshot", limit: 30, null: false
-    t.decimal "tasa_factura_snapshot", precision: 20, scale: 10, null: false
-    t.decimal "cantidad_wac_origen_snapshot", precision: 30, scale: 12
-    t.decimal "costo_unitario_wac_funcional_snapshot", precision: 20, scale: 10
-    t.decimal "valor_wac_funcional_snapshot", precision: 20, scale: 6
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index ["detalle_factura_id"], name: "idx_det_ncc_factura_linea"
-    t.index ["movimiento_inventario_valorizado_id"], name: "idx_det_ncc_wac_fuente"
-    t.index ["nota_credito_compra_id", "detalle_factura_id"], name: "idx_det_ncc_nota_linea_unica", unique: true
-    t.index ["nota_credito_compra_id"], name: "idx_det_ncc_nota"
-    t.check_constraint "naturaleza::text = ANY (ARRAY['devolucion_fisica'::character varying, 'ajuste_no_fisico'::character varying]::text[]) AND importe_base > 0::numeric AND importe_descuento >= 0::numeric AND importe_itbis >= 0::numeric AND importe_otros >= 0::numeric AND importe_total > 0::numeric AND importe_descuento <= importe_base AND importe_total = importe_base - importe_descuento + importe_itbis + importe_otros AND (naturaleza::text = 'devolucion_fisica'::text AND cantidad_documento > 0::numeric AND cantidad_base > 0::numeric OR naturaleza::text = 'ajuste_no_fisico'::text AND cantidad_documento IS NULL AND cantidad_base IS NULL) AND cantidad_origen_snapshot > 0::numeric AND cantidad_base_origen_snapshot > 0::numeric AND importe_base_origen_snapshot > 0::numeric AND importe_descuento_origen_snapshot >= 0::numeric AND importe_itbis_origen_snapshot >= 0::numeric AND importe_total_origen_snapshot > 0::numeric AND importe_total_funcional_origen_snapshot > 0::numeric AND importe_itbis_funcional_origen_snapshot >= 0::numeric AND importe_descuento_funcional_origen_snapshot >= 0::numeric AND tasa_factura_snapshot > 0::numeric AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0", name: "detalle_ncc_snapshot_valido"
   end
 
   create_table "origenes_configuracion_liquidaciones_depositos", force: :cascade do |t|
@@ -2471,6 +2473,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
     t.bigint "tender_pago_factura_divisa_id"
     t.bigint "partida_origen_id"
     t.bigint "reversion_pago_factura_divisa_id"
+    t.bigint "nota_credito_compra_id"
+    t.bigint "reversion_nota_credito_compra_id"
     t.index ["aplicacion_pago_factura_divisa_id", "evento", "revision"], name: "idx_cxp_fx_aplicacion_evento_revision", unique: true, where: "((evento)::text = 'pago'::text)"
     t.index ["aplicacion_pago_factura_divisa_id"], name: "idx_partida_cxp_fx_aplicacion"
     t.index ["cabecera_factura_id", "evento", "revision"], name: "idx_cxp_fx_factura_evento_revision", unique: true, where: "((evento)::text = 'factura'::text)"
@@ -2479,16 +2483,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
     t.index ["detalle_asiento_contable_id"], name: "idx_on_detalle_asiento_contable_id_325addebfc"
     t.index ["divisa_id"], name: "index_partidas_cuentas_pagar_divisas_on_divisa_id"
     t.index ["idempotency_key"], name: "idx_cxp_divisas_idempotencia_unica", unique: true
+    t.index ["nota_credito_compra_id", "evento", "revision"], name: "idx_cxp_fx_nota_evento_revision", unique: true, where: "((evento)::text = 'nota_credito_compra'::text)"
+    t.index ["nota_credito_compra_id"], name: "idx_partida_cxp_fx_nota_compra"
     t.index ["pago_factura_detalle_id"], name: "idx_partida_cxp_fx_pago_detalle"
     t.index ["pago_factura_id"], name: "idx_partida_cxp_fx_pago"
+    t.index ["partida_origen_id"], name: "idx_cxp_fx_reversa_nota_unica", unique: true, where: "((evento)::text = 'reversa_nota_credito_compra'::text)"
     t.index ["partida_origen_id"], name: "idx_cxp_fx_reversa_partida_unica", unique: true, where: "((evento)::text = 'reversa'::text)"
     t.index ["partida_origen_id"], name: "idx_partida_cxp_fx_origen"
+    t.index ["reversion_nota_credito_compra_id"], name: "idx_partida_cxp_fx_rev_nota"
     t.index ["reversion_pago_factura_divisa_id"], name: "idx_partida_cxp_fx_reversion"
     t.index ["suplidor_id", "divisa_id", "fecha_operacion"], name: "idx_cxp_divisas_suplidor_moneda_fecha"
     t.index ["suplidor_id"], name: "index_partidas_cuentas_pagar_divisas_on_suplidor_id"
     t.index ["tasa_cambio_id"], name: "index_partidas_cuentas_pagar_divisas_on_tasa_cambio_id"
     t.index ["tender_pago_factura_divisa_id"], name: "idx_partida_cxp_fx_tender"
-    t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (evento::text = 'factura'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'tasa_cambio_por_fecha'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL OR evento::text = 'pago'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL OR evento::text = 'reversa'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NOT NULL)", name: "partida_cxp_divisa_snapshot_valido"
+    t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (evento::text = 'factura'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'tasa_cambio_por_fecha'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'pago'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NOT NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'nota_credito_compra'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NOT NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa_nota_credito_compra'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NOT NULL)", name: "partida_cxp_divisa_snapshot_valido"
   end
 
   create_table "partidas_extractos_bancarios", force: :cascade do |t|
@@ -2802,6 +2810,29 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
     t.index ["request_key"], name: "idx_reversion_liquidacion_transferencia_request_key", unique: true
     t.index ["user_id"], name: "index_reversiones_liquidaciones_transferencias_on_user_id"
     t.check_constraint "length(TRIM(BOTH FROM request_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) > 0 AND length(TRIM(BOTH FROM motivo)) > 0 AND length(TRIM(BOTH FROM evidencia_reverso_bancario)) > 0", name: "reversion_liquidacion_transferencia_audit_valido"
+  end
+
+  create_table "reversiones_notas_credito_compras", force: :cascade do |t|
+    t.bigint "nota_credito_compra_id", null: false
+    t.bigint "contabilizacion_automatica_original_id", null: false
+    t.bigint "contabilizacion_automatica_reversa_id", null: false
+    t.bigint "cabeza_asiento_original_id", null: false
+    t.bigint "cabeza_asiento_reverso_id", null: false
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.string "motivo", limit: 1000, null: false
+    t.string "request_key", limit: 180, null: false
+    t.string "request_fingerprint", limit: 128, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabeza_asiento_original_id"], name: "idx_rev_ncc_fx_asiento_orig"
+    t.index ["cabeza_asiento_reverso_id"], name: "idx_rev_ncc_fx_asiento_rev", unique: true
+    t.index ["contabilizacion_automatica_original_id"], name: "idx_rev_ncc_fx_contab_orig"
+    t.index ["contabilizacion_automatica_reversa_id"], name: "idx_rev_ncc_fx_contab_rev", unique: true
+    t.index ["nota_credito_compra_id"], name: "idx_rev_ncc_fx_nota_unica", unique: true
+    t.index ["request_key"], name: "idx_rev_ncc_fx_request", unique: true
+    t.index ["user_id"], name: "index_reversiones_notas_credito_compras_on_user_id"
+    t.check_constraint "length(TRIM(BOTH FROM motivo)) > 0 AND length(TRIM(BOTH FROM request_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) > 0", name: "rev_ncc_fx_snapshot_valido"
   end
 
   create_table "reversiones_pago_factura_divisas", force: :cascade do |t|
@@ -3374,8 +3405,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
   add_foreign_key "detalles_facturas_notas", "detalle_facturas"
   add_foreign_key "detalles_facturas_notas", "facturas_aplicadas"
   add_foreign_key "detalles_notas_credito_compras", "detalle_facturas", on_delete: :restrict
-  add_foreign_key "detalles_notas_credito_compras", "movimientos_inventario_valorizados", on_delete: :restrict
-  add_foreign_key "detalles_notas_credito_compras", "notas_credito_compras", on_delete: :restrict
+  add_foreign_key "detalles_notas_credito_compras", "movimientos_inventario_valorizados", column: "movimiento_inventario_valorizado_id", on_delete: :restrict
+  add_foreign_key "detalles_notas_credito_compras", "movimientos_inventario_valorizados", column: "movimiento_wac_devolucion_id", on_delete: :restrict
+  add_foreign_key "detalles_notas_credito_compras", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
   add_foreign_key "detalles_periodos_fiscales", "periodos_fiscales"
   add_foreign_key "detalles_produccion", "articulos"
   add_foreign_key "detalles_produccion", "producciones"
@@ -3518,9 +3550,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
   add_foreign_key "partidas_cuentas_pagar_divisas", "cabecera_facturas", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "detalles_asientos_contables", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "divisas", on_delete: :restrict
+  add_foreign_key "partidas_cuentas_pagar_divisas", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "pago_factura_detalles", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "pago_facturas", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "partidas_cuentas_pagar_divisas", column: "partida_origen_id", on_delete: :restrict
+  add_foreign_key "partidas_cuentas_pagar_divisas", "reversiones_notas_credito_compras", column: "reversion_nota_credito_compra_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "reversiones_pago_factura_divisas", column: "reversion_pago_factura_divisa_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "suplidores", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "tasas_de_cambio", on_delete: :restrict
@@ -3567,6 +3601,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
   add_foreign_key "reversiones_liquidaciones_transferencias", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_transferencias", "liquidaciones_transferencias", column: "liquidacion_transferencia_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_transferencias", "users", on_delete: :restrict
+  add_foreign_key "reversiones_notas_credito_compras", "cabezas_asientos_contables", column: "cabeza_asiento_original_id", on_delete: :restrict
+  add_foreign_key "reversiones_notas_credito_compras", "cabezas_asientos_contables", column: "cabeza_asiento_reverso_id", on_delete: :restrict
+  add_foreign_key "reversiones_notas_credito_compras", "contabilizaciones_automaticas", column: "contabilizacion_automatica_original_id", on_delete: :restrict
+  add_foreign_key "reversiones_notas_credito_compras", "contabilizaciones_automaticas", column: "contabilizacion_automatica_reversa_id", on_delete: :restrict
+  add_foreign_key "reversiones_notas_credito_compras", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
+  add_foreign_key "reversiones_notas_credito_compras", "users", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "cabezas_asientos_contables", column: "cabeza_asiento_original_id", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "cabezas_asientos_contables", column: "cabeza_asiento_reverso_id", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "contabilizaciones_automaticas", column: "contabilizacion_automatica_original_id", on_delete: :restrict

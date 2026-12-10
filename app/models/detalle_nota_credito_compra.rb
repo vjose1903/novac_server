@@ -5,6 +5,8 @@ class DetalleNotaCreditoCompra < ApplicationRecord
   belongs_to :nota_credito_compra, inverse_of: :detalles
   belongs_to :detalle_factura
   belongs_to :movimiento_inventario_valorizado, optional: true
+  belongs_to :movimiento_wac_devolucion, class_name: 'MovimientoInventarioValorizado', optional: true
+  delegate :articulo, :cabecera_factura, to: :detalle_factura
 
   validates :naturaleza, inclusion: { in: NATURALEZAS }
   validates :descripcion_origen_snapshot, :unidad_origen_snapshot, :divisa_codigo_snapshot, presence: true
@@ -23,6 +25,7 @@ class DetalleNotaCreditoCompra < ApplicationRecord
   validate :validar_naturaleza_y_cantidad
   validate :validar_importe_total
   validate :validar_linea_de_factura_de_la_nota
+  validate :validar_movimiento_wac_devolucion
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
 
@@ -51,7 +54,26 @@ class DetalleNotaCreditoCompra < ApplicationRecord
     errors.add(:detalle_factura, 'debe pertenecer a la factura asociada a la nota.')
   end
 
+  def validar_movimiento_wac_devolucion
+    movimiento = movimiento_wac_devolucion
+    return unless movimiento
+
+    consistente = naturaleza == 'devolucion_fisica' && movimiento.persisted? &&
+      movimiento.tipo == 'devolucion_compra' && movimiento.direccion == 'salida' &&
+      movimiento.origen_type == 'NotaCreditoCompra' && movimiento.origen_id == nota_credito_compra_id &&
+      movimiento.origen_detalle_type == self.class.name && movimiento.origen_detalle_id == id &&
+      movimiento.articulo_id == detalle_factura&.articulo_id && movimiento.cantidad_base.to_d == cantidad_base.to_d &&
+      movimiento.costo_unitario_funcional.to_d.positive? && movimiento.valor_funcional.to_d.positive? &&
+      movimiento.valor_funcional.to_d == (movimiento.costo_unitario_funcional.to_d * movimiento.cantidad_base.to_d).round(Inventario::LedgerValorizado::DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)
+    errors.add(:movimiento_wac_devolucion, 'debe coincidir con la devolución WAC física de este detalle.') unless consistente
+  end
+
   def rechazar_mutacion
+    if persisted? && movimiento_wac_devolucion_id_in_database.nil? && movimiento_wac_devolucion_id.present? &&
+        (changes_to_save.keys - ['movimiento_wac_devolucion_id', 'updated_at']).empty? &&
+        movimiento_wac_devolucion&.tipo == 'devolucion_compra' && movimiento_wac_devolucion.origen_id.to_s == nota_credito_compra_id.to_s
+      return
+    end
     errors.add(:base, 'El detalle de la nota recibida es inmutable.')
     throw(:abort)
   end

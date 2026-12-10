@@ -243,7 +243,10 @@ module Contabilidad
           key: value(linea, :importe_key), importes: importes, orden: value(linea, :orden), detalle: detalle,
           valores_detalle: valores_detalle,
           omitir_si_cero: value(linea, :omitir_si_cero) == true
-        ) * (fuente.start_with?('valor_funcional') ? BigDecimal('1') : conversion_factor)
+        )
+        importe_ya_funcional = fuente.start_with?('valor_funcional') ||
+          %w[wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito].include?(fuente)
+        monto *= importe_ya_funcional ? BigDecimal('1') : conversion_factor
         if monto.zero? && value(linea, :omitir_si_cero) == true
           return BigDecimal('0')
         end
@@ -276,6 +279,7 @@ module Contabilidad
 
       def validar_detalles_persistidos!(contexto, origen_type, origen_id)
         return validar_detalles_produccion_persistidos!(contexto, origen_id) if origen_type.to_s == 'Produccion'
+        return validar_detalles_nota_compra_persistidos!(contexto, origen_id) if origen_type.to_s == 'NotaCreditoCompra'
         unless origen_type.to_s == 'CabeceraFactura'
           raise ReglaIncompletaError, ['Las reglas por detalle requieren que el origen sea una factura persistida.']
         end
@@ -319,6 +323,19 @@ module Contabilidad
           end
         end
         detalles_persistidos
+      end
+
+      def validar_detalles_nota_compra_persistidos!(contexto, origen_id)
+        nota = NotaCreditoCompra.includes(detalles: [:detalle_factura]).find_by(id: origen_id)
+        raise ReglaIncompletaError, ['La nota de crédito de compra no existe o no está persistida.'] unless nota&.persisted?
+        detalles = nota.detalles.to_a
+        raise ReglaIncompletaError, ['La nota no tiene detalles persistidos para generar componentes contables.'] if detalles.empty?
+        detalles.each do |detalle|
+          unless detalle.persisted? && !detalle.has_changes_to_save? && detalle.detalle_factura&.cabecera_factura_id == nota.cabecera_factura_id
+            raise ReglaIncompletaError, ['La nota contiene un detalle que no pertenece a su factura de origen.']
+          end
+        end
+        detalles
       end
 
       def validar_detalles_produccion_persistidos!(contexto, origen_id)

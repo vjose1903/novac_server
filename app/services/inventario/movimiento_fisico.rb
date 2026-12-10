@@ -254,7 +254,13 @@ module Inventario
         else
           false
         end
-        return if reversa_de_compra_valorizada || reversa_de_ajuste_valorizado || reversa_regularizacion_faltante || reversa_cubierto_nc
+        reversa_devolucion_compra_nc = reversa_de.evento == 'nota_credito_compra_devolucion' &&
+          evento == 'nota_credito_compra_reversa' && OperadoresMovimiento.return_operador(reversa_de.accion) == '-' &&
+          origen.is_a?(NotaCreditoCompra) && detalle_origen.is_a?(DetalleNotaCreditoCompra) &&
+          reversa_de.origen_id.to_s == origen.id.to_s && reversa_de.origen_detalle_id.to_s == detalle_origen.id.to_s &&
+          reversa_de.articulo_id == articulo.id && reversa_de.cantidad_en_unidades.to_d == movimiento['cantidad_en_unidades'].to_d &&
+          detalle_origen.movimiento_wac_devolucion&.reverso&.tipo == 'reversa'
+        return if reversa_de_compra_valorizada || reversa_de_ajuste_valorizado || reversa_regularizacion_faltante || reversa_cubierto_nc || reversa_devolucion_compra_nc
 
         raise Error, 'No se puede revertir el movimiento físico: el artículo posterior a la apertura requiere una reversa valorizada vinculada a su compra o ajuste aprobado.'
       end
@@ -280,6 +286,11 @@ module Inventario
         asignacion_nc.nota_id == origen&.id && asignacion_nc.detalle_factura_nota_id == detalle&.id &&
         asignacion_nc.faltante_inventario_valorizado&.articulo_id == articulo.id &&
         origen.is_a?(Nota) && detalle.is_a?(DetalleFacturaNota) && detalle.articulo_id == articulo.id
+      devolucion_compra_nc = operador == '-' && evento == 'nota_credito_compra_devolucion' &&
+        origen.is_a?(NotaCreditoCompra) && detalle.is_a?(DetalleNotaCreditoCompra) &&
+        detalle.nota_credito_compra_id == origen.id && detalle.articulo_id == articulo.id &&
+        detalle.movimiento_wac_devolucion&.tipo == 'devolucion_compra' &&
+        detalle.movimiento_wac_devolucion.reverso.blank?
       transferencia_produccion = origen.is_a?(Produccion) &&
         evento.in?(%w[produccion_consumo produccion_entrada]) &&
         MovimientoInventarioValorizado.exists?(
@@ -321,7 +332,7 @@ module Inventario
         reversion_parcial.asignacion_faltante_nota_credito.movimiento_wac.reverso.blank? &&
         detalle_origen.articulo_id == articulo.id && operador == '-' && reversa_de.nil?
       return if compra_inicial || ajuste_inicial || transferencia_produccion || transferencia_produccion_revertida ||
-        regularizacion_compra || reversa_regularizacion_parcial || asignacion_regularizada_nc
+        regularizacion_compra || reversa_regularizacion_parcial || asignacion_regularizada_nc || devolucion_compra_nc
 
       raise Error, 'Los artículos creados después de la apertura solo admiten movimientos con una fuente valorizada autorizada.'
     end

@@ -76,6 +76,31 @@ class NotasCreditoComprasController < ApplicationController
     render json: { data: nil, msg: mensajes }, status: status
   end
 
+  def procesar
+    nota = NotaCreditoCompra.find(params[:id])
+    asiento = Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new.procesar!(
+      nota: nota, usuario_creador_id: current_user.id
+    )
+    nota.reload
+    render json: { data: serializar(nota), msg: ['La nota de crédito se contabilizó correctamente.'], asiento_id: asiento&.id }, status: :ok
+  rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ActiveRecord::RecordNotFound => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
+  def revertir
+    body = params.require(:reversion)
+    atributos = body.permit(:request_key, :fecha_efectiva, :motivo)
+    partida = Contabilidad::RevertirNotaCreditoCompraCxpFx.call(
+      nota_id: params[:id], params: atributos, actor: current_user
+    )
+    nota = partida.nota_credito_compra
+    render json: { data: serializar(nota), msg: ['La nota de crédito se revirtió correctamente.'] }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::RevertirNotaCreditoCompraCxpFx::Error,
+    ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => error
+    status = error.is_a?(ActionController::ParameterMissing) ? :bad_request : :unprocessable_entity
+    render json: { data: nil, msg: [error.message] }, status: status
+  end
+
   private
 
   def authorize_action!
@@ -88,7 +113,8 @@ class NotasCreditoComprasController < ApplicationController
       return
     end
 
-    accion = { 'index' => 'read_all', 'create' => 'create', 'disponer' => 'disponer' }.fetch(action_name)
+    accion = { 'index' => 'read_all', 'create' => 'create', 'disponer' => 'disponer',
+      'procesar' => 'procesar', 'revertir' => 'revertir' }.fetch(action_name)
     autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
       .where(permisos: { descripcion: 'notas_credito_compras' }, acciones: { descripcion: accion }).exists?
     return if autorizado
@@ -115,9 +141,9 @@ class NotasCreditoComprasController < ApplicationController
       detalles: nota.detalles.order(:id).map { |detalle| serializar_detalle(detalle) },
       descripcion: nota.descripcion,
       estado_captura: nota.dispuesta? ? 'no_aplicar_localmente' : 'activa',
-      estado_contable: nota.dispuesta? ? 'no_aplicar_localmente' : 'pendiente_contabilizar',
-      contabilizada: false,
-      afecta_saldo: false,
+      estado_contable: nota.estado_contable,
+      contabilizada: nota.contabilizada?,
+      afecta_saldo: nota.contabilizada? && !nota.revertida?,
       registrado_por_id: nota.user_id,
       factura: { id: nota.cabecera_factura_id, secuencia: nota.cabecera_factura.numero_factura,
         numero_factura: nota.cabecera_factura.numero_factura },

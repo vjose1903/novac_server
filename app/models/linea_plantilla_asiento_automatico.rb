@@ -4,7 +4,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen cuenta_bancaria cuenta_politica_fx].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
   AMBITOS_VALIDOS = %w[documento detalle pago aplicacion].freeze
-  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
   ROLES_CONTABLES_POR_EVENTO = {
     'factura_compra' => { 'inventario' => 'inventario' },
     'factura_compra_contado_efectivo' => { 'inventario' => 'inventario' },
@@ -17,6 +17,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     'factura_venta_costo_conduce_independiente_directo' => { 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
     'regularizacion_faltante_compra' => { 'costo_ventas_faltante' => 'costo_ventas', 'inventario_compra_fuente' => 'inventario' },
     'nota_credito_venta' => { 'ingreso_ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas', 'itbis_ventas' => 'itbis_ventas', 'cuenta_por_cobrar' => 'cuenta_por_cobrar', 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
+    'nota_credito_compra_fx' => { 'inventario' => 'inventario', 'itbis_compras' => 'itbis_compras', 'descuento_compras' => 'descuento_compras', 'compras' => 'compras', 'cuenta_por_pagar_fx' => 'cuenta_por_pagar_fx', 'diferencia_wac_debito' => 'diferencia_wac_debito', 'diferencia_wac_credito' => 'diferencia_wac_credito' },
     'nota_credito_reversion_regularizacion_faltante' => { 'inventario' => 'inventario', 'costo_ventas' => 'costo_ventas' },
     'transferencia_salida' => { 'cuenta_transito' => 'cuenta_transito', 'banco_origen' => 'banco_origen' },
     'transferencia_entrada' => { 'banco_destino' => 'banco_destino', 'cuenta_transito' => 'cuenta_transito' },
@@ -139,6 +140,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     if evento == 'nota_credito_venta' && ambito == 'detalle' && selector_tipo == 'cuenta_origen'
       return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
     end
+    if evento == 'nota_credito_compra_fx' && selector_tipo == 'cuenta_origen'
+      return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
+    end
+    if evento == 'nota_credito_compra_fx' && selector_tipo == 'cuenta_fija' &&
+       %w[diferencia_wac_debito diferencia_wac_credito].include?(selector_key.to_s)
+      return selector_key.to_s
+    end
     if evento == 'nota_credito_reversion_regularizacion_faltante' && ambito == 'documento' &&
        selector_tipo == 'cuenta_origen' && importe_key == 'valor_funcional'
       return selector_key.to_s if %w[inventario costo_ventas].include?(selector_key.to_s)
@@ -168,6 +176,8 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
         'costo_ventas' => 'credito',
         'inventario' => 'debito'
       }.fetch(rol)
+    elsif plantilla_asiento_automatico&.key == 'nota_credito_compra_fx'
+      { 'cuenta_por_pagar_fx' => 'debito', 'inventario' => 'credito', 'itbis_compras' => 'credito', 'descuento_compras' => 'debito', 'compras' => 'credito', 'diferencia_wac_debito' => 'debito', 'diferencia_wac_credito' => 'credito' }.fetch(rol)
     elsif plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante'
       { 'inventario' => 'debito', 'costo_ventas' => 'credito' }.fetch(rol)
     elsif plantilla_asiento_automatico&.key == 'transferencia_salida'
@@ -339,16 +349,22 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:cuenta_contable, 'no aplica para la cuenta por pagar histórica.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para una cuenta histórica de origen.') if configuracion_entidad_cuenta_id.present?
     end
-    if selector_tipo == 'cuenta_origen' && ambito != 'aplicacion'
+    if (selector_tipo == 'cuenta_origen' ||
+        (plantilla_asiento_automatico&.key == 'nota_credito_compra_fx' && selector_tipo == 'cuenta_fija' &&
+          %w[diferencia_wac_debito diferencia_wac_credito].include?(selector_key))) && ambito != 'aplicacion'
       permitido_nota = plantilla_asiento_automatico&.key == 'nota_credito_venta' && ambito == 'detalle' &&
         %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar costo_ventas inventario].include?(selector_key)
+      permitido_nota_compra = plantilla_asiento_automatico&.key == 'nota_credito_compra_fx' &&
+        (((ambito == 'detalle' && %w[inventario itbis_compras descuento_compras compras].include?(selector_key)) ||
+          (ambito == 'documento' && selector_key == 'cuenta_por_pagar_fx')) && selector_tipo == 'cuenta_origen' ||
+          (ambito == 'documento' && %w[diferencia_wac_debito diferencia_wac_credito].include?(selector_key) && selector_tipo == 'cuenta_fija'))
       permitido_reclasificacion = plantilla_asiento_automatico&.key == 'factura_venta_costo_conduce_independiente' && ambito == 'documento' && selector_key == 'mercancia_entregada_no_facturada'
       permitido_regularizacion = plantilla_asiento_automatico&.key == 'regularizacion_faltante_compra' && ambito == 'documento' &&
         %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
       permitido_reversa_regularizacion = plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante' &&
         ambito == 'documento' && %w[inventario costo_ventas].include?(selector_key)
       permitido_pago_fx = plantilla_asiento_automatico&.key == 'pago_suplidor_fx' && ambito == 'aplicacion' && selector_key == 'cuenta_por_pagar_fx'
-      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos o pagos FX, notas de crédito, reclasificaciones o regularizaciones explícitas.') unless permitido_nota || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion || permitido_pago_fx
+      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos o pagos FX, notas de crédito, reclasificaciones o regularizaciones explícitas.') unless permitido_nota || permitido_nota_compra || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion || permitido_pago_fx
       if permitido_regularizacion
         errors.add(:selector_key, 'debe identificar COGS histórico del faltante o inventario histórico de la compra.') unless
           %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
@@ -369,6 +385,26 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     end
     if plantilla_asiento_automatico&.key == 'nota_credito_venta' && importe_key != 'valor_funcional'
       errors.add(:importe_key, 'debe ser valor_funcional para invertir el importe histórico de la factura.')
+    end
+    if plantilla_asiento_automatico&.key == 'nota_credito_compra_fx'
+      es_diferencia_wac = %w[diferencia_wac_debito diferencia_wac_credito].include?(selector_key.to_s)
+      errors.add(:selector_tipo, 'debe resolver una cuenta histórica, salvo el rol fijo explícito de diferencia WAC.') unless
+        es_diferencia_wac ? selector_tipo == 'cuenta_fija' : selector_tipo == 'cuenta_origen'
+      errors.add(:importe_key, 'debe usar un importe funcional respaldado por el detalle o el WAC de la NC.') unless
+        es_diferencia_wac || %w[valor_funcional wac_devolucion_compra total itbis descuento_valor].include?(importe_key)
+      errors.add(:importe_key, 'debe usar el valor WAC de devolución para el rol inventario.') if
+        selector_key == 'inventario' && ambito == 'detalle' && importe_key != 'wac_devolucion_compra'
+      errors.add(:importe_key, 'solo aplica al rol inventario de detalle de NC de compra FX.') if
+        importe_key == 'wac_devolucion_compra' && !(ambito == 'detalle' && selector_key == 'inventario')
+      if %w[diferencia_wac_debito diferencia_wac_credito].include?(selector_key.to_s)
+        errors.add(:selector_tipo, 'debe usar una cuenta fija elegida por el contador para la diferencia WAC.') unless selector_tipo == 'cuenta_fija'
+        errors.add(:importe_key, 'no coincide con el lado de la diferencia WAC.') unless importe_key == selector_key
+        errors.add(:ambito, 'debe ser documento para el total de diferencia WAC.') unless ambito == 'documento'
+        errors.add(:omitir_si_cero, 'debe omitirse cuando el diferencial WAC sea cero.') unless omitir_si_cero
+        errors.add(:cuenta_contable, 'debe ser una cuenta auxiliar elegida para la diferencia WAC.') unless cuenta_contable&.estado? && !cuenta_contable.is_control
+      end
+      errors.add(:omitir_si_cero, 'solo se permite omitir componentes históricos opcionales.') if
+        selector_key == 'cuenta_por_pagar_fx' && omitir_si_cero
     end
 
     case selector_tipo

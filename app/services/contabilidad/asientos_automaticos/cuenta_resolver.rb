@@ -124,6 +124,9 @@ module Contabilidad
       end
 
       def resolver_cuenta_origen(linea, contexto)
+        if linea.plantilla_asiento_automatico&.key == 'nota_credito_compra_fx'
+          return resolver_cuenta_origen_nota_compra_fx(linea, contexto)
+        end
         if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
           return resolver_cuenta_transitoria_cheque(linea, contexto)
         end
@@ -186,6 +189,56 @@ module Contabilidad
         end
 
         [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_origen_nota_compra_fx(linea, contexto)
+        nota = contexto[:nota_credito_compra] || contexto['nota_credito_compra']
+        factura = contexto[:factura_origen] || contexto['factura_origen']
+        unless nota.is_a?(NotaCreditoCompra) && nota.persisted? && factura.is_a?(CabeceraFactura) &&
+            factura.persisted? && nota.cabecera_factura_id == factura.id
+          raise CuentaNoResueltaError, 'La línea requiere la nota de crédito y factura FX persistidas.'
+        end
+
+        if linea.selector_key == 'cuenta_por_pagar_fx' && linea.ambito == 'documento'
+          partida = PartidaCuentaPagarDivisa.find_by(cabecera_factura_id: factura.id, evento: 'factura', lado: 'credito')
+          origen = partida&.detalle_asiento_contable
+          posting = origen && ContabilizacionAutomatica.find_by(
+            cabeza_asiento_contable_id: origen.cabeza_asiento_contable_id,
+            evento_key: 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura', origen_id: factura.id,
+            revision: 1, estado: 'procesada'
+          )
+          unless posting&.procesada_historicamente? && origen&.rol_contable == 'cuenta_por_pagar' &&
+              origen.tercero_type == 'Suplidor' && origen.tercero_id.to_s == nota.suplidor_id.to_s &&
+              origen.valor_credito.present? && origen.valor_debito.blank?
+            raise CuentaNoResueltaError, 'No existe una línea CxP FX histórica verificable para esta factura.'
+          end
+          cuenta = CuentaContable.find_by(id: origen.cuenta_contable_auxiliar_id, estado: true, is_control: false)
+          raise CuentaNoResueltaError, 'La cuenta auxiliar histórica de CxP ya no está activa.' unless cuenta
+          return [cuenta, nil, origen.cuenta_comun]
+        end
+
+        detalle_nota = contexto[:origen_detalle] || contexto['origen_detalle']
+        unless detalle_nota.is_a?(DetalleNotaCreditoCompra) && detalle_nota.persisted? &&
+            detalle_nota.nota_credito_compra_id == nota.id && detalle_nota.detalle_factura&.cabecera_factura_id == factura.id
+          raise CuentaNoResueltaError, 'El componente requiere su detalle persistido de nota ligado a la factura origen.'
+        end
+        cuenta_origen = linea.selector_key.to_s
+        roles_factura = [cuenta_origen]
+        detalles = ContabilizacionAutomatica.joins(:cabeza_asiento_contable)
+          .where(evento_key: 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura', origen_id: factura.id,
+            revision: 1, estado: 'procesada')
+          .first&.cabeza_asiento_contable&.detalles_asientos_contables&.where(
+            origen_detalle_type: 'DetalleFactura', origen_detalle_id: detalle_nota.detalle_factura_id,
+            rol_contable: roles_factura
+          )&.to_a || []
+        detalles.select! do |detalle|
+          (detalle.valor_debito.to_d.positive? && detalle.valor_credito.to_d.zero?) ||
+            (detalle.valor_credito.to_d.positive? && detalle.valor_debito.to_d.zero?)
+        end
+        raise CuentaNoResueltaError, "La factura no conserva una cuenta histórica única y no ambigua de #{cuenta_origen} para el detalle #{detalle_nota.detalle_factura_id}." unless detalles.one?
+        cuenta = CuentaContable.find_by(id: detalles.first.cuenta_contable_auxiliar_id, estado: true, is_control: false)
+        raise CuentaNoResueltaError, 'La cuenta histórica del componente ya no está activa.' unless cuenta
+        [cuenta, nil, detalles.first.cuenta_comun]
       end
 
       def resolver_cuenta_politica_fx(linea, contexto)

@@ -10,7 +10,7 @@ module Inventario
     DIGITOS_ENTEROS_CANTIDAD = 18
     DIGITOS_ENTEROS_COSTO = 14
     DIGITOS_ENTEROS_VALOR = 16
-    TIPOS = %w[apertura compra venta ajuste_inicial devolucion_venta transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
+    TIPOS = %w[apertura compra venta ajuste_inicial devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
 
     class Error < StandardError; end
     Resultado = Struct.new(:movimiento, :saldo, keyword_init: true)
@@ -30,7 +30,7 @@ module Inventario
         direccion = direccion.to_s
         validar_tipo!(tipo, direccion, origen, origen_detalle, articulo, apertura_inventario_detalle, reversa_de,
           movimiento_venta_origen, reversion_asignacion_regularizacion_faltante, valor_funcional_snapshot,
-          asignacion_faltante_nota_credito)
+          asignacion_faltante_nota_credito, costo_unitario_funcional)
         cantidad = decimal_no_negativo(cantidad_base, 'La cantidad base no es válida.')
         validar_precision!(cantidad, DECIMALES_CANTIDAD, DIGITOS_ENTEROS_CANTIDAD, 'La cantidad base')
         costo = costo_unitario_funcional.nil? ? nil : decimal_no_negativo(costo_unitario_funcional, 'El costo unitario funcional no es válido.')
@@ -39,7 +39,7 @@ module Inventario
         else
           decimal_no_negativo(valor_funcional_snapshot, 'El valor WAC snapshot no es válido.')
         end
-        decimales_costo = %w[compra venta devolucion_venta transferencia_produccion reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) ? DECIMALES_COSTO_MOVIMIENTO : DECIMALES_COSTO
+        decimales_costo = %w[compra venta devolucion_venta devolucion_compra transferencia_produccion reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) ? DECIMALES_COSTO_MOVIMIENTO : DECIMALES_COSTO
         validar_precision!(costo, decimales_costo, DIGITOS_ENTEROS_COSTO, 'El costo unitario funcional') if costo
         if tipo == 'reversa_parcial_regularizacion'
           reversion = reversion_asignacion_regularizacion_faltante
@@ -414,8 +414,9 @@ module Inventario
         end
         valor_movimiento = BigDecimal(reversa_de.valor_funcional.to_s)
         costo_movimiento = BigDecimal(reversa_de.costo_unitario_funcional.to_s)
-      elsif %w[reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo)
-        direccion_esperada = tipo == 'reversa_parcial_regularizacion' ? 'salida' : 'entrada'
+      elsif %w[reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) ||
+          (tipo == 'devolucion_compra' && costo.present? && valor_funcional_snapshot.present?)
+        direccion_esperada = %w[reversa_parcial_regularizacion devolucion_compra].include?(tipo) ? 'salida' : 'entrada'
         unless direccion == direccion_esperada && cantidad.positive? && costo&.positive? && valor_funcional_snapshot&.positive?
           raise Error, "El movimiento WAC especial requiere #{direccion_esperada}, cantidad, costo y valor histórico positivos."
         end
@@ -436,7 +437,7 @@ module Inventario
       else
         raise Error, 'No se puede valorar una salida sin saldo positivo.' unless cantidad.positive? && cantidad_actual.positive? && promedio_actual.positive?
         raise Error, 'La cantidad de salida supera el saldo valorizado disponible.' if cantidad > cantidad_actual
-        costo_historico_autorizado = tipo == 'reversa_parcial_regularizacion'
+        costo_historico_autorizado = %w[reversa_parcial_regularizacion devolucion_compra].include?(tipo)
         raise Error, 'No se acepta costo enviado para una salida; el costo debe derivarse del promedio vigente.' if
           costo.present? && tipo != 'reversa' && !costo_historico_autorizado
         valor_movimiento = cantidad == cantidad_actual ? valor_actual : (cantidad * promedio_actual).round(DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)
@@ -492,7 +493,7 @@ module Inventario
     private_class_method :validar_fuentes!
 
     def self.validar_tipo!(tipo, direccion, origen, origen_detalle, articulo, apertura_detalle, reversa_de,
-      movimiento_venta_origen, reversion_parcial, valor_snapshot, asignacion_nc)
+      movimiento_venta_origen, reversion_parcial, valor_snapshot, asignacion_nc, costo)
       raise Error, 'El tipo de movimiento valorizado no es válido.' unless TIPOS.include?(tipo)
       raise Error, 'La dirección del movimiento valorizado no es válida.' unless %w[entrada salida].include?(direccion)
       if tipo == 'apertura'
@@ -554,6 +555,22 @@ module Inventario
           )
         consistente = direccion == 'entrada' && (fuente_factura || fuente_conduce_asignado) && reversa_de.nil? && apertura_detalle.nil?
         raise Error, 'La devolución valorizada debe enlazarse a una nota de crédito, su línea y la salida WAC original.' unless consistente
+      elsif tipo == 'devolucion_compra'
+        detalle = origen_detalle
+        fuente = origen.is_a?(NotaCreditoCompra) && detalle.is_a?(DetalleNotaCreditoCompra) &&
+          detalle.nota_credito_compra_id == origen.id && detalle.naturaleza == 'devolucion_fisica' &&
+          detalle.detalle_factura&.cabecera_factura_id == origen.cabecera_factura_id &&
+          detalle.articulo_id == articulo.id && detalle.cantidad_base.to_d.positive? &&
+          detalle.movimiento_inventario_valorizado&.tipo == 'compra' &&
+          detalle.movimiento_inventario_valorizado.direccion == 'entrada' &&
+          detalle.movimiento_inventario_valorizado.articulo_id == articulo.id
+        costo_origen = costo.present? && valor_snapshot.present? &&
+          costo.to_d == detalle.costo_unitario_wac_funcional_snapshot.to_d &&
+          valor_snapshot.to_d == (costo.to_d * detalle.cantidad_base.to_d).round(DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)
+        consistente = direccion == 'salida' && fuente && apertura_detalle.nil? && reversa_de.nil? &&
+          movimiento_venta_origen.nil? && reversion_parcial.nil? && asignacion_nc.nil? &&
+          ((costo.nil? && valor_snapshot.nil?) || costo_origen)
+        raise Error, 'La devolución de compra requiere la nota, cantidad y movimiento WAC de compra exactos.' unless consistente
       elsif tipo == 'transferencia_produccion'
         detalle_terminado = origen_detalle.is_a?(DetalleProduccion) && origen_detalle.produccion_id == origen.id &&
           origen_detalle.articulo_id == articulo.id
@@ -622,8 +639,8 @@ module Inventario
         tipo != 'reversa_parcial_regularizacion' && reversion_parcial.present?
       raise Error, 'La reversa parcial debe tener un vínculo explícito.' if
         tipo == 'reversa_parcial_regularizacion' && reversion_parcial.blank?
-      raise Error, 'El snapshot de valor solo se admite para reversas parciales o asignaciones regularizadas de NC.' if
-        !%w[reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) && valor_snapshot.present?
+      raise Error, 'El snapshot de valor solo se admite para reversas parciales, devolución de compra al costo origen o asignaciones regularizadas de NC.' if
+        !%w[reversa_parcial_regularizacion devolucion_compra asignacion_faltante_regularizada].include?(tipo) && valor_snapshot.present?
       raise Error, 'La asignación NC directa solo se permite con el tipo asignacion_faltante_regularizada.' if
         tipo != 'asignacion_faltante_regularizada' && asignacion_nc.present?
       raise Error, 'El tipo asignacion_faltante_regularizada requiere un vínculo explícito a la asignación NC.' if

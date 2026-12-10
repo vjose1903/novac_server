@@ -179,6 +179,44 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       errores << 'Las líneas de ingreso y CxC son obligatorias y no se pueden omitir por importe cero.' if
         lineas.any? { |linea| %w[ingreso_ventas cuenta_por_cobrar].include?(linea.selector_key) && linea.omitir_si_cero == true }
     end
+    if key == 'nota_credito_compra_fx'
+      cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar_fx' }
+      diferencias = lineas.select { |linea| %w[diferencia_wac_debito diferencia_wac_credito].include?(linea.rol_contable_semantico) }
+      componentes = lineas - cxp - diferencias
+      errores << 'La plantilla de NC de compra FX debe tener exactamente una línea de débito a la CxP histórica.' unless
+        cxp.one? && cxp.first.ambito == 'documento' && cxp.first.lado == 'debito' &&
+          cxp.first.importe_key == 'valor_funcional' && cxp.first.selector_tipo == 'cuenta_origen' &&
+          cxp.first.selector_key == 'cuenta_por_pagar_fx' && !cxp.first.omitir_si_cero
+      roles_permitidos = %w[inventario itbis_compras descuento_compras compras]
+      roles = componentes.map(&:rol_contable_semantico)
+      errores << 'Configure al menos un componente histórico de la factura para acreditar la CxP.' if componentes.empty?
+      errores << 'La plantilla solo admite una línea por rol histórico permitido.' if
+        roles.uniq.length != roles.length || (roles - roles_permitidos).any?
+      errores << 'Los componentes de la NC deben usar el detalle y cuenta histórica de la factura.' if
+        componentes.any? do |linea|
+          linea.ambito != 'detalle' || linea.selector_tipo != 'cuenta_origen' ||
+            !%w[valor_funcional wac_devolucion_compra total itbis descuento_valor].include?(linea.importe_key) ||
+            linea.cuenta_contable_id.present? || linea.configuracion_entidad_cuenta_id.present?
+        end
+      lados = { 'inventario' => 'credito', 'itbis_compras' => 'credito', 'descuento_compras' => 'debito', 'compras' => 'credito' }
+      errores << 'Revise los lados de los componentes: la NC debe invertir los saldos históricos de inventario, compras, ITBIS y descuentos.' if
+        componentes.any? { |linea| lados[linea.rol_contable_semantico] != linea.lado }
+      errores << 'Los componentes de importe cero deben omitirse.' if
+        componentes.any? { |linea| %w[itbis_compras descuento_compras].include?(linea.rol_contable_semantico) && !linea.omitir_si_cero }
+      errores << 'Inventario y compras son componentes obligatorios.' if
+        componentes.any? { |linea| %w[inventario compras].include?(linea.rol_contable_semantico) && linea.omitir_si_cero }
+      roles_diferencia = diferencias.map(&:rol_contable_semantico)
+      errores << 'Configure débito y crédito para la diferencia WAC, o elimine ambos roles.' if
+        roles_diferencia.uniq.length != roles_diferencia.length ||
+          (roles_diferencia.any? && %w[diferencia_wac_debito diferencia_wac_credito].any? { |rol| roles_diferencia.count(rol) != 1 })
+      errores << 'Las diferencias WAC deben ser cuentas fijas auxiliares del contador, en documento y omitirse cuando sean cero.' if
+        diferencias.any? do |linea|
+          lado = linea.rol_contable_semantico == 'diferencia_wac_debito' ? 'debito' : 'credito'
+          linea.ambito != 'documento' || linea.selector_tipo != 'cuenta_fija' ||
+            linea.importe_key != linea.selector_key || linea.lado != lado || linea.omitir_si_cero != true ||
+            linea.cuenta_contable_id.blank? || linea.configuracion_entidad_cuenta_id.present?
+        end
+    end
     if key == 'nota_credito_reversion_regularizacion_faltante'
       inventario = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
       cogs = lineas.select { |linea| linea.rol_contable_semantico == 'costo_ventas' }

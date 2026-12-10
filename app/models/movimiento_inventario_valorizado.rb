@@ -2,7 +2,7 @@ require 'bigdecimal'
 
 class MovimientoInventarioValorizado < ApplicationRecord
   self.table_name = 'movimientos_inventario_valorizados'
-  TIPOS = %w[apertura compra venta ajuste_inicial devolucion_venta transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
+  TIPOS = %w[apertura compra venta ajuste_inicial devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
 
   belongs_to :articulo
   belongs_to :apertura_inventario_detalle, inverse_of: :movimiento_inventario_valorizado, optional: true
@@ -32,6 +32,7 @@ class MovimientoInventarioValorizado < ApplicationRecord
   validate :validar_identidad_venta, if: -> { tipo == 'venta' }
   validate :validar_identidad_ajuste_inicial, if: -> { tipo == 'ajuste_inicial' }
   validate :validar_identidad_devolucion_venta, if: -> { tipo == 'devolucion_venta' }
+  validate :validar_identidad_devolucion_compra, if: -> { tipo == 'devolucion_compra' }
   validate :validar_identidad_transferencia_produccion, if: -> { tipo == 'transferencia_produccion' }
   validate :validar_identidad_regularizacion_faltante, if: -> { tipo == 'regularizacion_faltante' }
   validate :vinculo_reversa_parcial_solo_con_tipo
@@ -153,6 +154,21 @@ class MovimientoInventarioValorizado < ApplicationRecord
     return if consistente
 
     errors.add(:base, 'La devolución valorizada no coincide con la nota, línea de venta y movimiento WAC original.')
+  end
+
+  def validar_identidad_devolucion_compra
+    detalle = origen_detalle
+    consistente = direccion == 'salida' && origen.is_a?(NotaCreditoCompra) &&
+      detalle.is_a?(DetalleNotaCreditoCompra) && detalle.nota_credito_compra_id == origen.id &&
+      detalle.naturaleza == 'devolucion_fisica' && detalle.articulo_id == articulo_id &&
+      detalle.cantidad_base.to_d == cantidad_base.to_d &&
+      detalle.movimiento_inventario_valorizado&.tipo == 'compra' &&
+      detalle.movimiento_inventario_valorizado.direccion == 'entrada' &&
+      detalle.movimiento_inventario_valorizado.articulo_id == articulo_id &&
+      ((costo_unitario_funcional.to_d == detalle.costo_unitario_wac_funcional_snapshot.to_d &&
+        valor_funcional.to_d == (costo_unitario_funcional.to_d * cantidad_base.to_d).round(Inventario::LedgerValorizado::DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)) ||
+        (valor_funcional.to_d.positive? && costo_unitario_funcional.to_d.positive?))
+    errors.add(:base, 'La devolución de compra WAC debe coincidir con el detalle físico y su movimiento de compra de origen.') unless consistente
   end
 
   def validar_identidad_transferencia_produccion

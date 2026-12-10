@@ -129,10 +129,17 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
 
   def saldos_abiertos
     origen = partida_cuenta_pagar_divisa
-    pagos = PartidaCuentaPagarDivisa.where(partida_origen_id: origen.id, evento: 'pago')
-    reversas = PartidaCuentaPagarDivisa.where(partida_origen_id: pagos.select(:id), evento: 'reversa')
-    saldo_divisa = decimal(origen.importe_divisa, 6) - decimal(pagos.sum(:importe_divisa), 6) + decimal(reversas.sum(:importe_divisa), 6)
-    saldo_funcional = decimal(origen.importe_funcional, 6) - decimal(pagos.sum(:importe_funcional), 6) + decimal(reversas.sum(:importe_funcional), 6)
+    movimientos = PartidaCuentaPagarDivisa.where(cabecera_factura_id: origen.cabecera_factura_id)
+      .where.not(evento: 'factura').to_a
+    saldo = movimientos.each_with_object({
+      divisa: decimal(origen.importe_divisa, 6), funcional: decimal(origen.importe_funcional, 6)
+    }) do |partida, acumulado|
+      signo = partida.lado == 'credito' ? BigDecimal('1') : BigDecimal('-1')
+      acumulado[:divisa] += signo * decimal(partida.importe_divisa, 6)
+      acumulado[:funcional] += signo * decimal(partida.importe_funcional, 6)
+    end
+    saldo_divisa = saldo[:divisa]
+    saldo_funcional = saldo[:funcional]
     [saldo_divisa, saldo_funcional]
   end
 

@@ -58,6 +58,12 @@ module Contabilidad
         descripcion: 'Borrador inicial para revertir roles y cuentas históricas de una factura de venta a crédito. No configura reembolsos ni devoluciones valorizadas; publique solo después de revisar el alcance admitido.'
       },
       {
+        key: 'nota_credito_compra_fx',
+        version: 1,
+        nombre: 'Nota de crédito de compra en moneda extranjera',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure los roles históricos de la factura y la CxP FX antes de publicar; las devoluciones físicas requieren snapshots WAC verificables.'
+      },
+      {
         key: 'factura_venta_costo_conduce_independiente_directo',
         version: 1,
         nombre: 'Costo de conduce independiente reconocido al facturar',
