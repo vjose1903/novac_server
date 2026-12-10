@@ -1,6 +1,9 @@
 require 'test_helper'
 
 class PagoSuplidorFxTest < ActiveSupport::TestCase
+  # This unit test builds its own records; do not inherit the global fixture set.
+  self.fixture_table_names = []
+
   SERVICE = Contabilidad::PagoSuplidorFx
 
   test 'el gate independiente bloquea el writer por defecto' do
@@ -44,18 +47,25 @@ class PagoSuplidorFxTest < ActiveSupport::TestCase
     service.instance_variable_set(:@fecha, Date.new(2026, 12, 10))
     service.instance_variable_set(:@method_input, {
       forma_pago: 'Transferencia', monto: '20.00', cuenta_bancaria_id: 7, divisa_id: 2,
-      tasa_cambio_id: 91
+      tasa_aplicada: '58.00', tasa_cambio_id: 91
     }.with_indifferent_access)
     service.instance_variable_set(:@tender_input, {
-      cuenta_bancaria_id: 7, divisa_id: 2, tasa_cambio_id: 91
+      cuenta_bancaria_id: 7, divisa_id: 2, tasa_aplicada: '58.00', tasa_cambio_id: 91
     })
 
     original = service.send(:fingerprint_request, tasa_efectiva: '58.50', tasa_cambio_id_efectiva: 91)
     otra_tasa = service.send(:fingerprint_request, tasa_efectiva: '59.00', tasa_cambio_id_efectiva: 91)
     otra_tabla = service.send(:fingerprint_request, tasa_efectiva: '58.50', tasa_cambio_id_efectiva: 92)
+    tender_input = service.instance_variable_get(:@tender_input)
+    service.instance_variable_set(:@tender_input, tender_input.merge(tasa_aplicada: '59.00'))
+    otra_tasa_solicitada = service.send(:fingerprint_request, tasa_efectiva: '58.50', tasa_cambio_id_efectiva: 91)
+    service.instance_variable_set(:@tender_input, tender_input.merge(tasa_cambio_id: 92))
+    otro_id_solicitado = service.send(:fingerprint_request, tasa_efectiva: '58.50', tasa_cambio_id_efectiva: 91)
 
     refute_equal original, otra_tasa
     refute_equal original, otra_tabla
+    refute_equal original, otra_tasa_solicitada
+    refute_equal original, otro_id_solicitado
   end
 
   test 'la liquidación final conserva el residual funcional exacto, aunque no sea importe por tasa redondeada' do

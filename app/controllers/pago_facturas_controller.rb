@@ -1,5 +1,5 @@
 class PagoFacturasController < ApplicationController
-  before_action :authorize_contable_payment!, only: %i[create create_fx revertir_fx]
+  before_action :authorize_contable_payment!, only: %i[create create_fx revertir_fx estado_fx]
   before_action :set_pago_factura, only: [:show, :destroy]
 
 
@@ -43,6 +43,13 @@ class PagoFacturasController < ApplicationController
 
     resultado = Contabilidad::PagoSuplidorFx.crear(params)
     resultado.send_response self
+  end
+
+  # GET /pago_facturas/fx/estado
+  def estado_fx
+    habilitado = system_has_contabilidad == true &&
+      Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
+    render json: { data: habilitado, msg: [] }, status: :ok
   end
 
   # POST /pago_facturas/:id/revertir_fx

@@ -228,16 +228,16 @@ module Contabilidad
         monto: decimal!(@method_input[:monto], 'El monto de la transferencia').to_s('F'),
         cuenta_bancaria_id: @method_input[:cuenta_bancaria_id].to_s,
         divisa_id: @method_input[:divisa_id].to_s,
-        tasa_aplicada: @method_input[:tasa_aplicada].present? ? decimal_tasa!(@method_input[:tasa_aplicada]).to_s('F') : nil,
-        tasa_cambio_id: @method_input[:tasa_cambio_id].presence&.to_s
+        tasa_aplicada_solicitada: @method_input[:tasa_aplicada].present? ? decimal_tasa!(@method_input[:tasa_aplicada]).to_s('F') : nil,
+        tasa_cambio_id_solicitada: @method_input[:tasa_cambio_id].presence&.to_s
       }
       tender = {
         cuenta_bancaria_id: @tender_input[:cuenta_bancaria_id].to_s,
         divisa_id: @tender_input[:divisa_id].to_s,
         tasa_aplicada_solicitada: @tender_input[:tasa_aplicada].present? ? decimal_tasa!(@tender_input[:tasa_aplicada]).to_s('F') : nil,
         tasa_cambio_id_solicitada: @tender_input[:tasa_cambio_id].presence&.to_s,
-        tasa_aplicada: tasa_efectiva.present? ? decimal_tasa!(tasa_efectiva).to_s('F') : nil,
-        tasa_cambio_id: (@tender_input[:tasa_cambio_id].presence || tasa_cambio_id_efectiva).presence&.to_s
+        tasa_aplicada_efectiva: tasa_efectiva.present? ? decimal_tasa!(tasa_efectiva).to_s('F') : nil,
+        tasa_cambio_id_efectiva: tasa_cambio_id_efectiva.presence&.to_s
       }
       Digest::SHA256.hexdigest(JSON.generate({
         actor_id: get_current_user[:id], suplidor_id: @params[:suplidor_id].to_i,
