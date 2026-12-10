@@ -1,5 +1,5 @@
 class PagoFacturasController < ApplicationController
-  before_action :authorize_contable_payment!, only: [:create]
+  before_action :authorize_contable_payment!, only: %i[create create_fx revertir_fx]
   before_action :set_pago_factura, only: [:show, :destroy]
 
 
@@ -37,6 +37,22 @@ class PagoFacturasController < ApplicationController
     resultado.send_response self
   end
 
+  # POST /pago_facturas/fx
+  def create_fx
+    return render json: { data: nil, msg: ['El pago FX a suplidor requiere contabilidad activa.'] }, status: :conflict unless system_has_contabilidad == true
+
+    resultado = Contabilidad::PagoSuplidorFx.crear(params)
+    resultado.send_response self
+  end
+
+  # POST /pago_facturas/:id/revertir_fx
+  def revertir_fx
+    return render json: { data: nil, msg: ['La reversa de pago FX requiere contabilidad activa.'] }, status: :conflict unless system_has_contabilidad == true
+
+    resultado = Contabilidad::PagoSuplidorFx.revertir(pago_id: params[:id], params: params)
+    resultado.send_response self
+  end
+
   # PATCH/PUT /pago_facturas/1
   def update
     crear_actualizar_pago
@@ -60,13 +76,15 @@ class PagoFacturasController < ApplicationController
         render json: { data: nil, msg: ['Para registrar un pago contable debe iniciar sesión.'] }, status: :unauthorized
         return
       end
+      accion_requerida = action_name == 'revertir_fx' ? 'revertir_pago' : 'create'
       autorizado = current_user.roles_permisos_acciones
         .joins(permiso_accion: %i[permiso accion])
-        .where(permisos: { descripcion: 'pagos_compras' }, acciones: { descripcion: 'create' })
+        .where(permisos: { descripcion: 'pagos_compras' }, acciones: { descripcion: accion_requerida })
         .exists?
       return if autorizado
 
-      render json: { data: nil, msg: ['No tiene permiso para registrar pagos de compras.'] }, status: :forbidden
+      mensaje = accion_requerida == 'revertir_pago' ? 'No tiene permiso para revertir pagos de compras.' : 'No tiene permiso para registrar pagos de compras.'
+      render json: { data: nil, msg: [mensaje] }, status: :forbidden
     end
 
     # Use callbacks to share common setup or constraints between actions.

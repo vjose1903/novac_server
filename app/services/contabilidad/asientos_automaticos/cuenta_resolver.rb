@@ -73,6 +73,8 @@ module Contabilidad
       def resolver_cuenta_bancaria(linea, contexto)
         return resolver_cuenta_bancaria_recibo_fx(linea, contexto) if
           linea.plantilla_asiento_automatico&.key == 'recibo_ingreso' && linea.selector_key == 'banco_recibo_fx'
+        return resolver_cuenta_bancaria_pago_suplidor_fx(linea, contexto) if
+          linea.plantilla_asiento_automatico&.key == 'pago_suplidor_fx' && linea.selector_key == 'banco_pago_suplidor_fx'
         return resolver_cuenta_bancaria_pago_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
         return resolver_cuenta_bancaria_liquidacion_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
@@ -152,6 +154,9 @@ module Contabilidad
         if linea.selector_key == 'cuenta_por_pagar' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
           return resolver_cuenta_por_pagar_historica(linea, contexto, factura)
         end
+        if linea.selector_key == 'cuenta_por_pagar_fx' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+          return resolver_cuenta_por_pagar_fx_historica(linea, contexto, factura)
+        end
         unless %w[cuenta_por_cobrar cuenta_por_cobrar_fx].include?(linea.selector_key)
           raise CuentaNoResueltaError, "El rol de cuenta de origen #{linea.selector_key} no está permitido para este evento."
         end
@@ -185,13 +190,18 @@ module Contabilidad
 
       def resolver_cuenta_politica_fx(linea, contexto)
         recibo = contexto[:recibo] || contexto['recibo']
+        pago = contexto[:pago_factura] || contexto['pago_factura']
         politica = contexto[:politica_moneda_extranjera] || contexto['politica_moneda_extranjera']
         configuracion = politica.configuracion_moneda_extranjera if politica.is_a?(PoliticaMonedaExtranjera)
-        unless linea.plantilla_asiento_automatico&.key == 'recibo_ingreso' && recibo.is_a?(RecibosIngreso) &&
-            recibo.persisted? && politica.is_a?(PoliticaMonedaExtranjera) && politica.persisted? &&
-            politica.evento_key == 'recibo_ingreso' &&
-            configuracion&.publicada_at.present? && configuracion.version.to_s == contexto[:configuracion_moneda_extranjera]&.version.to_s &&
-            configuracion.vigente_desde <= recibo.fecha_equivalente.to_date
+        es_pago = linea.plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
+        documento = es_pago ? pago : recibo
+        tipo_documento = es_pago ? PagoFactura : RecibosIngreso
+        evento = es_pago ? 'pago_suplidor_fx' : 'recibo_ingreso'
+        unless documento.is_a?(tipo_documento) && documento.persisted? &&
+            linea.plantilla_asiento_automatico&.key == evento && politica.is_a?(PoliticaMonedaExtranjera) && politica.persisted? &&
+            politica.evento_key == evento && configuracion&.publicada_at.present? &&
+            configuracion.version.to_s == contexto[:configuracion_moneda_extranjera]&.version.to_s &&
+            configuracion.vigente_desde <= documento.fecha_equivalente.to_date
           raise CuentaNoResueltaError, 'La línea FX requiere la política publicada e inmutable del recibo.'
         end
         cuenta = case linea.selector_key.to_s
@@ -220,6 +230,27 @@ module Contabilidad
         end
         cuenta = banco.cuenta_contable
         validar_cuenta_bancaria_activo!(cuenta, 'La cuenta contable del tender FX')
+        [cuenta, nil, false]
+      end
+
+      def resolver_cuenta_bancaria_pago_suplidor_fx(linea, contexto)
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        tender = contexto[:tender_input] || contexto['tender_input'] || {}
+        divisa_id = tender[:divisa_id] || tender['divisa_id']
+        unless linea.ambito == 'pago' && linea.importe_key == 'valor_funcional_pagado' &&
+            linea.selector_key == 'banco_pago_suplidor_fx' && pago.is_a?(PagoFactura) && pago.persisted? &&
+            banco.is_a?(CuentaBancaria) && banco.persisted? && banco.id.to_s == (tender[:cuenta_bancaria_id] || tender['cuenta_bancaria_id']).to_s
+          raise CuentaNoResueltaError, "La línea #{linea.orden} requiere el banco FX del pago a suplidor persistido."
+        end
+        unless banco.estado? && banco.divisa&.estado? && !banco.divisa.is_principal &&
+            banco.divisa_id.to_s == divisa_id.to_s && banco.cuenta_contable_id.present?
+          raise CuentaNoResueltaError, 'El banco debe estar activo, en la misma moneda FX y tener cuenta contable propia.'
+        end
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, 'La cuenta contable del pago FX a suplidor')
+        raise CuentaNoResueltaError, 'La cuenta bancaria del pago FX debe pertenecer al grupo 1 de activos.' unless cuenta.grupo_cuenta&.grupo.to_i == 1
+
         [cuenta, nil, false]
       end
 
@@ -268,7 +299,7 @@ module Contabilidad
         pago = contexto[:pago_factura] || contexto['pago_factura']
         suplidor = contexto[:tercero] || contexto['tercero']
         unless pago.is_a?(PagoFactura) && pago.persisted? && factura.tipo.to_s.downcase == 'compra' &&
-            factura.condicion.to_s.casecmp('credito').zero? && factura.suplidor_id.to_s == pago.suplidor_id.to_s &&
+            condicion_credito?(factura.condicion) && factura.suplidor_id.to_s == pago.suplidor_id.to_s &&
             suplidor.is_a?(Suplidor) && suplidor.id.to_s == pago.suplidor_id.to_s
           raise CuentaNoResueltaError, 'La factura de compra debe pertenecer al suplidor del pago y ser a crédito.'
         end
@@ -295,6 +326,36 @@ module Contabilidad
         unless cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
             cuenta.grupo_cuenta&.grupo.to_i == 2 && cuenta.cuenta_control&.estado? && cuenta.cuenta_control.is_control
           raise CuentaNoResueltaError, "La cuenta histórica CxP de la factura #{factura.id} ya no es una auxiliar activa válida."
+        end
+        [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_por_pagar_fx_historica(linea, contexto, factura)
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        suplidor = contexto[:tercero] || contexto['tercero']
+        unless pago.is_a?(PagoFactura) && pago.persisted? && factura.tipo.to_s.casecmp('compra').zero? &&
+            condicion_credito?(factura.condicion) && factura.suplidor_id.to_s == pago.suplidor_id.to_s &&
+            suplidor.is_a?(Suplidor) && suplidor.id.to_s == pago.suplidor_id.to_s &&
+            factura.divisa&.estado? && !factura.divisa.is_principal
+          raise CuentaNoResueltaError, 'La factura debe ser una compra FX a crédito del suplidor del pago.'
+        end
+
+        partida = PartidaCuentaPagarDivisa.find_by(cabecera_factura_id: factura.id, evento: 'factura', lado: 'credito')
+        detalle = partida&.detalle_asiento_contable
+        contabilizacion = ContabilizacionAutomatica.find_by(
+          cabeza_asiento_contable_id: detalle&.cabeza_asiento_contable_id,
+          evento_key: 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura',
+          origen_id: factura.id, revision: 1, estado: 'procesada'
+        )
+        unless partida&.evento == 'factura' && partida.lado == 'credito' && contabilizacion&.procesada_historicamente? &&
+            detalle&.rol_contable.to_s == 'cuenta_por_pagar' && detalle.tercero_type == 'Suplidor' &&
+            detalle.tercero_id.to_s == suplidor.id.to_s && detalle.valor_credito.present? && detalle.valor_debito.blank?
+          raise CuentaNoResueltaError, "La factura FX #{factura.id} no conserva una línea histórica de CxP procesada identificable."
+        end
+        cuenta = CuentaContable.find_by(id: detalle.cuenta_contable_auxiliar_id)
+        unless cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+            cuenta.grupo_cuenta&.grupo.to_i == 2 && cuenta.cuenta_control&.estado? && cuenta.cuenta_control.is_control
+          raise CuentaNoResueltaError, "La CxP histórica de la factura #{factura.id} no conserva una auxiliar válida."
         end
         [cuenta, nil, detalle.cuenta_comun]
       end
@@ -418,6 +479,10 @@ module Contabilidad
           raise CuentaNoResueltaError, "La cuenta histórica de #{linea.selector_key} ya no está activa o pertenece a otro grupo."
         end
         [cuenta, nil, false]
+      end
+
+      def condicion_credito?(condicion)
+        condicion.to_s.strip.unicode_normalize(:nfkd).gsub(/\p{Mn}/, '').casecmp('credito').zero?
       end
     end
   end

@@ -22,9 +22,6 @@ module Contabilidad
       # `contexto` admite :entidad y metadatos de tercero/documento para trazabilidad futura.
       def proponer(plantilla:, fecha:, evento_key:, origen_type:, origen_id:, revision:, importes:, contexto: {}, importes_por_detalle: {}, conversion_factor: BigDecimal('1'), previsualizacion: false, detalles_omitidos_ids: [])
         fecha = fecha.to_date
-        if evento_key.to_s == 'pago_suplidor_fx' || plantilla&.key == 'pago_suplidor_fx'
-          raise ReglaIncompletaError, ['El pago FX a suplidor permanece bloqueado hasta implementar writer, snapshots, reversa y gate.']
-        end
         conversion_factor = validar_factor_conversion!(conversion_factor)
         unless (previsualizacion || plantilla&.estado) && fecha >= plantilla.vigente_desde && (!plantilla.vigente_hasta || fecha <= plantilla.vigente_hasta)
           raise ReglaIncompletaError, ['No existe una plantilla activa vigente para la fecha del evento.']
@@ -43,15 +40,23 @@ module Contabilidad
         requiere_aplicaciones = lineas.any? { |linea| ambito(linea) == 'aplicacion' }
         es_factura = origen_type.to_s == 'CabeceraFactura'
         es_detalle_conduce_cogs = %w[factura_venta_costo_ventas conduce_independiente_costo_diferido].include?(evento_key.to_s) && origen_type.to_s == 'DetalleConduce'
-        if requiere_pagos && !%w[factura_venta_contado recibo_ingreso pago_suplidor_cheque].include?(evento_key.to_s)
+        if requiere_pagos && !%w[factura_venta_contado recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por forma de pago solo están habilitadas para ventas de contado y recibos de ingreso.']
         end
-        if requiere_aplicaciones && !%w[recibo_ingreso pago_suplidor_cheque].include?(evento_key.to_s)
+        if requiere_aplicaciones && !%w[recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por aplicación solo están habilitadas para recibos de ingreso.']
         end
         detalles_contexto = if requiere_aplicaciones
           if previsualizacion && value(contexto, :borrador_recibo) == true
             validar_aplicaciones_borrador!(contexto, origen_type, origen_id)
+          elsif evento_key.to_s == 'pago_suplidor_fx'
+            lineas_pago = lineas.select { |linea| ambito(linea) == 'pago' }
+            unless pagos_contexto.one? && pagos_contexto.first.forma_pago == 'Transferencia' && lineas_pago.one? &&
+                value(lineas_pago.first, :selector_tipo) == 'cuenta_bancaria' &&
+                value(lineas_pago.first, :selector_key) == 'banco_pago_suplidor_fx'
+              raise ReglaIncompletaError, ['El pago FX a suplidor requiere una sola transferencia y una cuenta bancaria FX configurada.']
+            end
+            detalles_contexto = validar_aplicaciones_pago_suplidor!(contexto, origen_id)
           else
             validar_aplicaciones_persistidas!(contexto, origen_type, origen_id)
           end
@@ -111,13 +116,19 @@ module Contabilidad
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           when 'pago'
-            if value(linea, :selector_tipo) == 'cuenta_bancaria' && value(linea, :selector_key) == 'banco_recibo_fx'
+            if value(linea, :selector_tipo) == 'cuenta_bancaria' && %w[banco_recibo_fx banco_pago_suplidor_fx].include?(value(linea, :selector_key).to_s)
               monto = resolver_importe!(linea, importes, nil, BigDecimal('1'))
               next [] if omitir_linea?(linea, monto)
 
               [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
             elsif evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true
               next []
+            else
+            if evento_key.to_s == 'pago_suplidor_fx'
+              monto = resolver_importe!(linea, importes, nil, BigDecimal('1'))
+              next [] if omitir_linea?(linea, monto)
+
+              [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
             else
             monto_pago = if evento_key.to_s == 'pago_suplidor_cheque'
               pagos_contexto.sum { |pago| BigDecimal(pago.monto.to_s) }
@@ -129,6 +140,7 @@ module Contabilidad
             next [] if omitir_linea?(linea, monto)
 
             [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
+            end
             end
           when 'aplicacion'
             if evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true &&
@@ -193,6 +205,10 @@ module Contabilidad
         IdentidadEvento.revision_entero!(revision)
       end
 
+      def condicion_credito?(condicion)
+        condicion.to_s.strip.unicode_normalize(:nfkd).gsub(/\p{Mn}/, '').casecmp('credito').zero?
+      end
+
       def ambito(linea)
         value(linea, :ambito).presence || 'documento'
       end
@@ -209,13 +225,17 @@ module Contabilidad
           raise ReglaIncompletaError, ['La diferencia realizada debe ser finita.'] unless diferencia.finite?
 
           monto = case value(linea, :selector_key).to_s
-          when 'ganancia_realizada' then [diferencia, BigDecimal('0')].max
-          when 'perdida_realizada' then [-diferencia, BigDecimal('0')].max
+          when 'ganancia_realizada'
+            valor_explicito = value(importes, :ganancia_realizada)
+            valor_explicito.nil? ? [diferencia, BigDecimal('0')].max : BigDecimal(valor_explicito.to_s)
+          when 'perdida_realizada'
+            valor_explicito = value(importes, :perdida_realizada)
+            valor_explicito.nil? ? [-diferencia, BigDecimal('0')].max : BigDecimal(valor_explicito.to_s)
           else
             raise ReglaIncompletaError, ["El rol #{value(linea, :selector_key)} no corresponde a ganancia o pérdida FX."]
           end
           return BigDecimal('0') if monto.zero? && value(linea, :omitir_si_cero) == true
-          raise ReglaIncompletaError, ["El importe de la línea #{value(linea, :orden)} debe ser mayor que cero."] unless monto.positive?
+          raise ReglaIncompletaError, ["El importe de la línea #{value(linea, :orden)} debe ser mayor que cero."] unless monto.positive? || (monto.zero? && value(linea, :omitir_si_cero) == true)
 
           return monto
         end
@@ -504,11 +524,19 @@ module Contabilidad
           factura = detalle.cabecera_factura
           monto = BigDecimal((detalle.deposito || 0).to_s)
           anterior = BigDecimal((detalle.balance_anterior_factura || '').to_s)
+          moneda_valida = if value(contexto, :pago_fx) == true
+            factura&.divisa&.estado? && !factura.divisa.is_principal
+          else
+            factura&.divisa&.estado? && factura.divisa.is_principal
+          end
           unless detalle.persisted? && !detalle.has_changes_to_save? && factura&.persisted? && factura.estado &&
-              factura.tipo.to_s.downcase == 'compra' && factura.condicion.to_s.casecmp('credito').zero? &&
-              factura.suplidor_id.to_s == suplidor.id.to_s && factura.divisa&.estado? && factura.divisa.is_principal &&
+              factura.tipo.to_s.downcase == 'compra' && condicion_credito?(factura.condicion) &&
+              factura.suplidor_id.to_s == suplidor.id.to_s && moneda_valida &&
               monto.finite? && monto.positive? && anterior.finite? && monto <= anterior
-            raise ReglaIncompletaError, ['Cada aplicación debe pagar una factura local, activa, a crédito y del mismo suplidor, sin exceder su saldo histórico.']
+            mensaje = value(contexto, :pago_fx) == true ?
+              'Cada aplicación debe pagar una factura extranjera, activa, a crédito y del mismo suplidor, sin exceder su saldo histórico.' :
+              'Cada aplicación debe pagar una factura local, activa, a crédito y del mismo suplidor, sin exceder su saldo histórico.'
+            raise ReglaIncompletaError, [mensaje]
           end
           total += monto
         end
@@ -601,6 +629,12 @@ module Contabilidad
         evidencia_por_rol = value(contexto_linea, :evidencia_moneda_por_rol) || {}
         evidencia_moneda = rol_semantico.present? ?
           (value(evidencia_por_rol, rol_semantico.to_sym) || value(evidencia_por_rol, rol_semantico)) : nil
+        if evento_key.to_s == 'pago_suplidor_fx' && rol_semantico == 'cuenta_por_pagar_fx'
+          detalle_id = value(contexto_linea, :origen_detalle)&.id
+          evidencia_por_detalle = value(contexto_linea, :evidencia_moneda_por_detalle) ||
+            value(contexto, :evidencia_moneda_por_detalle) || {}
+          evidencia_moneda = value(evidencia_por_detalle, detalle_id.to_s) || value(evidencia_por_detalle, detalle_id)
+        end
         # Keep the ledger/reporting role stable while the FX template distinguishes
         # the book-value CxC line from the legacy nominal application line.
         rol = rol_semantico == 'cuenta_por_cobrar_fx' ? 'cuenta_por_cobrar' : rol_semantico

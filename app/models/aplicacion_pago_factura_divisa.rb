@@ -142,6 +142,8 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
   end
 
   def persistencia_cxp_fx_pago_bloqueada
-    errors.add(:base, 'Las aplicaciones de pago CxP FX permanecen bloqueadas hasta completar writer, snapshots, reversa y gate.')
+    return if Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
+
+    errors.add(:base, 'Las aplicaciones de pago CxP FX permanecen bloqueadas hasta completar la revisión integral del circuito.')
   end
 end

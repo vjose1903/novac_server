@@ -401,10 +401,6 @@ class PlantillaAsientoAutomatico < ApplicationRecord
 
   def no_activar_incompleta
     return unless estado && (new_record? || will_save_change_to_estado?)
-    if key == 'pago_suplidor_fx'
-      errors.add(:base, 'La plantilla de pago FX permanece en preparación hasta implementar writer, snapshots, reversa y gate.')
-      return
-    end
     (errores_de_completitud + errores_roles_contables).each { |mensaje| errors.add(:base, mensaje) }
   end
 

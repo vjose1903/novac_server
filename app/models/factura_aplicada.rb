@@ -4,6 +4,8 @@ class FacturaAplicada < ApplicationRecord
   belongs_to :tipo_factura
   has_many :detalles_facturas_notas, dependent: :destroy
 
+  before_validation :proteger_contra_nota_credito_con_cxp_fx_activa, on: :create
+
 
 
   def self.models_includes
@@ -123,5 +125,22 @@ class FacturaAplicada < ApplicationRecord
 
   def fecha_equivalente
     return self.nota.fecha_equivalente
+  end
+
+  private
+
+  def proteger_contra_nota_credito_con_cxp_fx_activa
+    tipos_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i)
+    return unless tipos_credito.include?(tipo_factura_id.to_i) && cabecera_factura_id.present?
+
+    AdvisoryLock.acquire!('cxp-fx-transactions')
+    factura = CabeceraFactura.lock.find_by(id: cabecera_factura_id)
+    return unless factura&.tipo.to_s.casecmp('compra').zero? && factura.divisa&.is_principal == false
+
+    AdvisoryLock.acquire!("cxp-fx-factura:#{factura.id}")
+    reversadas = PartidaCuentaPagarDivisa.where(evento: 'reversa').select(:partida_origen_id)
+    pago_pendiente = PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id, evento: 'pago')
+      .where.not(id: reversadas).exists?
+    errors.add(:cabecera_factura, 'no admite notas de crédito mientras exista un pago FX CxP sin reversar.') if pago_pendiente
   end
 end

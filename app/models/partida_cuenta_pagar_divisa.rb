@@ -225,7 +225,9 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   end
 
   def bloquear_escritura_pago_fx
-    errors.add(:base, 'La escritura de pagos y reversas CxP FX sigue bloqueada hasta implementar y habilitar el writer seguro.')
+    return if Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
+
+    errors.add(:base, 'La escritura de pagos y reversas CxP FX permanece bloqueada hasta completar la revisión integral del circuito.')
   end
 
   def decimal(value, scale)

@@ -1,7 +1,7 @@
 class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   self.table_name = 'evidencias_moneda_detalles_asientos'
 
-  FUENTES_TASA = %w[snapshot_operativo tasa_documento manual reversa apertura recibo_fx valor_en_libros].freeze
+  FUENTES_TASA = %w[snapshot_operativo tasa_documento manual reversa apertura recibo_fx valor_en_libros pago_suplidor_fx].freeze
 
   belongs_to :detalle_asiento_contable
   belongs_to :linea_plantilla_asiento_automatico, class_name: 'LineaPlantillaAsientoAutomatico', optional: true
@@ -17,6 +17,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   validate :bloquear_evidencia_de_apertura
   validate :tasa_funcional_es_uno
   validate :reversa_recibo_snapshot_coincide, if: -> { fuente_tasa == 'reversa' && detalle_asiento_contable&.origen_type == 'ReversionReciboIngreso' }
+  validate :reversa_pago_suplidor_fx_snapshot_coincide, if: -> { fuente_tasa == 'reversa' && detalle_asiento_contable&.origen_type == 'PagoFactura' }
   validate :importe_funcional_coincide_con_detalle
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
@@ -78,7 +79,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
 
     # A receipt reversal must preserve the carrying snapshot exactly; the
     # rounded rate is descriptive and is not a fresh currency conversion.
-    return if fuente_tasa == 'reversa' && detalle.origen_type == 'ReversionReciboIngreso'
+    return if fuente_tasa == 'reversa' && %w[ReversionReciboIngreso PagoFactura].include?(detalle.origen_type)
 
     importe_gl = detalle.valor_debito.presence || detalle.valor_credito
     return if importe_gl.blank?
@@ -86,7 +87,8 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
     # For a CxC release, the stored rate is the carrying ratio of the ledger
     # balance. The authoritative functional amount is the exact book value
     # checked by Persistidor against the locked subledger, not amount × rounded rate.
-    return if fuente_tasa == 'valor_en_libros'
+    return if fuente_tasa == 'valor_en_libros' ||
+      (fuente_tasa == 'pago_suplidor_fx' && detalle.rol_contable.to_s == 'cuenta_por_pagar_fx')
 
     convertido = (importe_divisa.to_d * tasa_aplicada.to_d).round(6, BigDecimal::ROUND_HALF_UP)
     esperado = convertido + ajuste_redondeo_funcional.to_d
@@ -129,6 +131,43 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
     end
   rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
     errors.add(:base, 'La evidencia monetaria de reversa no contiene un snapshot válido del recibo original.')
+  end
+
+  def reversa_pago_suplidor_fx_snapshot_coincide
+    reverso = detalle_asiento_contable
+    reversion = ReversionPagoFacturaDivisa.find_by(
+      pago_factura_id: reverso.origen_id,
+      cabeza_asiento_reverso_id: reverso.cabeza_asiento_contable_id
+    )
+    originales = reversion&.cabeza_asiento_original&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
+      rol_contable: reverso.rol_contable,
+      cuenta_contable_auxiliar_id: reverso.cuenta_contable_auxiliar_id,
+      cuenta_contable_control_id: reverso.cuenta_contable_control_id,
+      origen_detalle_type: reverso.origen_detalle_type,
+      origen_detalle_id: reverso.origen_detalle_id
+    )&.to_a || []
+    original = originales.one? ? originales.first : nil
+    evidencia_original = original&.evidencia_moneda_detalle_asiento
+    detalle_invertido = original &&
+      decimal_snapshot(reverso.valor_debito).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.valor_credito).round(6, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(reverso.valor_credito).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(original.valor_debito).round(6, BigDecimal::ROUND_HALF_UP) &&
+      reverso.tercero_type == original.tercero_type && reverso.tercero_id.to_s == original.tercero_id.to_s &&
+      reverso.entidad_type == original.entidad_type && reverso.entidad_id.to_s == original.entidad_id.to_s
+    snapshots_iguales = evidencia_original &&
+      linea_plantilla_asiento_automatico_id.to_s == evidencia_original.linea_plantilla_asiento_automatico_id.to_s &&
+      divisa_id.to_s == evidencia_original.divisa_id.to_s &&
+      es_moneda_funcional_snapshot == evidencia_original.es_moneda_funcional_snapshot &&
+      tasa_cambio_id.to_s == evidencia_original.tasa_cambio_id.to_s &&
+      divisa_codigo_snapshot.to_s == evidencia_original.divisa_codigo_snapshot.to_s &&
+      fecha_tasa.to_date == evidencia_original.fecha_tasa.to_date &&
+      decimal_snapshot(importe_divisa).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(evidencia_original.importe_divisa).round(6, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(tasa_aplicada).round(10, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(evidencia_original.tasa_aplicada).round(10, BigDecimal::ROUND_HALF_UP) &&
+      decimal_snapshot(ajuste_redondeo_funcional).round(6, BigDecimal::ROUND_HALF_UP) == decimal_snapshot(evidencia_original.ajuste_redondeo_funcional).round(6, BigDecimal::ROUND_HALF_UP)
+    unless reversion && original && evidencia_original && detalle_invertido && snapshots_iguales
+      errors.add(:base, 'La evidencia monetaria de reversa no conserva el snapshot de la línea original del pago FX.')
+    end
+  rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
+    errors.add(:base, 'La evidencia monetaria de reversa no contiene un snapshot válido del pago FX original.')
   end
 
   def decimal_snapshot(value)

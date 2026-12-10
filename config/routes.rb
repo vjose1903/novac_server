@@ -220,6 +220,10 @@ Rails.application.routes.draw do
 		collection do
 			get "filtro/:arg"                                => "pago_facturas#getPagosFiltrados"
       get "revertir/:tipo/:id"                         => "pago_facturas#revertirPagos"
+      post "fx"                                        => "pago_facturas#create_fx"
+		end
+		member do
+			post "revertir_fx"                              => "pago_facturas#revertir_fx"
 		end
 	end
 

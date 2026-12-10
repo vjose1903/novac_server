@@ -26,6 +26,9 @@ class PagoFactura < ApplicationRecord
       :tipo_factura,
       {pago_factura_detalles: [:pago_factura, :cabecera_factura]},
       :cheque,
+      :aplicaciones_pago_factura_divisas,
+      {tenders_pago_factura_divisas: [:divisa, :tasa_cambio, :configuracion_moneda_extranjera, :cuenta_bancaria, :cuenta_contable, :detalle_asiento_contable]},
+      :reversion_pago_factura_divisa,
     ]
     return includes
   end

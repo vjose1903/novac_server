@@ -5,6 +5,7 @@ module Contabilidad
     PARTIDAS_CXC_FACTURAS_FX_HABILITADAS = false
     PARTIDAS_CXC_COBROS_FX_HABILITADAS = false
     RECIBOS_FX_HABILITADOS = false
+    PAGOS_SUPLIDOR_FX_HABILITADOS = ENV.fetch('NOVAC_PAGOS_SUPLIDOR_FX_HABILITADOS', 'false') == 'true'
 
     MENSAJE_VENTA_BLOQUEADA = 'Las facturas de venta en moneda extranjera todavía no están habilitadas. Configure el subledger de clientes y los medios de pago en moneda extranjera antes de emitirlas.'.freeze
 
@@ -63,6 +64,12 @@ module Contabilidad
       return true if RECIBOS_FX_HABILITADOS
 
       raise Error, 'La contabilización de recibos FX permanece bloqueada hasta completar y revisar su reversa compensatoria.'
+    end
+
+    def asegurar_pago_suplidor_fx_habilitado!
+      return true if PAGOS_SUPLIDOR_FX_HABILITADOS
+
+      raise Error, 'Los pagos FX a suplidores permanecen bloqueados hasta completar la revisión integral del circuito.'
     end
 
     def obtener_parametro(params, key)

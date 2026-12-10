@@ -86,7 +86,9 @@ class ReversionPagoFacturaDivisa < ApplicationRecord
   end
 
   def persistencia_reversa_cxp_fx_bloqueada
-    errors.add(:base, 'Las reversas de pago CxP FX permanecen bloqueadas hasta completar y habilitar el writer seguro.')
+    return if Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
+
+    errors.add(:base, 'Las reversas de pago CxP FX permanecen bloqueadas hasta completar la revisión integral del circuito.')
   end
 
   def decimal(value, scale)

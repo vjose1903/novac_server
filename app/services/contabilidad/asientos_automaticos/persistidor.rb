@@ -371,9 +371,71 @@ module Contabilidad
           return
         end
 
+        if fuente == 'pago_suplidor_fx'
+          validar_evidencia_pago_suplidor_fx!(detalle, propuesta, linea_plantilla, snapshot, rol)
+          return
+        end
+
         raise ErrorPersistencia, 'La fuente de evidencia monetaria aún no está habilitada para este escritor.'
       rescue ArgumentError, TypeError
         raise ErrorPersistencia, 'El snapshot monetario del posting contiene un importe, tasa o fecha inválidos.'
+      end
+
+      def validar_evidencia_pago_suplidor_fx!(detalle, propuesta, linea, snapshot, rol)
+        pago = PagoFactura.includes(:suplidor, :metodos_de_pago).find_by(id: proposal_value(propuesta, :origen_id))
+        raise ErrorPersistencia, 'La evidencia FX requiere un pago a suplidor persistido.' unless
+          proposal_value(propuesta, :evento_key).to_s == 'pago_suplidor_fx' &&
+          proposal_value(propuesta, :origen_type).to_s == 'PagoFactura' && pago&.persisted?
+
+        divisa_id = line_value(snapshot, :divisa_id)
+        divisa = Divisa.find_by(id: divisa_id)
+        codigo = divisa&.code.presence || divisa&.simbolo.presence || divisa&.nombre
+        tasa = decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10)
+        importe = decimal_snapshot(line_value(snapshot, :importe_divisa), 6)
+        fecha = line_value(snapshot, :fecha_tasa).to_s
+        raise ErrorPersistencia, 'La evidencia FX requiere divisa activa, código, fecha y tasa válidos.' unless
+          divisa&.estado? && !divisa.is_principal && line_value(snapshot, :es_moneda_funcional_snapshot) == false &&
+          line_value(snapshot, :divisa_codigo_snapshot).to_s == codigo.to_s && fecha.present? && tasa.positive? && importe.positive?
+
+        if rol == 'banco_pago_suplidor_fx'
+          metodo = pago.metodos_de_pago.one? ? pago.metodos_de_pago.first : nil
+          monto_gl = detalle.valor_credito.to_d.round(6, BigDecimal::ROUND_HALF_UP)
+          coincide = linea.ambito == 'pago' && linea.selector_tipo == 'cuenta_bancaria' &&
+            linea.selector_key == rol && metodo&.forma_pago == 'Transferencia' &&
+            metodo.monto.to_d.round(6, BigDecimal::ROUND_HALF_UP) == pago.total.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+            importe == metodo.monto.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+            (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP) == monto_gl &&
+            detalle.valor_debito.to_d.zero? && fecha == pago.fecha_equivalente.to_date.iso8601
+          raise ErrorPersistencia, 'La evidencia de banco FX no coincide con la transferencia y el crédito GL del pago.' unless coincide
+        elsif rol == 'cuenta_por_pagar_fx'
+          origen_detalle = if detalle.origen_detalle_type == 'PagoFacturaDetalle'
+            PagoFacturaDetalle.includes(:cabecera_factura).find_by(id: detalle.origen_detalle_id, pago_factura_id: pago.id)
+          end
+          partida = origen_detalle && PartidaCuentaPagarDivisa.find_by(
+            cabecera_factura_id: origen_detalle.cabecera_factura_id, evento: 'factura', lado: 'credito'
+          )
+          carrying = partida && (partida.importe_funcional.to_d / partida.importe_divisa.to_d).round(10, BigDecimal::ROUND_HALF_UP)
+          importe_gl = detalle.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP)
+          coincide = linea.ambito == 'aplicacion' && linea.selector_tipo == 'cuenta_origen' &&
+            linea.selector_key == rol && origen_detalle&.persisted? && partida&.persisted? &&
+            importe == origen_detalle.deposito.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+            tasa == carrying && importe_gl.positive? && detalle.valor_credito.to_d.zero? &&
+            fecha == partida.fecha_tasa.to_date.iso8601 &&
+            line_value(snapshot, :tasa_cambio_id).to_s == partida.tasa_cambio_id.to_s
+          raise ErrorPersistencia, 'La evidencia de CxP FX no coincide con la aplicación ni el carrying histórico de la factura.' unless coincide
+        else
+          raise ErrorPersistencia, 'La plantilla de pago FX contiene un rol monetario no permitido.'
+        end
+
+        tasa_id = line_value(snapshot, :tasa_cambio_id)
+        tasa_coincide = tasa_id.blank? || TasaCambio.where(
+          id: tasa_id, divisa_id: divisa.id, fecha_equivalente: fecha
+        ).exists?
+        unless linea.rol_contable_semantico(proposal_value(propuesta, :plantilla_key)).to_s == rol && tasa_coincide
+          raise ErrorPersistencia, 'La evidencia monetaria debe coincidir con el rol estable y su tasa de cambio.'
+        end
+      rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
+        raise ErrorPersistencia, 'La evidencia del pago FX contiene una tasa, importe o fecha inválidos.'
       end
 
       def validar_evidencia_tender_fx_recibo!(detalle, propuesta, linea, snapshot, rol)
