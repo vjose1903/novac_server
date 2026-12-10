@@ -13,6 +13,8 @@ class NotaCreditoCompra < ApplicationRecord
     dependent: :restrict_with_error
   has_one :disposicion_local, class_name: 'DisposicionNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
     dependent: :restrict_with_error
+  has_many :detalles, class_name: 'DetalleNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
+    inverse_of: :nota_credito_compra, dependent: :restrict_with_error
 
   scope :no_dispuestas, -> { where.not(id: DisposicionNotaCreditoCompra.select(:nota_credito_compra_id)) }
 
@@ -25,6 +27,7 @@ class NotaCreditoCompra < ApplicationRecord
   validates :estado, inclusion: { in: ESTADOS }
   validates :importe_divisa, :tasa_factura_snapshot, :importe_funcional_estimado,
     numericality: { greater_than: 0 }
+  validates :tasa_documento_suplidor_snapshot, numericality: { greater_than: 0 }, allow_nil: true
   validate :validar_origen_compra
   before_update :rechazar_cambios
   before_destroy :rechazar_eliminacion

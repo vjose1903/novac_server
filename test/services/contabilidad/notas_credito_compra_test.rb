@@ -130,6 +130,42 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     end
   end
 
+  test 'una devolución física parcial consistente acredita solo la proporción de la línea' do
+    line = create_source_invoice_line
+
+    assert_nothing_raised do
+      prepare_detail_capture(line, cantidad: '5', base: '55', discount: '10', tax: '5')
+    end
+  end
+
+  test 'una devolución física parcial no acredita más que la proporción de base' do
+    line = create_source_invoice_line
+
+    error = assert_raises(Contabilidad::RegistrarNotaCreditoCompra::Error) do
+      prepare_detail_capture(line, cantidad: '5', base: '56', discount: '10', tax: '5')
+    end
+
+    assert_includes error.message, 'proporción de cantidad devuelta'
+  end
+
+  test 'una devolución física completa puede acreditar el total histórico de la línea' do
+    line = create_source_invoice_line
+
+    assert_nothing_raised do
+      prepare_detail_capture(line, cantidad: '10', base: '110', discount: '20', tax: '10')
+    end
+  end
+
+  test 'una devolución física rechaza otros importes sin snapshot de origen' do
+    line = create_source_invoice_line
+
+    error = assert_raises(Contabilidad::RegistrarNotaCreditoCompra::Error) do
+      prepare_detail_capture(line, cantidad: '5', base: '55', discount: '10', tax: '5', other: '0.01')
+    end
+
+    assert_includes error.message, 'otros cargos'
+  end
+
   private
 
   def register(overrides = {})
@@ -156,6 +192,39 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
       end
     }) do
       PeriodoFiscal.stub(:with_open_period_for!, ->(_date) {}) { yield }
+    end
+  end
+
+  def create_source_invoice_line
+    line = DetalleFactura.new(
+      cabecera_factura_id: @invoice.id, unidad: 'Unidad', cantidad: 10,
+      cantidad_en_unidades: BigDecimal('10'), total: 100, codigo: 'ITEM-X',
+      total_divisa_decimal: BigDecimal('100'), itbis_divisa_decimal: BigDecimal('10'),
+      descuento_divisa_decimal: BigDecimal('20'), total_funcional_decimal: BigDecimal('5800'),
+      itbis_funcional_decimal: BigDecimal('580'), descuento_funcional_decimal: BigDecimal('1160'),
+      calcular_itbis_snapshot: true
+    )
+    line.save!(validate: false)
+    line
+  end
+
+  def prepare_detail_capture(line, cantidad:, base:, discount:, tax:, other: '0')
+    params = ActionController::Parameters.new(detalles: [{
+      detalle_factura_id: line.id, naturaleza: 'devolucion_fisica', cantidad_documento: cantidad,
+      importe_base: base, importe_descuento: discount, importe_itbis: tax, importe_otros: other
+    }])
+    service = Contabilidad::RegistrarNotaCreditoCompra.new(params: params, actor: @actor)
+    movement = OpenStruct.new(
+      id: 1, origen_detalle_id: line.id, cantidad_base: BigDecimal('10'),
+      costo_unitario_funcional: BigDecimal('580'), valor_funcional: BigDecimal('5800')
+    )
+    relation = Object.new
+    relation.define_singleton_method(:order) { |*| self }
+    relation.define_singleton_method(:lock) { self }
+    relation.define_singleton_method(:to_a) { [movement] }
+
+    MovimientoInventarioValorizado.stub(:where, relation) do
+      service.send(:prepare_detail_rows, invoice: @invoice)
     end
   end
 end

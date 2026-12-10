@@ -8,6 +8,12 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   attribute :itbis,                                      if: Proc.new { self.get_param('all') || self.get_param('itbis') }
   attribute :cantidad,                                   if: Proc.new { self.get_param('all') || self.get_param('cantidad') }
   attribute :cantidad_en_unidades,                       if: Proc.new { self.get_param('all') || self.get_param('cantidad_en_unidades') }
+  attribute :total_divisa_decimal,                       if: Proc.new { self.get_param('all') || self.get_param('total_divisa_decimal') }
+  attribute :itbis_divisa_decimal,                       if: Proc.new { self.get_param('all') || self.get_param('itbis_divisa_decimal') }
+  attribute :descuento_divisa_decimal,                   if: Proc.new { self.get_param('all') || self.get_param('descuento_divisa_decimal') }
+  attribute :total_funcional_decimal,                    if: Proc.new { self.get_param('all') || self.get_param('total_funcional_decimal') }
+  attribute :itbis_funcional_decimal,                    if: Proc.new { self.get_param('all') || self.get_param('itbis_funcional_decimal') }
+  attribute :descuento_funcional_decimal,                if: Proc.new { self.get_param('all') || self.get_param('descuento_funcional_decimal') }
   attribute :retirado,                                   if: Proc.new { self.get_param('all') || self.get_param('retirado') }
   attribute :retirado_en_venta,                          if: Proc.new { self.get_param('all') || self.get_param('retirado_en_venta') }
   attribute :calcular_saco,                              if: Proc.new { self.get_param('all') || self.get_param('calcular_saco') }
@@ -23,6 +29,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   attribute :costo,                                      if: Proc.new { self.get_param('all') || self.get_param('costo') }
   attribute :tipo,                                       if: Proc.new { self.get_param('all') || self.get_param('tipo') }
   attribute :codigo,                                     if: Proc.new { self.get_param('all') || self.get_param('codigo') }
+  attribute :codigo_origen_snapshot,                     if: Proc.new { self.get_param('all') || self.get_param('codigo_origen_snapshot') }
   attribute :descripcion,                                if: Proc.new { self.get_param('all') || self.get_param('descripcion') }
   attribute :unidad,                                     if: Proc.new { self.get_param('all') || self.get_param('unidad') }
   attribute :peso_saco,                                  if: Proc.new { self.get_param('all') || self.get_param('peso_saco') }
@@ -40,7 +47,11 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
     object.retirado&.to_f
   end
 
-  ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :asignaciones_conduces, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
+  def codigo_origen_snapshot
+    object.codigo
+  end
+
+  ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :total_divisa_decimal, :itbis_divisa_decimal, :descuento_divisa_decimal, :total_funcional_decimal, :itbis_funcional_decimal, :descuento_funcional_decimal, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :asignaciones_conduces, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :codigo_origen_snapshot, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
 
   def asignaciones_conduces
     object.asignaciones_despachos_independientes.order(:id).map do |asignacion|
@@ -199,7 +210,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   end
 
   def self.default_fields
-    [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado, :actual_price]
+    [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :total_divisa_decimal, :itbis_divisa_decimal, :descuento_divisa_decimal, :total_funcional_decimal, :itbis_funcional_decimal, :descuento_funcional_decimal, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :precio, :costo, :tipo, :codigo, :codigo_origen_snapshot, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado, :actual_price]
   end
 
   def self.show_field?(field, params)

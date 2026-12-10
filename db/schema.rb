@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_10_120000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_10_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -2298,6 +2298,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_120000) do
     t.date "fecha_equivalente", null: false
     t.decimal "importe_divisa", precision: 20, scale: 6, null: false
     t.decimal "tasa_factura_snapshot", precision: 20, scale: 10, null: false
+    t.decimal "tasa_documento_suplidor_snapshot", precision: 20, scale: 10
     t.decimal "importe_funcional_estimado", precision: 20, scale: 6, null: false
     t.text "descripcion"
     t.datetime "created_at", null: false
@@ -2310,6 +2311,45 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_120000) do
     t.index ["tasa_cambio_id"], name: "index_notas_credito_compras_on_tasa_cambio_id"
     t.index ["user_id"], name: "index_notas_credito_compras_on_user_id"
     t.check_constraint "(tipo_documento::text = ANY (ARRAY['regular'::character varying, 'electronico'::character varying]::text[])) AND estado::text = 'pendiente_contabilizar'::text AND importe_divisa > 0::numeric AND tasa_factura_snapshot > 0::numeric AND importe_funcional_estimado > 0::numeric AND length(TRIM(BOTH FROM numero_documento)) > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) = 64", name: "nota_credito_compra_snapshot_pendiente_valido"
+  end
+
+  create_table "detalles_notas_credito_compras", force: :cascade do |t|
+    t.bigint "nota_credito_compra_id", null: false
+    t.bigint "detalle_factura_id", null: false
+    t.bigint "movimiento_inventario_valorizado_id"
+    t.string "naturaleza", limit: 24, null: false
+    t.string "codigo_origen_snapshot", limit: 100
+    t.string "descripcion_origen_snapshot", limit: 500, null: false
+    t.string "unidad_origen_snapshot", limit: 100, null: false
+    t.decimal "cantidad_documento", precision: 30, scale: 12
+    t.decimal "cantidad_base", precision: 30, scale: 12
+    t.decimal "cantidad_origen_snapshot", precision: 30, scale: 12, null: false
+    t.decimal "cantidad_base_origen_snapshot", precision: 30, scale: 12, null: false
+    t.decimal "importe_base_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_descuento_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_itbis_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_total_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_total_funcional_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_itbis_funcional_origen_snapshot", precision: 20, scale: 6, null: false
+    t.decimal "importe_descuento_funcional_origen_snapshot", precision: 20, scale: 6, null: false
+    t.boolean "calcular_itbis_snapshot"
+    t.decimal "importe_base", precision: 20, scale: 6, null: false
+    t.decimal "importe_descuento", precision: 20, scale: 6, null: false
+    t.decimal "importe_itbis", precision: 20, scale: 6, null: false
+    t.decimal "importe_otros", precision: 20, scale: 6, null: false
+    t.decimal "importe_total", precision: 20, scale: 6, null: false
+    t.string "divisa_codigo_snapshot", limit: 30, null: false
+    t.decimal "tasa_factura_snapshot", precision: 20, scale: 10, null: false
+    t.decimal "cantidad_wac_origen_snapshot", precision: 30, scale: 12
+    t.decimal "costo_unitario_wac_funcional_snapshot", precision: 20, scale: 10
+    t.decimal "valor_wac_funcional_snapshot", precision: 20, scale: 6
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["detalle_factura_id"], name: "idx_det_ncc_factura_linea"
+    t.index ["movimiento_inventario_valorizado_id"], name: "idx_det_ncc_wac_fuente"
+    t.index ["nota_credito_compra_id", "detalle_factura_id"], name: "idx_det_ncc_nota_linea_unica", unique: true
+    t.index ["nota_credito_compra_id"], name: "idx_det_ncc_nota"
+    t.check_constraint "naturaleza::text = ANY (ARRAY['devolucion_fisica'::character varying, 'ajuste_no_fisico'::character varying]::text[]) AND importe_base > 0::numeric AND importe_descuento >= 0::numeric AND importe_itbis >= 0::numeric AND importe_otros >= 0::numeric AND importe_total > 0::numeric AND importe_descuento <= importe_base AND importe_total = importe_base - importe_descuento + importe_itbis + importe_otros AND (naturaleza::text = 'devolucion_fisica'::text AND cantidad_documento > 0::numeric AND cantidad_base > 0::numeric OR naturaleza::text = 'ajuste_no_fisico'::text AND cantidad_documento IS NULL AND cantidad_base IS NULL) AND cantidad_origen_snapshot > 0::numeric AND cantidad_base_origen_snapshot > 0::numeric AND importe_base_origen_snapshot > 0::numeric AND importe_descuento_origen_snapshot >= 0::numeric AND importe_itbis_origen_snapshot >= 0::numeric AND importe_total_origen_snapshot > 0::numeric AND importe_total_funcional_origen_snapshot > 0::numeric AND importe_itbis_funcional_origen_snapshot >= 0::numeric AND importe_descuento_funcional_origen_snapshot >= 0::numeric AND tasa_factura_snapshot > 0::numeric AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0", name: "detalle_ncc_snapshot_valido"
   end
 
   create_table "origenes_configuracion_liquidaciones_depositos", force: :cascade do |t|
@@ -3333,6 +3373,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_120000) do
   add_foreign_key "detalles_facturas_notas", "articulos"
   add_foreign_key "detalles_facturas_notas", "detalle_facturas"
   add_foreign_key "detalles_facturas_notas", "facturas_aplicadas"
+  add_foreign_key "detalles_notas_credito_compras", "detalle_facturas", on_delete: :restrict
+  add_foreign_key "detalles_notas_credito_compras", "movimientos_inventario_valorizados", on_delete: :restrict
+  add_foreign_key "detalles_notas_credito_compras", "notas_credito_compras", on_delete: :restrict
   add_foreign_key "detalles_periodos_fiscales", "periodos_fiscales"
   add_foreign_key "detalles_produccion", "articulos"
   add_foreign_key "detalles_produccion", "producciones"
