@@ -367,10 +367,8 @@ module Contabilidad
           origen.detalle_asiento_contable&.rol_contable.to_s == 'cuenta_por_pagar' &&
           origen.detalle_asiento_contable.cabeza_asiento_contable&.estado? &&
           origen.detalle_asiento_contable.cabeza_asiento_contable.is_validated
-        pagos = PartidaCuentaPagarDivisa.where(partida_origen_id: origen.id, evento: 'pago').order(:fecha_operacion, :id).lock.to_a
-        reversas = PartidaCuentaPagarDivisa.where(partida_origen_id: pagos.map(&:id), evento: 'reversa')
-          .order(:fecha_operacion, :id).lock.to_a
-        partidas = (pagos + reversas).sort_by { |partida| [partida.fecha_operacion, partida.id] }
+        partidas = PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id)
+          .where.not(evento: 'factura').order(:fecha_operacion, :id).lock.to_a
         raise Error, 'La factura ya tiene movimientos CxP FX posteriores a la fecha del pago.' if
           partidas.any? { |p| p.fecha_operacion.to_date > @fecha }
         saldo = partidas.each_with_object({ divisa: decimal!(origen.importe_divisa, 'Saldo inicial'), funcional: decimal!(origen.importe_funcional, 'Valor inicial') }) do |partida, acc|
