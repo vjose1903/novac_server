@@ -1,7 +1,9 @@
-require 'test_helper'
+require_relative '../../../support/contabilidad_fx_test_helper'
 
 class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
-  Linea = Struct.new(:orden, :concepto, :importe_key, :lado, :selector_tipo, :ambito, :omitir_si_cero)
+  Linea = Struct.new(:orden, :concepto, :importe_key, :lado, :selector_tipo, :ambito, :omitir_si_cero) do
+    def rol_contable_semantico(*) = nil
+  end
   Plantilla = Struct.new(:key, :version, :vigente_desde, :vigente_hasta, :estado,
     :lineas_plantillas_asientos_automaticos) do
     def validar_completa!
@@ -12,14 +14,16 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
   RegistroEntidad = Struct.new(:is_comun)
   Resolutor = Struct.new(:cuentas) do
     def resolver(linea, _contexto)
-      { cuenta: cuentas.fetch(linea.orden), entidad_cuenta: RegistroEntidad.new(linea.orden == 1) }
+      comun = linea.orden == 1
+      { cuenta: cuentas.fetch(linea.orden), entidad_cuenta: RegistroEntidad.new(comun), cuenta_comun: comun }
     end
   end
   ResolutorPorArticulo = Struct.new(:cuentas) do
-    def resolver(_linea, contexto)
+    def resolver(linea, contexto)
+      return { cuenta: cuentas.fetch(:documento), entidad_cuenta: nil, cuenta_comun: false } unless linea.selector_tipo == 'entidad_configurada'
+
       articulo = contexto[:entidad] || contexto['entidad']
-      cuenta = articulo ? cuentas.fetch(articulo.id) : cuentas.fetch(:documento)
-      { cuenta: cuenta, entidad_cuenta: articulo ? RegistroEntidad.new(true) : nil }
+      { cuenta: cuentas.fetch(articulo.id), entidad_cuenta: RegistroEntidad.new(true), cuenta_comun: true }
     end
   end
   DetalleCollection = Struct.new(:rows) do
@@ -64,6 +68,32 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
     assert_equal true, primera[:lineas].first[:cuenta_comun]
     assert_equal ['Cliente', 9, 'DetalleFactura', 15], primera[:lineas].first.values_at(:tercero_type, :tercero_id, :origen_detalle_type, :origen_detalle_id)
     assert_equal ['Articulo', 7], primera[:lineas].first.values_at(:entidad_type, :entidad_id)
+  end
+
+  test 'invierte débitos y créditos por línea antes de validar el balance sin cambiar cuentas ni roles' do
+    linea_cuenta = Linea.new(1, 'Banco', 'total', 'debito', 'entidad_configurada')
+    linea_ganancia = Linea.new(2, 'Ganancia', 'total', 'credito', 'cuenta_fija')
+    linea_cuenta.define_singleton_method(:rol_contable_semantico) { |*| 'banco_ganancia_revaluacion_fx' }
+    linea_ganancia.define_singleton_method(:rol_contable_semantico) { |*| 'ganancia_revaluacion_fx' }
+    plantilla = Plantilla.new('revaluacion_bancaria_fx', 4, Date.new(2026, 1, 1), nil, true,
+      [linea_cuenta, linea_ganancia])
+    generator = Contabilidad::AsientosAutomaticos::Generador.new(
+      cuenta_resolver: Resolutor.new({ 1 => Cuenta.new(410, 41), 2 => Cuenta.new(420, 42) })
+    )
+
+    propuesta = generator.proponer(
+      plantilla: plantilla, fecha: Date.new(2026, 11, 30),
+      evento_key: 'revaluacion_bancaria_fx', origen_type: 'ConciliacionBancaria',
+      origen_id: 91, revision: 2, importes: { total: '100.00' },
+      contexto: { invertir_asiento: true }
+    )
+
+    assert_equal BigDecimal('100.00'), propuesta[:total_debito]
+    assert_equal propuesta[:total_debito], propuesta[:total_credito]
+    assert_equal [410, 420], propuesta[:lineas].map { |linea| linea[:cuenta_contable_auxiliar_id] }
+    assert_equal ['credito', 'debito'], propuesta[:lineas].map { |linea| linea[:valor_credito].present? ? 'credito' : 'debito' }
+    assert_equal ['banco_ganancia_revaluacion_fx', 'ganancia_revaluacion_fx'],
+      propuesta[:lineas].map { |linea| linea[:rol_contable] }
   end
 
   test 'la clave idempotente ignora fecha y versión, pero el fingerprint detecta el cambio' do
@@ -352,7 +382,10 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
       cuenta_resolver: ResolutorPorArticulo.new({ 11 => Cuenta.new(110, 10), documento: Cuenta.new(300, 30) })
     )
 
-    assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
+    assert_raises(
+      Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+      Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError
+    ) do
       proponer_con_factura(generator, plantilla_detalle, [detalle], **@args.merge(
           importes: { total: '10.00' }, contexto: { detalles: [detalle] }
         ))
@@ -378,8 +411,9 @@ class ContabilidadAsientosAutomaticosGeneradorTest < ActiveSupport::TestCase
   def proponer_con_factura(generator, plantilla, detalles_persistidos, **args)
     factura_id = args[:origen_id] || @args[:origen_id]
     factura = FacturaPersistida.new(factura_id, DetalleCollection.new(detalles_persistidos))
+    fecha = args.delete(:fecha) || Date.new(2026, 11, 26)
     CabeceraFactura.stub(:find_by, factura) do
-      generator.proponer(plantilla: plantilla, **args)
+      generator.proponer(plantilla: plantilla, fecha: fecha, **args)
     end
   end
 

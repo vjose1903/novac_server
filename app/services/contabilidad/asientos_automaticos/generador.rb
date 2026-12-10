@@ -648,8 +648,7 @@ module Contabilidad
           (value(evidencia_por_rol, rol_semantico.to_sym) || value(evidencia_por_rol, rol_semantico)) : nil
         if evento_key.to_s == 'pago_suplidor_fx' && rol_semantico == 'cuenta_por_pagar_fx'
           detalle_id = value(contexto_linea, :origen_detalle)&.id
-          evidencia_por_detalle = value(contexto_linea, :evidencia_moneda_por_detalle) ||
-            value(contexto, :evidencia_moneda_por_detalle) || {}
+          evidencia_por_detalle = value(contexto_linea, :evidencia_moneda_por_detalle) || {}
           evidencia_moneda = value(evidencia_por_detalle, detalle_id.to_s) || value(evidencia_por_detalle, detalle_id)
         end
         # Keep the ledger/reporting role stable while the FX template distinguishes
@@ -675,13 +674,17 @@ module Contabilidad
         tercero_type, tercero_id = identity(tercero)
         origen_detalle_type, origen_detalle_id = identity(origen_detalle)
         entidad_type, entidad_id = identity(entidad)
+        lado = value(linea, :lado)
+        if value(contexto_linea, :invertir_asiento) == true
+          lado = lado == 'debito' ? 'credito' : 'debito'
+        end
         propuesta = {
           orden: value(linea, :orden),
           concepto: value(linea, :concepto),
           cuenta_contable_auxiliar_id: cuenta.id,
           cuenta_contable_control_id: cuenta.cuenta_control_id,
-          valor_debito: value(linea, :lado) == 'debito' ? monto : nil,
-          valor_credito: value(linea, :lado) == 'credito' ? monto : nil,
+          valor_debito: lado == 'debito' ? monto : nil,
+          valor_credito: lado == 'credito' ? monto : nil,
           cuenta_comun: resultado[:cuenta_comun] == true,
           forma_pago: value(linea, :selector_tipo) == 'cuenta_forma_pago' ? value(linea, :selector_key) : nil,
           rol_contable: rol,

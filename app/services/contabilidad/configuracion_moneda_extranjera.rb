@@ -63,6 +63,8 @@ module Contabilidad
         else
           {}
         end
+        conciliacion_bancaria = normalizar_politica_conciliacion_bancaria!(atributos[:conciliacion_bancaria_fx])
+        cuentas_conciliacion = @cuentas_conciliacion || {}
 
         configuracion = ::ConfiguracionMonedaExtranjera.new(
           version: (configuraciones.map(&:version).max || 0) + 1,
@@ -89,6 +91,17 @@ module Contabilidad
             cuenta_perdida_realizada: cuentas_pago.fetch(pago_suplidor.fetch(:cuenta_perdida_realizada_id))
           )
         end
+        if conciliacion_bancaria
+          configuracion.politicas_monedas_extranjeras.build(
+            evento_key: 'conciliacion_bancaria_fx',
+            fuente_tasa: conciliacion_bancaria.fetch(:fuente_tasa),
+            cuenta_ganancia_realizada: cuentas_conciliacion.fetch(conciliacion_bancaria.fetch(:cuenta_ganancia_realizada_id)),
+            cuenta_perdida_realizada: cuentas_conciliacion.fetch(conciliacion_bancaria.fetch(:cuenta_perdida_realizada_id)),
+            tratamiento_apertura: conciliacion_bancaria.fetch(:tratamiento_apertura),
+            tratamiento_cierre: conciliacion_bancaria.fetch(:tratamiento_cierre),
+            politica_reversa: conciliacion_bancaria.fetch(:politica_reversa)
+          )
+        end
 
         configuracion.iniciar_publicacion!
         begin
@@ -109,6 +122,7 @@ module Contabilidad
       venta = politicas['factura_venta']
       recibo = politicas['recibo_ingreso']
       pago_suplidor = politicas['pago_suplidor_fx']
+      conciliacion_bancaria = politicas['conciliacion_bancaria_fx']
       {
         id: configuracion.id,
         version: configuracion.version,
@@ -128,6 +142,15 @@ module Contabilidad
             fuente_tasa: pago_suplidor.fuente_tasa,
             cuenta_ganancia_realizada: serializar_cuenta(pago_suplidor.cuenta_ganancia_realizada),
             cuenta_perdida_realizada: serializar_cuenta(pago_suplidor.cuenta_perdida_realizada)
+          },
+          conciliacion_bancaria_fx: conciliacion_bancaria && {
+            evento_key: conciliacion_bancaria.evento_key,
+            fuente_tasa: conciliacion_bancaria.fuente_tasa,
+            cuenta_ganancia_realizada: serializar_cuenta(conciliacion_bancaria.cuenta_ganancia_realizada),
+            cuenta_perdida_realizada: serializar_cuenta(conciliacion_bancaria.cuenta_perdida_realizada),
+            tratamiento_apertura: conciliacion_bancaria.tratamiento_apertura,
+            tratamiento_cierre: conciliacion_bancaria.tratamiento_cierre,
+            politica_reversa: conciliacion_bancaria.politica_reversa
           }
         }
       }
@@ -140,6 +163,9 @@ module Contabilidad
         .includes(:grupo_cuenta).order(:codigo).map { |cuenta| serializar_cuenta(cuenta) }
       {
         fuentes_tasa: FUENTES_TASA.map { |fuente| { value: fuente, label: fuente.humanize } },
+        tratamientos_apertura: ::PoliticaMonedaExtranjera::TRATAMIENTOS_APERTURA.map { |value| { value: value, label: value.humanize } },
+        tratamientos_cierre: ::PoliticaMonedaExtranjera::TRATAMIENTOS_CIERRE.map { |value| { value: value, label: value.humanize } },
+        politicas_reversa: ::PoliticaMonedaExtranjera::POLITICAS_REVERSA.map { |value| { value: value, label: value.humanize } },
         cuentas_ganancia_realizada: cuentas,
         cuentas_perdida_realizada: cuentas
       }
@@ -166,11 +192,23 @@ module Contabilidad
       else
         ['No hay política FX para pagos a suplidores; este evento sigue opcional y bloqueado.']
       end
+      politica_bancaria = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'conciliacion_bancaria_fx' }
+      diagnosticos_bancarios = if politica_bancaria
+        politica_bancaria.valid?
+        politica_bancaria.errors.full_messages
+      else
+        ['No hay política FX para conciliación bancaria; el circuito permanece bloqueado.']
+      end
       {
         pago_suplidor_fx: {
           configurada: politica.present? && diagnosticos.empty?,
           opcional: true,
           diagnosticos: diagnosticos
+        },
+        conciliacion_bancaria_fx: {
+          configurada: politica_bancaria.present? && diagnosticos_bancarios.empty?,
+          opcional: true,
+          diagnosticos: diagnosticos_bancarios
         }
       }
     end
@@ -194,6 +232,33 @@ module Contabilidad
         cuenta_ganancia_realizada_id: ganancia,
         cuenta_perdida_realizada_id: perdida
       }
+    end
+
+    def normalizar_politica_conciliacion_bancaria!(atributos)
+      return nil unless atributos.respond_to?(:to_h)
+
+      politica = atributos.to_h.symbolize_keys
+      valores = %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id tratamiento_apertura tratamiento_cierre politica_reversa]
+        .map { |clave| politica[clave].presence }
+      return nil if valores.all?(&:blank?)
+
+      fuente = normalizar_fuente!(politica[:fuente_tasa], 'conciliacion_bancaria_fx')
+      ganancia = normalizar_id!(politica[:cuenta_ganancia_realizada_id], 'conciliacion_bancaria_fx.cuenta_ganancia_realizada_id')
+      perdida = normalizar_id!(politica[:cuenta_perdida_realizada_id], 'conciliacion_bancaria_fx.cuenta_perdida_realizada_id')
+      raise ErrorOperacion, 'Las cuentas de ganancia y pérdida no realizada deben ser distintas.' if ganancia == perdida
+      apertura = politica[:tratamiento_apertura].to_s
+      cierre = politica[:tratamiento_cierre].to_s
+      reversa = politica[:politica_reversa].to_s
+      unless ::PoliticaMonedaExtranjera::TRATAMIENTOS_APERTURA.include?(apertura) &&
+          ::PoliticaMonedaExtranjera::TRATAMIENTOS_CIERRE.include?(cierre) &&
+          ::PoliticaMonedaExtranjera::POLITICAS_REVERSA.include?(reversa)
+        raise ErrorOperacion, 'Debe seleccionar explícitamente el tratamiento de apertura, cierre y reversa para la conciliación FX.'
+      end
+      cuentas = validar_cuentas_realizadas!(ganancia, perdida)
+      {
+        fuente_tasa: fuente, cuenta_ganancia_realizada_id: ganancia, cuenta_perdida_realizada_id: perdida,
+        tratamiento_apertura: apertura, tratamiento_cierre: cierre, politica_reversa: reversa
+      }.tap { @cuentas_conciliacion = cuentas }
     end
 
     def validar_cuentas_realizadas!(ganancia_id, perdida_id)

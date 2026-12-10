@@ -4,7 +4,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen cuenta_bancaria cuenta_politica_fx].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
   AMBITOS_VALIDOS = %w[documento detalle pago aplicacion].freeze
-  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
   ROLES_CONTABLES_POR_EVENTO = {
     'factura_compra' => { 'inventario' => 'inventario' },
     'factura_compra_contado_efectivo' => { 'inventario' => 'inventario' },
@@ -24,7 +24,13 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     'liquidacion_suplidor_cheque' => { 'cheque_pendiente_liquidacion' => 'cheque_pendiente_liquidacion', 'banco_cheque_liquidacion' => 'banco_cheque_liquidacion' },
     'deposito_traslado_caja' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
     'deposito_cobro_vinculado' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
-    'deposito_otro' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' }
+    'deposito_otro' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
+    'revaluacion_bancaria_fx' => {
+      'banco_ganancia_revaluacion_fx' => 'banco_ganancia_revaluacion_fx',
+      'ganancia_no_realizada_fx' => 'ganancia_no_realizada_fx',
+      'perdida_no_realizada_fx' => 'perdida_no_realizada_fx',
+      'banco_perdida_revaluacion_fx' => 'banco_perdida_revaluacion_fx'
+    }
   }.freeze
 
   belongs_to :plantilla_asiento_automatico, inverse_of: :lineas_plantillas_asientos_automaticos
@@ -44,6 +50,9 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
 
   def rol_contable_semantico(evento_key = plantilla_asiento_automatico&.key)
     evento = evento_key.to_s
+    if evento == 'revaluacion_bancaria_fx' && selector_tipo == 'cuenta_bancaria' && selector_key.to_s == 'banco_revaluacion_fx'
+      return importe_key == 'ganancia_revaluacion_fx' ? 'banco_ganancia_revaluacion_fx' : 'banco_perdida_revaluacion_fx'
+    end
     if evento == 'transferencia_inventario_produccion' && ambito == 'detalle' &&
        selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'inventario'
       return 'inventario_terminado' if lado == 'debito' && importe_key == 'wac_producto_terminado'
@@ -125,6 +134,14 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     if evento == 'pago_suplidor_fx' && ambito == 'documento' && selector_tipo == 'cuenta_politica_fx' &&
        importe_key == 'ganancia_perdida_realizada' && %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s)
       return selector_key.to_s
+    end
+    if evento == 'revaluacion_bancaria_fx' && ambito == 'documento' && importe_key == 'ganancia_revaluacion_fx'
+      return 'banco_ganancia_revaluacion_fx' if lado == 'debito' && selector_tipo == 'cuenta_bancaria' && selector_key == 'banco_revaluacion_fx'
+      return 'ganancia_no_realizada_fx' if lado == 'credito' && selector_tipo == 'cuenta_politica_fx' && selector_key == 'ganancia_no_realizada_fx'
+    end
+    if evento == 'revaluacion_bancaria_fx' && ambito == 'documento' && importe_key == 'perdida_revaluacion_fx'
+      return 'perdida_no_realizada_fx' if lado == 'debito' && selector_tipo == 'cuenta_politica_fx' && selector_key == 'perdida_no_realizada_fx'
+      return 'banco_perdida_revaluacion_fx' if lado == 'credito' && selector_tipo == 'cuenta_bancaria' && selector_key == 'banco_revaluacion_fx'
     end
     if evento == 'pago_suplidor_cheque' && ambito == 'aplicacion' &&
        selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_pagar'
@@ -440,7 +457,8 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
         (evento == 'liquidacion_suplidor_cheque' && selector_key == 'banco_cheque_liquidacion') ||
         (evento == 'pago_suplidor_cheque' && selector_key == 'banco_cheque') ||
         (evento == 'recibo_ingreso' && selector_key == 'banco_recibo_fx') ||
-        (evento == 'pago_suplidor_fx' && selector_key == 'banco_pago_suplidor_fx')
+        (evento == 'pago_suplidor_fx' && selector_key == 'banco_pago_suplidor_fx') ||
+        (evento == 'revaluacion_bancaria_fx' && selector_key == 'banco_revaluacion_fx')
       errors.add(:selector_key, 'debe corresponder al banco del documento origen.') unless clave_permitida
       ambitos_validos_banco = %w[pago_suplidor_cheque recibo_ingreso pago_suplidor_fx].include?(evento) ? %w[pago] : %w[documento]
       importe_esperado = if evento == 'recibo_ingreso' then 'valor_funcional_recibido'
@@ -448,17 +466,27 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       elsif evento == 'pago_suplidor_fx' then 'valor_funcional_pagado'
       else 'total'
       end
-      errors.add(:ambito, 'debe ser documento/pago para liquidaciones bancarias.') unless ambitos_validos_banco.include?(ambito)
-      errors.add(:importe_key, "debe ser #{importe_esperado} para liquidaciones bancarias.") unless importe_key == importe_esperado
+      if evento == 'revaluacion_bancaria_fx'
+        errors.add(:ambito, 'debe ser documento para revaluaciones bancarias.') unless ambito == 'documento'
+        errors.add(:importe_key, 'debe ser ganancia_revaluacion_fx o perdida_revaluacion_fx.') unless %w[ganancia_revaluacion_fx perdida_revaluacion_fx].include?(importe_key)
+      else
+        errors.add(:ambito, 'debe ser documento/pago para liquidaciones bancarias.') unless ambitos_validos_banco.include?(ambito)
+        errors.add(:importe_key, "debe ser #{importe_esperado} para liquidaciones bancarias.") unless importe_key == importe_esperado
+      end
       errors.add(:cuenta_contable, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if configuracion_entidad_cuenta_id.present?
     when 'cuenta_politica_fx'
       permitido = %w[recibo_ingreso pago_suplidor_fx].include?(plantilla_asiento_automatico&.key) && ambito == 'documento' &&
         %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s) && importe_key == 'ganancia_perdida_realizada'
+      permitido ||= plantilla_asiento_automatico&.key == 'revaluacion_bancaria_fx' && ambito == 'documento' &&
+        ((selector_key == 'ganancia_no_realizada_fx' && importe_key == 'ganancia_revaluacion_fx') ||
+          (selector_key == 'perdida_no_realizada_fx' && importe_key == 'perdida_revaluacion_fx'))
       errors.add(:selector_key, 'debe identificar ganancia_realizada o perdida_realizada del snapshot de política.') unless permitido
       errors.add(:lado, 'debe ser crédito para ganancia y débito para pérdida.') if
         (selector_key == 'ganancia_realizada' && lado != 'credito') || (selector_key == 'perdida_realizada' && lado != 'debito')
       errors.add(:omitir_si_cero, 'debe omitirse cuando no corresponda ganancia o pérdida.') unless omitir_si_cero == true
+      errors.add(:lado, 'debe ser crédito para ganancia y débito para pérdida no realizada.') if
+        (selector_key == 'ganancia_no_realizada_fx' && lado != 'credito') || (selector_key == 'perdida_no_realizada_fx' && lado != 'debito')
       errors.add(:cuenta_contable, 'se resuelve desde la política FX inmutable.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para la política FX.') if configuracion_entidad_cuenta_id.present?
     end

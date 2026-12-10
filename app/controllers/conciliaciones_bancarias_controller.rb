@@ -47,7 +47,7 @@ class ConciliacionesBancariasController < ApplicationController
   end
 
   def close
-    data = servicio.cerrar!(id: params[:id], actor: current_user)
+    data = servicio.cerrar!(id: params[:id], actor: current_user, tasa_cierre: params[:tasa_cierre])
     render json: { data: data, msg: ['Conciliación bancaria cerrada y balanceada.'] }, status: :ok
   rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, PeriodoFiscal::PeriodoCerradoError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
     render_error(error)
@@ -83,7 +83,7 @@ class ConciliacionesBancariasController < ApplicationController
 
   def parametros_conciliacion
     params.require(:conciliacion_bancaria).permit(:cuenta_bancaria_id, :fecha_desde, :fecha_hasta,
-      :saldo_inicial_extracto, :saldo_final_extracto).to_h.symbolize_keys
+      :saldo_inicial_extracto, :saldo_final_extracto, :tasa_apertura, :tasa_cierre).to_h.symbolize_keys
   end
 
   def parametros_partida

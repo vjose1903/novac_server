@@ -1,7 +1,7 @@
 module Contabilidad
   module AsientosAutomaticos
     class ImporteResolver
-      FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional wac_devolucion_compra valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+      FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional wac_devolucion_compra valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
       FUENTES_DERIVADAS = %w[base_neta base_bruta].freeze
       FUENTES_VALIDAS = LineaPlantillaAsientoAutomatico::FUENTES_IMPORTE_VALIDAS
 
@@ -19,7 +19,8 @@ module Contabilidad
           else
             valor_hash(importes, nombre)
           end
-          nil_como_cero = omitir_si_cero && %w[itbis descuento_valor mora wac_producto_terminado wac_ingrediente diferencia_wac_debito diferencia_wac_credito].include?(nombre)
+          nil_como_cero = detalle && omitir_si_cero &&
+            %w[itbis descuento_valor mora wac_producto_terminado wac_ingrediente diferencia_wac_debito diferencia_wac_credito].include?(nombre)
           valor.nil? && nil_como_cero ? BigDecimal('0') : valor
         end
 

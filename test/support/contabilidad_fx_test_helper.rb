@@ -1,0 +1,5 @@
+ENV['RAILS_ENV'] ||= 'test'
+require_relative '../../config/environment'
+require 'active_support/test_case'
+require 'minitest/mock'
+require 'minitest/autorun'

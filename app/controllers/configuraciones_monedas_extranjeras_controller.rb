@@ -42,7 +42,8 @@ class ConfiguracionesMonedasExtranjerasController < ApplicationController
     params.require(:configuracion_moneda_extranjera).permit(
       :vigente_desde, :motivo, :factura_venta_fuente_tasa,
       recibo_ingreso: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id],
-      pago_suplidor_fx: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id]
+      pago_suplidor_fx: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id],
+      conciliacion_bancaria_fx: %i[fuente_tasa cuenta_ganancia_realizada_id cuenta_perdida_realizada_id tratamiento_apertura tratamiento_cierre politica_reversa]
     )
   end
 

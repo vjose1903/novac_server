@@ -9,6 +9,13 @@ class ConciliacionBancaria < ApplicationRecord
   belongs_to :usuario_cerrador, class_name: 'User', optional: true
   belongs_to :usuario_cancelador, class_name: 'User', optional: true
   has_many :partidas_extractos_bancarios, dependent: :restrict_with_error
+  has_one :reversion_conciliacion_bancaria, dependent: :restrict_with_error
+  belongs_to :configuracion_moneda_extranjera, optional: true
+  belongs_to :tasa_cambio_apertura, class_name: 'TasaCambio', optional: true
+  belongs_to :tasa_cambio_cierre, class_name: 'TasaCambio', optional: true
+  belongs_to :asiento_revaluacion_apertura, class_name: 'CabezaAsientoContable', optional: true
+  belongs_to :asiento_revaluacion_cierre, class_name: 'CabezaAsientoContable', optional: true
+  belongs_to :asiento_reversa_revaluacion, class_name: 'CabezaAsientoContable', optional: true
 
   ESTADOS = %w[abierta cerrada cancelada].freeze
 

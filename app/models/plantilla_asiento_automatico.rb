@@ -159,6 +159,25 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         banco.first.omitir_si_cero == false
       errores << 'La liquidación de cheque debe contener exactamente un débito a la cuenta transitoria histórica y un crédito al banco del cheque, ambos obligatorios por el total.' unless estructura_valida
     end
+    if key == 'revaluacion_bancaria_fx'
+      por_rol = lineas.group_by(&:rol_contable_semantico)
+      roles = %w[banco_ganancia_revaluacion_fx ganancia_no_realizada_fx perdida_no_realizada_fx banco_perdida_revaluacion_fx]
+      errores << 'La revaluación bancaria FX requiere exactamente cuatro roles únicos de banco, ganancia y pérdida no realizada.' unless
+        lineas.length == 4 && roles.all? { |rol| por_rol[rol]&.one? } && por_rol.keys.sort == roles.sort
+      errores << 'La plantilla de revaluación bancaria FX solo admite documento, omitir si cero y fuentes separadas para ganancia o pérdida.' if
+        lineas.any? do |linea|
+          linea.ambito != 'documento' || linea.omitir_si_cero != true ||
+            !%w[ganancia_revaluacion_fx perdida_revaluacion_fx].include?(linea.importe_key)
+        end
+      lados = {
+        'banco_ganancia_revaluacion_fx' => ['debito', 'ganancia_revaluacion_fx'],
+        'ganancia_no_realizada_fx' => ['credito', 'ganancia_revaluacion_fx'],
+        'perdida_no_realizada_fx' => ['debito', 'perdida_revaluacion_fx'],
+        'banco_perdida_revaluacion_fx' => ['credito', 'perdida_revaluacion_fx']
+      }
+      errores << 'Los roles de revaluación FX deben usar el lado y fuente de importe correspondientes.' if
+        lineas.any? { |linea| lados[linea.rol_contable_semantico] != [linea.lado, linea.importe_key] }
+    end
     if key == 'nota_credito_venta'
       roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar]
       roles_configurados = lineas.map(&:selector_key)

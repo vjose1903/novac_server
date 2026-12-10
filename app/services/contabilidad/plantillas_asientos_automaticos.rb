@@ -34,6 +34,12 @@ module Contabilidad
         descripcion: 'Borrador de preparación, sin cuentas predeterminadas. Configure el débito a CxP histórica, el crédito al banco FX y las líneas de ganancia y pérdida realizadas; ambas se omiten del asiento cuando su importe es cero. No se puede publicar ni ejecutar hasta completar writer, snapshots, reversa y gate.'
       },
       {
+        key: 'revaluacion_bancaria_fx',
+        version: 1,
+        nombre: 'Revaluación por conciliación bancaria FX',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure los cuatro roles de banco y diferencias cambiarias no realizadas; el cierre FX permanece bloqueado hasta que la plantilla y la política versionada estén completas.'
+      },
+      {
         key: 'liquidacion_suplidor_cheque',
         version: 1,
         nombre: 'Liquidación de cheque pendiente a suplidor',

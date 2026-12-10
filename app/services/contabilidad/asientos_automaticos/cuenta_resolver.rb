@@ -71,6 +71,8 @@ module Contabilidad
       end
 
       def resolver_cuenta_bancaria(linea, contexto)
+        return resolver_cuenta_bancaria_revaluacion_fx(linea, contexto) if
+          linea.plantilla_asiento_automatico&.key == 'revaluacion_bancaria_fx'
         return resolver_cuenta_bancaria_recibo_fx(linea, contexto) if
           linea.plantilla_asiento_automatico&.key == 'recibo_ingreso' && linea.selector_key == 'banco_recibo_fx'
         return resolver_cuenta_bancaria_pago_suplidor_fx(linea, contexto) if
@@ -242,6 +244,26 @@ module Contabilidad
       end
 
       def resolver_cuenta_politica_fx(linea, contexto)
+        if linea.plantilla_asiento_automatico&.key == 'revaluacion_bancaria_fx'
+          conciliacion = contexto[:conciliacion_bancaria] || contexto['conciliacion_bancaria']
+          politica = contexto[:politica_moneda_extranjera] || contexto['politica_moneda_extranjera']
+          configuracion = politica&.configuracion_moneda_extranjera
+          unless conciliacion.is_a?(ConciliacionBancaria) && conciliacion.persisted? &&
+              politica.is_a?(PoliticaMonedaExtranjera) && politica.persisted? &&
+              politica.evento_key == 'conciliacion_bancaria_fx' && configuracion&.publicada_at.present? &&
+              configuracion.id.to_s == conciliacion.configuracion_moneda_extranjera_id.to_s
+            raise CuentaNoResueltaError, 'La plantilla de revaluación requiere la política FX versionada del extracto.'
+          end
+          cuenta = case linea.selector_key.to_s
+          when 'ganancia_no_realizada_fx' then politica.cuenta_ganancia_realizada
+          when 'perdida_no_realizada_fx' then politica.cuenta_perdida_realizada
+          end
+          unless cuenta&.persisted? && cuenta.estado? && !cuenta.is_control && cuenta.tipo == TipoGrupo.nominal
+            raise CuentaNoResueltaError, "La política FX no tiene una cuenta nominal activa para #{linea.selector_key}."
+          end
+          return [cuenta, nil, false]
+        end
+
         recibo = contexto[:recibo] || contexto['recibo']
         pago = contexto[:pago_factura] || contexto['pago_factura']
         politica = contexto[:politica_moneda_extranjera] || contexto['politica_moneda_extranjera']
@@ -283,6 +305,22 @@ module Contabilidad
         end
         cuenta = banco.cuenta_contable
         validar_cuenta_bancaria_activo!(cuenta, 'La cuenta contable del tender FX')
+        [cuenta, nil, false]
+      end
+
+      def resolver_cuenta_bancaria_revaluacion_fx(linea, contexto)
+        conciliacion = contexto[:conciliacion_bancaria] || contexto['conciliacion_bancaria']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        unless %w[banco_ganancia_revaluacion_fx banco_perdida_revaluacion_fx].include?(linea.rol_contable_semantico) &&
+            linea.selector_key == 'banco_revaluacion_fx' && conciliacion.is_a?(ConciliacionBancaria) &&
+            conciliacion.persisted? && banco.is_a?(CuentaBancaria) && banco.persisted? &&
+            conciliacion.cuenta_bancaria_id == banco.id && banco.divisa_id == conciliacion.divisa_id &&
+            banco.divisa&.estado? && !banco.divisa.is_principal &&
+            conciliacion.configuracion_moneda_extranjera&.publicada_at.present?
+          raise CuentaNoResueltaError, 'La revaluación requiere el banco y la divisa snapshot de la conciliación.'
+        end
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, 'La cuenta contable de la revaluación FX')
         [cuenta, nil, false]
       end
 

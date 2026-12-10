@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_10_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -817,14 +817,35 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
     t.string "motivo_cancelacion", limit: 500
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "configuracion_moneda_extranjera_id"
+    t.decimal "tasa_apertura_snapshot", precision: 20, scale: 10
+    t.decimal "tasa_cierre_snapshot", precision: 20, scale: 10
+    t.bigint "tasa_cambio_apertura_id"
+    t.bigint "tasa_cambio_cierre_id"
+    t.date "fecha_tasa_apertura"
+    t.date "fecha_tasa_cierre"
+    t.string "fuente_tasa_snapshot", limit: 40
+    t.decimal "saldo_inicial_funcional_snapshot", precision: 20, scale: 6
+    t.decimal "saldo_final_funcional_snapshot", precision: 20, scale: 6
+    t.bigint "asiento_revaluacion_apertura_id"
+    t.bigint "asiento_revaluacion_cierre_id"
+    t.bigint "asiento_reversa_revaluacion_id"
+    t.index ["asiento_revaluacion_apertura_id"], name: "idx_on_asiento_revaluacion_apertura_id_cf59ca9e71"
+    t.index ["asiento_revaluacion_cierre_id"], name: "idx_on_asiento_revaluacion_cierre_id_c18a583264"
+    t.index ["asiento_reversa_revaluacion_id"], name: "idx_on_asiento_reversa_revaluacion_id_1cc9a4dba2"
+    t.index ["configuracion_moneda_extranjera_id"], name: "idx_on_configuracion_moneda_extranjera_id_c7874c0d16"
     t.index ["cuenta_bancaria_id", "fecha_desde", "fecha_hasta"], name: "idx_conciliaciones_bancarias_rango"
     t.index ["cuenta_bancaria_id"], name: "idx_conciliaciones_bancarias_una_abierta", unique: true, where: "((estado)::text = 'abierta'::text)"
     t.index ["cuenta_contable_id"], name: "index_conciliaciones_bancarias_on_cuenta_contable_id"
     t.index ["divisa_id"], name: "index_conciliaciones_bancarias_on_divisa_id"
     t.index ["periodo_fiscal_id"], name: "index_conciliaciones_bancarias_on_periodo_fiscal_id"
+    t.index ["tasa_cambio_apertura_id"], name: "index_conciliaciones_bancarias_on_tasa_cambio_apertura_id"
+    t.index ["tasa_cambio_cierre_id"], name: "index_conciliaciones_bancarias_on_tasa_cambio_cierre_id"
     t.index ["usuario_cancelador_id"], name: "index_conciliaciones_bancarias_on_usuario_cancelador_id"
     t.index ["usuario_cerrador_id"], name: "index_conciliaciones_bancarias_on_usuario_cerrador_id"
     t.index ["usuario_creador_id"], name: "index_conciliaciones_bancarias_on_usuario_creador_id"
+    t.check_constraint "configuracion_moneda_extranjera_id IS NULL OR estado::text <> 'cerrada'::text OR tasa_cierre_snapshot > 0::numeric AND fecha_tasa_cierre IS NOT NULL AND saldo_final_funcional_snapshot IS NOT NULL AND (tasa_cambio_cierre_id IS NOT NULL OR fuente_tasa_snapshot::text = 'captura_manual'::text)", name: "chk_conciliacion_fx_cierre_snapshot"
+    t.check_constraint "divisa_id IS NOT NULL AND configuracion_moneda_extranjera_id IS NULL AND fuente_tasa_snapshot IS NULL AND tasa_apertura_snapshot IS NULL AND tasa_cierre_snapshot IS NULL AND tasa_cambio_apertura_id IS NULL AND tasa_cambio_cierre_id IS NULL AND fecha_tasa_apertura IS NULL AND fecha_tasa_cierre IS NULL AND saldo_inicial_funcional_snapshot IS NULL AND saldo_final_funcional_snapshot IS NULL AND asiento_revaluacion_apertura_id IS NULL AND asiento_revaluacion_cierre_id IS NULL AND asiento_reversa_revaluacion_id IS NULL OR configuracion_moneda_extranjera_id IS NOT NULL AND (fuente_tasa_snapshot::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying]::text[])) AND tasa_apertura_snapshot > 0::numeric AND fecha_tasa_apertura IS NOT NULL AND saldo_inicial_funcional_snapshot IS NOT NULL AND (tasa_cambio_apertura_id IS NOT NULL OR fuente_tasa_snapshot::text = 'captura_manual'::text)", name: "chk_conciliacion_fx_apertura_snapshot"
     t.check_constraint "estado::text = 'abierta'::text AND saldo_libro_inicial IS NULL AND saldo_libro_final IS NULL AND movimientos_gl_transito IS NULL AND saldo_banco_ajustado IS NULL AND diferencia_cierre IS NULL OR estado::text = 'cerrada'::text AND saldo_libro_inicial IS NOT NULL AND saldo_libro_final IS NOT NULL AND movimientos_gl_transito IS NOT NULL AND saldo_banco_ajustado IS NOT NULL AND diferencia_cierre IS NOT NULL OR estado::text = 'cancelada'::text AND saldo_libro_inicial IS NULL AND saldo_libro_final IS NULL AND movimientos_gl_transito IS NULL AND saldo_banco_ajustado IS NULL AND diferencia_cierre IS NULL", name: "chk_conciliaciones_bancarias_snapshots_cierre"
     t.check_constraint "estado::text = 'abierta'::text AND usuario_cerrador_id IS NULL AND cerrada_at IS NULL AND usuario_cancelador_id IS NULL AND cancelada_at IS NULL AND motivo_cancelacion IS NULL OR estado::text = 'cerrada'::text AND usuario_cerrador_id IS NOT NULL AND cerrada_at IS NOT NULL AND usuario_cancelador_id IS NULL AND cancelada_at IS NULL AND motivo_cancelacion IS NULL OR estado::text = 'cancelada'::text AND usuario_cerrador_id IS NULL AND cerrada_at IS NULL AND usuario_cancelador_id IS NOT NULL AND cancelada_at IS NOT NULL AND motivo_cancelacion IS NOT NULL AND length(btrim(motivo_cancelacion::text)) > 0", name: "chk_conciliaciones_bancarias_cierre"
     t.check_constraint "estado::text = ANY (ARRAY['abierta'::character varying, 'cerrada'::character varying, 'cancelada'::character varying]::text[])", name: "chk_conciliaciones_bancarias_estado"
@@ -844,6 +865,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
     t.datetime "desvinculado_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "divisa_id_snapshot"
+    t.string "divisa_codigo_snapshot", limit: 20
+    t.decimal "monto_divisa_snapshot", precision: 20, scale: 6
+    t.decimal "tasa_snapshot", precision: 20, scale: 10
     t.index ["detalle_asiento_contable_id"], name: "idx_conciliacion_match_detalle_activo", unique: true, where: "(desvinculado_at IS NULL)"
     t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_historial_partida"
     t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_partida_activa", unique: true, where: "(desvinculado_at IS NULL)"
@@ -2590,11 +2615,14 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
     t.datetime "updated_at", null: false
     t.bigint "cuenta_ganancia_realizada_id"
     t.bigint "cuenta_perdida_realizada_id"
+    t.string "tratamiento_apertura", limit: 40
+    t.string "tratamiento_cierre", limit: 40
+    t.string "politica_reversa", limit: 40
     t.index ["configuracion_moneda_extranjera_id", "evento_key"], name: "idx_politica_moneda_extranjera_evento", unique: true
     t.index ["configuracion_moneda_extranjera_id"], name: "idx_on_configuracion_moneda_extranjera_id_e36b7fde2b"
     t.index ["cuenta_ganancia_realizada_id"], name: "idx_on_cuenta_ganancia_realizada_id_3dea76b975"
     t.index ["cuenta_perdida_realizada_id"], name: "idx_on_cuenta_perdida_realizada_id_9977840620"
-    t.check_constraint "(evento_key::text = ANY (ARRAY['factura_venta'::character varying, 'recibo_ingreso'::character varying, 'pago_suplidor_fx'::character varying]::text[])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying]::text[])) AND (evento_key::text = 'factura_venta'::text AND cuenta_ganancia_realizada_id IS NULL AND cuenta_perdida_realizada_id IS NULL OR (evento_key::text = ANY (ARRAY['recibo_ingreso'::character varying, 'pago_suplidor_fx'::character varying]::text[])) AND cuenta_ganancia_realizada_id IS NOT NULL AND cuenta_perdida_realizada_id IS NOT NULL AND cuenta_ganancia_realizada_id <> cuenta_perdida_realizada_id)", name: "politica_moneda_extranjera_valida"
+    t.check_constraint "(evento_key::text = ANY (ARRAY['factura_venta'::character varying, 'recibo_ingreso'::character varying, 'pago_suplidor_fx'::character varying, 'conciliacion_bancaria_fx'::character varying]::text[])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying]::text[])) AND (evento_key::text = 'factura_venta'::text AND cuenta_ganancia_realizada_id IS NULL AND cuenta_perdida_realizada_id IS NULL AND tratamiento_apertura IS NULL AND tratamiento_cierre IS NULL AND politica_reversa IS NULL OR (evento_key::text = ANY (ARRAY['recibo_ingreso'::character varying, 'pago_suplidor_fx'::character varying]::text[])) AND cuenta_ganancia_realizada_id IS NOT NULL AND cuenta_perdida_realizada_id IS NOT NULL AND cuenta_ganancia_realizada_id <> cuenta_perdida_realizada_id AND tratamiento_apertura IS NULL AND tratamiento_cierre IS NULL AND politica_reversa IS NULL OR evento_key::text = 'conciliacion_bancaria_fx'::text AND cuenta_ganancia_realizada_id IS NOT NULL AND cuenta_perdida_realizada_id IS NOT NULL AND cuenta_ganancia_realizada_id <> cuenta_perdida_realizada_id AND (tratamiento_apertura::text = ANY (ARRAY['conservar_libro'::character varying, 'revaluar_apertura'::character varying]::text[])) AND (tratamiento_cierre::text = ANY (ARRAY['bloquear_diferencia'::character varying, 'ajustar_diferencia'::character varying]::text[])) AND (politica_reversa::text = ANY (ARRAY['sin_reversa'::character varying, 'primer_dia_siguiente_periodo'::character varying]::text[])))", name: "politica_moneda_extranjera_valida"
   end
 
   create_table "producciones", force: :cascade do |t|
@@ -2747,6 +2775,26 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
     t.index ["cabecera_conduce_id"], name: "idx_reversiones_conduces_cabecera", unique: true
     t.index ["request_key"], name: "idx_reversiones_conduces_request_key", unique: true
     t.index ["user_id"], name: "index_reversiones_cabeceras_conduces_on_user_id"
+  end
+
+  create_table "reversiones_conciliaciones_bancarias", force: :cascade do |t|
+    t.bigint "conciliacion_bancaria_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "contabilizacion_automatica_id", null: false
+    t.bigint "cabeza_asiento_contable_id", null: false
+    t.string "request_key", limit: 128, null: false
+    t.string "request_fingerprint", limit: 64, null: false
+    t.date "fecha_efectiva", null: false
+    t.string "motivo", limit: 500, null: false
+    t.string "plantilla_key", limit: 100, null: false
+    t.integer "plantilla_version", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabeza_asiento_contable_id"], name: "idx_on_cabeza_asiento_contable_id_00b445498d"
+    t.index ["conciliacion_bancaria_id"], name: "idx_on_conciliacion_bancaria_id_ff660248a0", unique: true
+    t.index ["contabilizacion_automatica_id"], name: "idx_on_contabilizacion_automatica_id_6eaafc7b1e"
+    t.index ["request_key"], name: "idx_reversion_conciliacion_request_key", unique: true
+    t.index ["user_id"], name: "index_reversiones_conciliaciones_bancarias_on_user_id"
   end
 
   create_table "reversiones_liquidaciones_contables_cheques", force: :cascade do |t|
@@ -3335,14 +3383,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
   add_foreign_key "clientes", "municipios"
   add_foreign_key "commertial_approval_receptions", "cabecera_facturas"
   add_foreign_key "commertial_approval_receptions", "suplidores"
+  add_foreign_key "conciliaciones_bancarias", "cabezas_asientos_contables", column: "asiento_revaluacion_apertura_id", on_delete: :restrict
+  add_foreign_key "conciliaciones_bancarias", "cabezas_asientos_contables", column: "asiento_revaluacion_cierre_id", on_delete: :restrict
+  add_foreign_key "conciliaciones_bancarias", "cabezas_asientos_contables", column: "asiento_reversa_revaluacion_id", on_delete: :restrict
+  add_foreign_key "conciliaciones_bancarias", "configuraciones_monedas_extranjeras", column: "configuracion_moneda_extranjera_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "cuentas_bancarias", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "cuentas_contables", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "divisas", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "periodos_fiscales", on_delete: :restrict
+  add_foreign_key "conciliaciones_bancarias", "tasas_de_cambio", column: "tasa_cambio_apertura_id", on_delete: :restrict
+  add_foreign_key "conciliaciones_bancarias", "tasas_de_cambio", column: "tasa_cambio_cierre_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "users", column: "usuario_cancelador_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "users", column: "usuario_cerrador_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias", "users", column: "usuario_creador_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias_matches", "detalles_asientos_contables", on_delete: :restrict
+  add_foreign_key "conciliaciones_bancarias_matches", "divisas", column: "divisa_id_snapshot", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias_matches", "partidas_extractos_bancarios", column: "partida_extracto_bancario_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias_matches", "users", column: "usuario_desvinculador_id", on_delete: :restrict
   add_foreign_key "conciliaciones_bancarias_matches", "users", column: "usuario_id", on_delete: :restrict
@@ -3589,6 +3644,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_150000) do
   add_foreign_key "reversiones_asignaciones_regularizacion_faltantes", "users"
   add_foreign_key "reversiones_cabeceras_conduces", "cabecera_conduces"
   add_foreign_key "reversiones_cabeceras_conduces", "users"
+  add_foreign_key "reversiones_conciliaciones_bancarias", "cabezas_asientos_contables", on_delete: :restrict
+  add_foreign_key "reversiones_conciliaciones_bancarias", "conciliaciones_bancarias", column: "conciliacion_bancaria_id", on_delete: :restrict
+  add_foreign_key "reversiones_conciliaciones_bancarias", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
+  add_foreign_key "reversiones_conciliaciones_bancarias", "users", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_contables_cheques", "cabezas_asientos_contables", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_contables_cheques", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_contables_cheques", "liquidaciones_contables_cheques", column: "liquidacion_contable_cheque_id", on_delete: :restrict
