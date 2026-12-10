@@ -1,4 +1,5 @@
 class Suplidor < ApplicationRecord
+  has_many :notas_credito_compras, dependent: :restrict_with_error
   belongs_to  :divisa, optional: true
 
   has_many    :documentos_de_identidad,    :as => :origen,         dependent: :destroy, class_name: "DocumentoDeIdentidad"

@@ -1,0 +1,119 @@
+class NotasCreditoComprasController < ApplicationController
+  CAMPOS_CONTROLADOS_POR_SERVIDOR = %i[
+    id created_at updated_at
+    estado estado_captura estado_contable contabilizada contabilizada_at
+    cabeza_asiento_contable_id contabilizacion_automatica_id balance subledger afecta_saldo
+    importe_funcional_estimado tasa_factura_snapshot divisa_id tasa_cambio_id divisa_codigo_snapshot
+    request_fingerprint user_id registrado_por_id disposicion_local
+  ].freeze
+
+  before_action :authorize_action!
+
+  def index
+    notas = NotaCreditoCompra.includes(:cabecera_factura, :suplidor, :user, :disposicion_local).order(fecha_equivalente: :desc, id: :desc)
+    notas = notas.where(cabecera_factura_id: params[:cabecera_factura_id]) if params[:cabecera_factura_id].present?
+    notas = notas.where(suplidor_id: params[:suplidor_id]) if params[:suplidor_id].present?
+    render json: { data: notas.map { |nota| serializar(nota) }, msg: [] }, status: :ok
+  end
+
+  def create
+    body = params.require(:nota_credito_compra)
+    if CAMPOS_CONTROLADOS_POR_SERVIDOR.any? { |campo| body.key?(campo) }
+      return render json: { data: nil, msg: ['La API de recepción no permite asignar estados, snapshots contables ni modificar saldos; esos campos los calcula el servidor.'] }, status: :unprocessable_entity
+    end
+
+    atributos = body.permit(:idempotency_key, :cabecera_factura_id, :suplidor_id, :numero_documento,
+      :tipo_documento, :fecha_documento, :fecha_equivalente, :importe_divisa, :descripcion)
+    nota = Contabilidad::RegistrarNotaCreditoCompra.call(params: atributos, actor: current_user)
+    mensaje = if nota.dispuesta?
+      nota.tipo_documento == 'electronico' ?
+        'La captura ya fue marcada como no aplicable localmente. Esto no anula el documento electrónico externo.' :
+        'La captura ya fue marcada como no aplicable localmente; no se anuló el documento del suplidor.'
+    else
+      'Nota recibida y registrada como pendiente de contabilizar; no afecta saldo ni subledger.'
+    end
+    render json: { data: serializar(nota), msg: [mensaje] }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::RegistrarNotaCreditoCompra::Error,
+    ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    status = error.is_a?(ActionController::ParameterMissing) ? :bad_request : :unprocessable_entity
+    mensajes = error.is_a?(ActiveRecord::RecordInvalid) ? error.record.errors.full_messages : [error.message]
+    render json: { data: nil, msg: mensajes }, status: status
+  end
+
+  def disponer
+    body = params.require(:disposicion)
+    atributos = body.permit(:request_key, :fecha_disposicion, :motivo)
+    disposicion = Contabilidad::DisponerNotaCreditoCompra.call(
+      nota_id: params[:id], params: atributos, actor: current_user
+    )
+    nota = disposicion.nota_credito_compra
+    nota.association(:disposicion_local).reset
+    render json: {
+      data: serializar(nota),
+      msg: [nota.tipo_documento == 'electronico' ?
+        'La captura se marcó como no aplicable localmente. Esto no anula el documento electrónico externo.' :
+        'La captura se marcó como no aplicable localmente; no se anuló el documento del suplidor.']
+    }, status: :ok
+  rescue ActionController::ParameterMissing, Contabilidad::DisponerNotaCreditoCompra::Error,
+    ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
+    status = error.is_a?(ActionController::ParameterMissing) ? :bad_request : :unprocessable_entity
+    mensajes = error.is_a?(ActiveRecord::RecordInvalid) ? error.record.errors.full_messages : [error.message]
+    render json: { data: nil, msg: mensajes }, status: status
+  end
+
+  private
+
+  def authorize_action!
+    unless current_user
+      render json: { data: nil, msg: ['Para registrar o consultar notas de crédito de compra debe iniciar sesión.'] }, status: :unauthorized
+      return
+    end
+    unless system_has_contabilidad == true
+      render json: { data: nil, msg: ['El registro de notas de crédito de compra requiere contabilidad activa.'] }, status: :conflict
+      return
+    end
+
+    accion = { 'index' => 'read_all', 'create' => 'create', 'disponer' => 'disponer' }.fetch(action_name)
+    autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'notas_credito_compras' }, acciones: { descripcion: accion }).exists?
+    return if autorizado
+
+    render json: { data: nil, msg: ['No tiene permiso para consultar o registrar notas de crédito de compra.'] }, status: :forbidden
+  end
+
+  def serializar(nota)
+    data = {
+      id: nota.id,
+      cabecera_factura_id: nota.cabecera_factura_id,
+      suplidor_id: nota.suplidor_id,
+      numero_documento: nota.numero_documento,
+      tipo_documento: nota.tipo_documento,
+      fecha_documento: nota.fecha_documento,
+      fecha_equivalente: nota.fecha_equivalente,
+      divisa_id: nota.divisa_id,
+      divisa_codigo_snapshot: nota.divisa_codigo_snapshot,
+      importe_divisa: nota.importe_divisa,
+      tasa_factura_snapshot: nota.tasa_factura_snapshot,
+      importe_funcional_estimado: nota.importe_funcional_estimado,
+      descripcion: nota.descripcion,
+      estado_captura: nota.dispuesta? ? 'no_aplicar_localmente' : 'activa',
+      estado_contable: nota.dispuesta? ? 'no_aplicar_localmente' : 'pendiente_contabilizar',
+      contabilizada: false,
+      afecta_saldo: false,
+      registrado_por_id: nota.user_id,
+      factura: { id: nota.cabecera_factura_id, secuencia: nota.cabecera_factura.numero_factura,
+        numero_factura: nota.cabecera_factura.numero_factura },
+      suplidor: { id: nota.suplidor_id, nombre: nota.suplidor.nombre }
+    }
+    if nota.dispuesta?
+      data[:disposicion_local] = {
+        fecha: nota.disposicion_local.fecha_disposicion,
+        motivo: nota.disposicion_local.motivo,
+        user_id: nota.disposicion_local.user_id,
+        request_key: nota.disposicion_local.request_key,
+        anula_documento_externo: false
+      }
+    end
+    data
+  end
+end

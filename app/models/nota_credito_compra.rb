@@ -1,0 +1,64 @@
+class NotaCreditoCompra < ApplicationRecord
+  self.table_name = 'notas_credito_compras'
+
+  ESTADOS = %w[pendiente_contabilizar].freeze
+  TIPOS_DOCUMENTO = %w[regular electronico].freeze
+
+  belongs_to :cabecera_factura
+  belongs_to :suplidor
+  belongs_to :user
+  belongs_to :divisa
+  belongs_to :tasa_cambio, class_name: 'TasaCambio'
+  has_one :reserva_documento, class_name: 'NotaCreditoCompraReservaDocumento', foreign_key: :nota_credito_compra_id,
+    dependent: :restrict_with_error
+  has_one :disposicion_local, class_name: 'DisposicionNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
+    dependent: :restrict_with_error
+
+  scope :no_dispuestas, -> { where.not(id: DisposicionNotaCreditoCompra.select(:nota_credito_compra_id)) }
+
+  validates :numero_documento, :divisa_codigo_snapshot, :idempotency_key, :request_fingerprint,
+    :fecha_documento, :fecha_equivalente, presence: true
+  validates :numero_documento, length: { maximum: 100 }
+  validates :descripcion, length: { maximum: 2000 }, allow_nil: true
+  validates :idempotency_key, uniqueness: true
+  validates :tipo_documento, inclusion: { in: TIPOS_DOCUMENTO }
+  validates :estado, inclusion: { in: ESTADOS }
+  validates :importe_divisa, :tasa_factura_snapshot, :importe_funcional_estimado,
+    numericality: { greater_than: 0 }
+  validate :validar_origen_compra
+  before_update :rechazar_cambios
+  before_destroy :rechazar_eliminacion
+
+  def contabilizada?
+    false
+  end
+
+  def anulable?
+    false
+  end
+
+  def dispuesta?
+    disposicion_local.present?
+  end
+
+  private
+
+  def validar_origen_compra
+    return unless cabecera_factura && suplidor
+
+    errors.add(:cabecera_factura, 'debe ser una factura de compra activa del suplidor seleccionado.') unless
+      cabecera_factura.tipo.to_s.casecmp('compra').zero? && cabecera_factura.estado? && cabecera_factura.suplidor_id == suplidor_id
+    errors.add(:suplidor, 'debe estar activo.') unless suplidor.estado?
+    errors.add(:divisa, 'debe coincidir con la divisa de la factura de compra.') unless cabecera_factura.divisa_id == divisa_id
+  end
+
+  def rechazar_cambios
+    errors.add(:base, 'La nota de crédito recibida es inmutable; registre una nota correctiva si corresponde.')
+    throw(:abort)
+  end
+
+  def rechazar_eliminacion
+    errors.add(:base, 'La nota de crédito recibida es inmutable y no se puede eliminar.')
+    throw(:abort)
+  end
+end

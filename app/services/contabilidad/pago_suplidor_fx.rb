@@ -279,6 +279,10 @@ module Contabilidad
     end
 
     def bloquear_nota_credito!(factura_id)
+      if NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: factura_id, estado: 'pendiente_contabilizar').exists?
+        raise Error, 'La factura tiene una nota de crédito de compra pendiente de contabilizar; el pago FX continúa bloqueado.'
+      end
+
       credit_ids = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact
       pendientes = Nota.respond_to?(:credit_note_pending_ids) ? Nota.credit_note_pending_ids : []
       aplicacion = FacturaAplicada.joins(:nota).where(cabecera_factura_id: factura_id, notas: { tipo_factura_id: credit_ids })

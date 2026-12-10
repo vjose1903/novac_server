@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_10_100000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_10_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1508,6 +1508,22 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_100000) do
     t.datetime "dgii_queue_drained_at"
   end
 
+  create_table "disposiciones_notas_credito_compras", force: :cascade do |t|
+    t.bigint "nota_credito_compra_id", null: false
+    t.bigint "user_id", null: false
+    t.string "request_key", limit: 128, null: false
+    t.string "request_fingerprint", limit: 64, null: false
+    t.date "fecha_disposicion", null: false
+    t.text "motivo", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["nota_credito_compra_id"], name: "idx_disposiciones_ncc_nota_unica", unique: true
+    t.index ["nota_credito_compra_id"], name: "idx_on_nota_credito_compra_id_4e54e3712b"
+    t.index ["request_key"], name: "idx_disposiciones_ncc_request_key", unique: true
+    t.index ["user_id"], name: "index_disposiciones_notas_credito_compras_on_user_id"
+    t.check_constraint "length(TRIM(BOTH FROM motivo)) > 0 AND length(TRIM(BOTH FROM request_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) = 64", name: "disposicion_ncc_auditoria_valida"
+  end
+
   create_table "distribuciones_tenders_aplicaciones_divisas", force: :cascade do |t|
     t.bigint "recibos_ingreso_id", null: false
     t.bigint "tender_recibo_divisa_id", null: false
@@ -2213,6 +2229,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_100000) do
     t.string "identificador"
   end
 
+  create_table "nota_credito_compra_reservas_documentos", force: :cascade do |t|
+    t.bigint "nota_credito_compra_id", null: false
+    t.bigint "suplidor_id", null: false
+    t.string "numero_documento", limit: 100, null: false
+    t.string "numero_documento_normalizado", limit: 100, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["nota_credito_compra_id"], name: "idx_ncc_reservas_nota_unica", unique: true
+    t.index ["nota_credito_compra_id"], name: "idx_on_nota_credito_compra_id_457d7b4db9"
+    t.index ["suplidor_id", "numero_documento_normalizado"], name: "idx_ncc_reservas_documento_activo", unique: true
+    t.index ["suplidor_id"], name: "index_nota_credito_compra_reservas_documentos_on_suplidor_id"
+  end
+
   create_table "notas", force: :cascade do |t|
     t.bigint "cliente_id"
     t.bigint "user_id", null: false
@@ -2251,6 +2280,36 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_100000) do
     t.index ["cliente_id"], name: "index_notas_on_cliente_id"
     t.index ["tipo_factura_id"], name: "index_notas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_notas_on_user_id"
+  end
+
+  create_table "notas_credito_compras", force: :cascade do |t|
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "suplidor_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "tasa_cambio_id", null: false
+    t.string "numero_documento", limit: 100, null: false
+    t.string "tipo_documento", limit: 20, null: false
+    t.string "divisa_codigo_snapshot", limit: 30, null: false
+    t.string "estado", limit: 40, default: "pendiente_contabilizar", null: false
+    t.string "idempotency_key", limit: 128, null: false
+    t.string "request_fingerprint", limit: 64, null: false
+    t.date "fecha_documento", null: false
+    t.date "fecha_equivalente", null: false
+    t.decimal "importe_divisa", precision: 20, scale: 6, null: false
+    t.decimal "tasa_factura_snapshot", precision: 20, scale: 10, null: false
+    t.decimal "importe_funcional_estimado", precision: 20, scale: 6, null: false
+    t.text "descripcion"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id", "fecha_equivalente"], name: "idx_notas_credito_compras_factura_fecha"
+    t.index ["cabecera_factura_id"], name: "index_notas_credito_compras_on_cabecera_factura_id"
+    t.index ["divisa_id"], name: "index_notas_credito_compras_on_divisa_id"
+    t.index ["idempotency_key"], name: "idx_notas_credito_compras_idempotencia", unique: true
+    t.index ["suplidor_id"], name: "index_notas_credito_compras_on_suplidor_id"
+    t.index ["tasa_cambio_id"], name: "index_notas_credito_compras_on_tasa_cambio_id"
+    t.index ["user_id"], name: "index_notas_credito_compras_on_user_id"
+    t.check_constraint "(tipo_documento::text = ANY (ARRAY['regular'::character varying, 'electronico'::character varying]::text[])) AND estado::text = 'pendiente_contabilizar'::text AND importe_divisa > 0::numeric AND tasa_factura_snapshot > 0::numeric AND importe_funcional_estimado > 0::numeric AND length(TRIM(BOTH FROM numero_documento)) > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) = 64", name: "nota_credito_compra_snapshot_pendiente_valido"
   end
 
   create_table "origenes_configuracion_liquidaciones_depositos", force: :cascade do |t|
@@ -3280,6 +3339,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_100000) do
   add_foreign_key "detalles_produccion_ingredientes", "articulos"
   add_foreign_key "detalles_produccion_ingredientes", "detalles_produccion"
   add_foreign_key "dgii_send_job_attempts", "dgii_send_jobs"
+  add_foreign_key "disposiciones_notas_credito_compras", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
+  add_foreign_key "disposiciones_notas_credito_compras", "users", on_delete: :restrict
   add_foreign_key "distribuciones_tenders_aplicaciones_divisas", "aplicaciones_recibo_divisas", column: "aplicacion_recibo_divisa_id", on_delete: :restrict
   add_foreign_key "distribuciones_tenders_aplicaciones_divisas", "recibos_ingresos", on_delete: :restrict
   add_foreign_key "distribuciones_tenders_aplicaciones_divisas", "tenders_recibo_divisas", column: "tender_recibo_divisa_id", on_delete: :restrict
@@ -3385,10 +3446,17 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_10_100000) do
   add_foreign_key "movimientos_viaje", "users"
   add_foreign_key "movimientos_viaje", "vehiculos"
   add_foreign_key "municipios", "provincias"
+  add_foreign_key "nota_credito_compra_reservas_documentos", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
+  add_foreign_key "nota_credito_compra_reservas_documentos", "suplidores", on_delete: :restrict
   add_foreign_key "notas", "clientes"
   add_foreign_key "notas", "tipo_facturas"
   add_foreign_key "notas", "users"
   add_foreign_key "notas", "users", column: "anulada_por_id"
+  add_foreign_key "notas_credito_compras", "cabecera_facturas", on_delete: :restrict
+  add_foreign_key "notas_credito_compras", "divisas", on_delete: :restrict
+  add_foreign_key "notas_credito_compras", "suplidores", on_delete: :restrict
+  add_foreign_key "notas_credito_compras", "tasas_de_cambio", on_delete: :restrict
+  add_foreign_key "notas_credito_compras", "users", on_delete: :restrict
   add_foreign_key "origenes_configuracion_liquidaciones_depositos", "configuraciones_liquidaciones_depositos", column: "configuracion_liquidacion_deposito_id", on_delete: :restrict
   add_foreign_key "origenes_configuracion_liquidaciones_depositos", "cuentas_contables", on_delete: :restrict
   add_foreign_key "pago_factura_detalles", "cabecera_facturas"

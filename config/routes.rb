@@ -275,6 +275,12 @@ Rails.application.routes.draw do
     end
   end
 
+  resources :notas_credito_compras, only: [:index, :create] do
+    member do
+      post :disponer
+    end
+  end
+
   resources :cabecera_facturas do
     collection do
       # cabecera facturas
