@@ -37,13 +37,14 @@ class CreateInventoryShortfallSubledger < ActiveRecord::Migration[7.2]
       where: "tipo = 'faltante'", name: 'idx_faltante_inv_movimiento_unico'
     add_index :faltantes_inventario_valorizados, [:articulo_id, :fecha_efectiva, :id],
       name: 'idx_faltantes_inv_val_art_fecha'
-    add_check_constraint :faltantes_inventario_valorizados,
-      "(tipo = 'faltante' AND reversa_de_id IS NULL AND cantidad_solicitada_base > 0 AND "
-        'cantidad_cubierta_fisica_base >= 0 AND cantidad_faltante_base > 0 AND '
-        'cantidad_cubierta_fisica_base < cantidad_solicitada_base AND '
-        'cantidad_faltante_base = cantidad_solicitada_base - cantidad_cubierta_fisica_base) OR '
-        "(tipo = 'reversa' AND reversa_de_id IS NOT NULL AND cantidad_solicitada_base = 0 AND "
-        'cantidad_cubierta_fisica_base = 0 AND cantidad_faltante_base > 0)',
+    add_check_constraint :faltantes_inventario_valorizados, <<~SQL.squish,
+      (tipo = 'faltante' AND reversa_de_id IS NULL AND cantidad_solicitada_base > 0 AND
+        cantidad_cubierta_fisica_base >= 0 AND cantidad_faltante_base > 0 AND
+        cantidad_cubierta_fisica_base < cantidad_solicitada_base AND
+        cantidad_faltante_base = cantidad_solicitada_base - cantidad_cubierta_fisica_base) OR
+      (tipo = 'reversa' AND reversa_de_id IS NOT NULL AND cantidad_solicitada_base = 0 AND
+        cantidad_cubierta_fisica_base = 0 AND cantidad_faltante_base > 0)
+    SQL
       name: 'faltante_inventario_cantidades_validas'
     add_check_constraint :faltantes_inventario_valorizados,
       "tipo IN ('faltante', 'reversa')",

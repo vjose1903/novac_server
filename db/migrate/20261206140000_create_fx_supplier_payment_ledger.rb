@@ -122,7 +122,8 @@ class CreateFxSupplierPaymentLedger < ActiveRecord::Migration[7.2]
     add_reference :partidas_cuentas_pagar_divisas, :pago_factura_detalle,
       foreign_key: { on_delete: :restrict }, index: { name: 'idx_partida_cxp_fx_pago_detalle' }
     add_reference :partidas_cuentas_pagar_divisas, :aplicacion_pago_factura_divisa,
-      foreign_key: { on_delete: :restrict }, index: { name: 'idx_partida_cxp_fx_aplicacion' }
+      foreign_key: { to_table: :aplicaciones_pago_factura_divisas, on_delete: :restrict },
+      index: { name: 'idx_partida_cxp_fx_aplicacion' }
     add_reference :partidas_cuentas_pagar_divisas, :tender_pago_factura_divisa,
       foreign_key: { to_table: :tenders_pago_factura_divisas, on_delete: :restrict },
       index: { name: 'idx_partida_cxp_fx_tender' }
@@ -130,7 +131,8 @@ class CreateFxSupplierPaymentLedger < ActiveRecord::Migration[7.2]
       foreign_key: { to_table: :partidas_cuentas_pagar_divisas, on_delete: :restrict },
       index: { name: 'idx_partida_cxp_fx_origen' }
     add_reference :partidas_cuentas_pagar_divisas, :reversion_pago_factura_divisa,
-      foreign_key: { on_delete: :restrict }, index: { name: 'idx_partida_cxp_fx_reversion' }
+      foreign_key: { to_table: :reversiones_pago_factura_divisas, on_delete: :restrict },
+      index: { name: 'idx_partida_cxp_fx_reversion' }
 
     remove_check_constraint :partidas_cuentas_pagar_divisas,
       expression: "evento = 'factura' AND lado = 'credito' AND fuente_tasa = 'tasa_cambio_por_fecha' AND importe_divisa > 0 AND tasa_aplicada > 0 AND importe_funcional > 0 AND revision > 0 AND length(trim(divisa_codigo_snapshot)) > 0 AND length(trim(idempotency_key)) > 0",

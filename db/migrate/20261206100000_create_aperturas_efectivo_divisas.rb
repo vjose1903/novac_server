@@ -34,7 +34,7 @@ class CreateAperturasEfectivoDivisas < ActiveRecord::Migration[7.2]
 
     create_table :apertura_efectivo_divisa_detalles do |t|
       t.references :apertura_efectivo_divisa, null: false,
-        foreign_key: { on_delete: :restrict }
+        foreign_key: { to_table: :aperturas_efectivo_divisas, on_delete: :restrict }
       t.references :detalle_asiento_contable, null: false,
         foreign_key: { on_delete: :restrict }
       t.references :cuenta_contable, null: false,

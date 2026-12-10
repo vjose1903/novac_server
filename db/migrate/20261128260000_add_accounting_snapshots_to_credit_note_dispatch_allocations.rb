@@ -1,7 +1,7 @@
 class AddAccountingSnapshotsToCreditNoteDispatchAllocations < ActiveRecord::Migration[7.2]
   def change
     add_reference :asignaciones_despachos_notas_credito, :asignacion_conduce_factura,
-      foreign_key: { on_delete: :restrict }
+      foreign_key: { to_table: :asignaciones_conduces_facturas, on_delete: :restrict }
     add_column :asignaciones_despachos_notas_credito, :modo_cogs, :string
     add_column :asignaciones_despachos_notas_credito, :snapshot_contable_estado, :string
     add_column :asignaciones_despachos_notas_credito, :valor_wac_devuelto, :decimal, precision: 24, scale: 8

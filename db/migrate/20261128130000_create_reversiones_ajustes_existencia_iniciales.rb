@@ -1,7 +1,8 @@
 class CreateReversionesAjustesExistenciaIniciales < ActiveRecord::Migration[7.2]
   def change
     create_table :reversiones_ajustes_existencia_iniciales do |t|
-      t.references :ajuste_existencia_inicial, null: false, foreign_key: true, index: { unique: true }
+      t.references :ajuste_existencia_inicial, null: false,
+        foreign_key: { to_table: :ajustes_existencia_iniciales }, index: { unique: true }
       t.date :fecha_efectiva, null: false
       t.text :motivo, null: false
       t.string :request_key, null: false

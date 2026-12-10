@@ -19,7 +19,7 @@ class CreateCierresAnuales < ActiveRecord::Migration[7.2]
     add_index :cierres_anuales, [:periodo_fiscal_id, :request_key], unique: true, name: 'idx_cierres_anuales_periodo_request_key'
     add_index :cierres_anuales, :request_fingerprint
 
-    add_reference :cabezas_asientos_contables, :cierre_anual, foreign_key: true
+    add_reference :cabezas_asientos_contables, :cierre_anual, foreign_key: { to_table: :cierres_anuales }
     add_column :cabezas_asientos_contables, :operacion_cierre_anual, :string
     add_index :cabezas_asientos_contables, [:cierre_anual_id, :operacion_cierre_anual], name: 'idx_asientos_cierre_anual_operacion'
   end

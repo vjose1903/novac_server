@@ -15,8 +15,7 @@ class CreateClasificacionesFinancierasCuentas < ActiveRecord::Migration[7.2]
       [:cuenta_contable_id, :vigente_desde], unique: true,
       name: 'idx_clasificaciones_financieras_cuenta_vigencia'
 
-    add_check_constraint :clasificaciones_financieras_cuentas, <<~SQL.squish,
-      name: 'clasif_fin_cuenta_categoria_valida'
+    add_check_constraint :clasificaciones_financieras_cuentas, <<~SQL.squish, name: 'clasif_fin_cuenta_categoria_valida'
       (estado_resultados_categoria IS NULL OR estado_resultados_categoria IN (
         'heredar', 'ingreso', 'contraingreso', 'costo', 'contracosto', 'gasto',
         'gasto_financiero', 'otros_ingresos', 'otros_gastos'

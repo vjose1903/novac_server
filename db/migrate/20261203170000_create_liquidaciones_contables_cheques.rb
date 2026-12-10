@@ -55,7 +55,7 @@ class CreateLiquidacionesContablesCheques < ActiveRecord::Migration[7.2]
 
     create_table :reversiones_liquidaciones_contables_cheques do |t|
       t.references :liquidacion_contable_cheque, null: false,
-        foreign_key: { on_delete: :restrict }
+        foreign_key: { to_table: :liquidaciones_contables_cheques, on_delete: :restrict }
       t.string :request_key, null: false
       t.string :request_fingerprint, null: false
       t.string :motivo, null: false

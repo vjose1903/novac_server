@@ -46,7 +46,7 @@ class AddCogsAccountSnapshotsToInventoryShortfalls < ActiveRecord::Migration[7.2
          (agrupacion_costo_ventas_snapshot IN ('categoria', 'sub_categoria') AND
           cuenta_costo_ventas_categoria_type_snapshot IS NOT NULL AND cuenta_costo_ventas_categoria_id_snapshot IS NOT NULL) AND
         ((agrupacion_costo_ventas_snapshot = 'categoria' AND cuenta_costo_ventas_categoria_type_snapshot = 'TipoArticulo') OR
-         (agrupacion_costo_ventas_snapshot = 'sub_categoria' AND cuenta_costo_ventas_categoria_type_snapshot = 'SubTipoArticulo')))
+        (agrupacion_costo_ventas_snapshot = 'sub_categoria' AND cuenta_costo_ventas_categoria_type_snapshot = 'SubTipoArticulo'))))
     SQL
       name: 'faltante_cogs_account_snapshot_consistente'
   end
