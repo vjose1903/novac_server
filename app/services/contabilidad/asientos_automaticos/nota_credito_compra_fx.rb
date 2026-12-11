@@ -107,8 +107,6 @@ module Contabilidad
         unless factura&.estado? && factura.tipo.to_s.casecmp('compra').zero? && factura.divisa&.estado? && !factura.divisa.is_principal
           raise ReglaIncompletaError, ['La nota requiere una factura FX activa como origen.']
         end
-        raise ReglaIncompletaError, ['La factura ya tiene pagos; no se puede aplicar la nota FX automáticamente.'] if
-          PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id, evento: 'pago').exists?
         PeriodoFiscal.with_open_period_for!(nota.fecha_equivalente)
       end
 

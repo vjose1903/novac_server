@@ -33,12 +33,13 @@ module Contabilidad
         _contabilizacion, _asiento, detalle = posting_procesado!
         PeriodoFiscal.with_open_period_for!(@nota.fecha_equivalente)
         origen = origen_factura!
-        validar_sin_pagos!
         saldo_divisa, saldo_funcional = saldo_actual!(origen)
         importe_divisa = decimal!(@nota.importe_divisa, 'Importe de NC')
         importe_funcional = decimal!(@nota.importe_funcional_estimado, 'Importe funcional de NC')
-        raise Error, 'La NC excede el saldo extranjero abierto de la factura.' if importe_divisa > saldo_divisa
-        raise Error, 'La NC excede el valor funcional abierto de la factura.' if importe_funcional > saldo_funcional
+        validar_importe_disponible!(
+          importe_divisa: importe_divisa, importe_funcional: importe_funcional,
+          saldo_divisa: saldo_divisa, saldo_funcional: saldo_funcional
+        )
         validar_linea_cxp!(detalle, origen, importe_funcional)
 
         partida = PartidaCuentaPagarDivisa.create!(
@@ -85,11 +86,9 @@ module Contabilidad
       partidas.first
     end
 
-    def validar_sin_pagos!
-      pagos = PartidaCuentaPagarDivisa.where(cabecera_factura_id: @factura.id, evento: 'pago')
-      reversas = PartidaCuentaPagarDivisa.where(evento: 'reversa').select(:partida_origen_id)
-      raise Error, 'No se puede contabilizar una NC después de pagos FX; revierta primero el pago completo.' if
-        pagos.where.not(id: reversas).exists?
+    def validar_importe_disponible!(importe_divisa:, importe_funcional:, saldo_divisa:, saldo_funcional:)
+      raise Error, 'La NC excede el saldo extranjero abierto de la factura.' if importe_divisa > saldo_divisa
+      raise Error, 'La NC excede el valor funcional abierto de la factura.' if importe_funcional > saldo_funcional
     end
 
     def saldo_actual!(origen)

@@ -40,6 +40,57 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
     assert_equal BigDecimal('0'), propuesta.dig(:importes, :diferencia_wac_debito)
   end
 
+  test 'una NC después de un pago parcial usa el saldo CxP residual y rechaza sobreaplicar' do
+    service = Contabilidad::RegistrarNotaCreditoCompraCxpFx.new(nota_id: 32)
+    fecha = Date.new(2026, 12, 10)
+    origen = OpenStruct.new(importe_divisa: BigDecimal('100'), importe_funcional: BigDecimal('5800'))
+    pago = OpenStruct.new(evento: 'pago', fecha_operacion: fecha, lado: 'debito',
+      importe_divisa: BigDecimal('30'), importe_funcional: BigDecimal('1740'))
+    relation = Object.new
+    relation.define_singleton_method(:where) { |*| self }
+    relation.define_singleton_method(:not) { |*| self }
+    relation.define_singleton_method(:order) { |*| self }
+    relation.define_singleton_method(:lock) { self }
+    relation.define_singleton_method(:to_a) { [pago] }
+    invoice = OpenStruct.new(id: 23, balance: BigDecimal('70'))
+    note = OpenStruct.new(fecha_equivalente: fecha)
+    service.instance_variable_set(:@factura, invoice)
+    service.instance_variable_set(:@nota, note)
+
+    PartidaCuentaPagarDivisa.stub(:where, relation) do
+      saldo_divisa, saldo_funcional = service.send(:saldo_actual!, origen)
+
+      assert_equal BigDecimal('70'), saldo_divisa
+      assert_equal BigDecimal('4060'), saldo_funcional
+      assert_nothing_raised do
+        service.send(:validar_importe_disponible!,
+          importe_divisa: BigDecimal('20'), importe_funcional: BigDecimal('1160'),
+          saldo_divisa: saldo_divisa, saldo_funcional: saldo_funcional)
+      end
+
+      error_divisa = assert_raises(Contabilidad::RegistrarNotaCreditoCompraCxpFx::Error) do
+        service.send(:validar_importe_disponible!,
+          importe_divisa: BigDecimal('71'), importe_funcional: BigDecimal('4118'),
+          saldo_divisa: saldo_divisa, saldo_funcional: saldo_funcional)
+      end
+      assert_includes error_divisa.message, 'saldo extranjero abierto'
+
+      error_funcional = assert_raises(Contabilidad::RegistrarNotaCreditoCompraCxpFx::Error) do
+        service.send(:validar_importe_disponible!,
+          importe_divisa: BigDecimal('70'), importe_funcional: BigDecimal('4060.01'),
+          saldo_divisa: saldo_divisa, saldo_funcional: saldo_funcional)
+      end
+      assert_includes error_funcional.message, 'valor funcional abierto'
+
+      error_pagada = assert_raises(Contabilidad::RegistrarNotaCreditoCompraCxpFx::Error) do
+        service.send(:validar_importe_disponible!,
+          importe_divisa: BigDecimal('20'), importe_funcional: BigDecimal('1160'),
+          saldo_divisa: BigDecimal('0'), saldo_funcional: BigDecimal('0'))
+      end
+      assert_includes error_pagada.message, 'saldo extranjero abierto'
+    end
+  end
+
   test 'una diferencia de devolución WAC requiere el rol fijo explícito del contador' do
     note = nota(detalles: [])
     service = Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new
