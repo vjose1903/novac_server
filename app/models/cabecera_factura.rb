@@ -690,7 +690,10 @@ class CabeceraFactura < ApplicationRecord
   private_class_method def self.snapshot_divisa_compra(params, factura = nil, fecha_efectiva = nil)
     tipo = obtener_parametro(params, :tipo).presence || factura&.tipo
     unless tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
-      return snapshot_divisa_venta(params, factura, fecha_efectiva) if tipo.to_s.downcase == TiposFacturasDescripcion.venta.downcase
+      tipo_venta = tipo.to_s.downcase == 'venta'
+      tiene_divisa = params.respond_to?(:key?) && (params.key?(:divisa_id) || params.key?('divisa_id'))
+      cambia_compra_a_venta_sin_divisa = factura && factura.tipo.to_s.downcase != 'venta' && !tiene_divisa
+      return snapshot_divisa_venta(params, factura, fecha_efectiva) if tipo_venta && !cambia_compra_a_venta_sin_divisa
 
       return [{}, nil] unless factura&.divisa_id.present?
       return [{ divisa_id: nil, tasa_cambio_id: nil, tasa_aplicada: nil, tasa_fecha_aplicada: nil, divisa_codigo_snapshot: nil }, nil]

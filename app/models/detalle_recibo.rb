@@ -123,6 +123,8 @@ class DetalleRecibo < ApplicationRecord
 
   def proteger_detalle_con_snapshot_fx
     return unless AplicacionReciboDivisa.exists?(detalle_recibo_id: id)
+    cambios = changes_to_save.keys - %w[updated_at]
+    return if will_save_change_to_is_ultimo? && cambios == ['is_ultimo']
 
     errors.add(:base, 'El detalle tiene un snapshot FX append-only y no se puede editar ni eliminar.')
     throw(:abort)

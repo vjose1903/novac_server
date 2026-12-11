@@ -406,7 +406,9 @@ class RecibosIngreso < ApplicationRecord
     end
 
     if system_has_contabilidad == true
-      selector_origen = Struct.new(:selector_tipo, :selector_key, :orden).new('cuenta_origen', 'cuenta_por_cobrar', 0)
+      selector_origen = Struct.new(
+        :selector_tipo, :selector_key, :orden, :plantilla_asiento_automatico, :rol_contable_semantico
+      ).new('cuenta_origen', 'cuenta_por_cobrar', 0, nil, nil)
       resolver = Contabilidad::AsientosAutomaticos::CuentaResolver.new
       facturas.each do |factura|
         begin
@@ -432,6 +434,8 @@ class RecibosIngreso < ApplicationRecord
     tiene_snapshots = AplicacionReciboDivisa.exists?(recibos_ingreso_id: id) ||
       TenderReciboDivisa.exists?(recibos_ingreso_id: id)
     return unless tiene_snapshots
+    cambios = changes_to_save.keys - %w[updated_at]
+    return if will_save_change_to_estado? && estado == false && cambios == ['estado']
 
     errors.add(:base, 'El recibo tiene snapshots FX append-only y no se puede editar.')
     throw(:abort)

@@ -58,7 +58,7 @@ module Contabilidad
         raise Error, 'La fecha de la factura no es válida.' unless fecha && factura.tasa_fecha_aplicada&.to_date == fecha
         raise Error, 'La factura no conserva su código de divisa.' if factura.divisa_codigo_snapshot.blank?
 
-        configuracion = ConfiguracionMonedaExtranjera.find_by(
+        configuracion = ::ConfiguracionMonedaExtranjera.find_by(
           id: factura.configuracion_moneda_extranjera_id,
           version: factura.configuracion_moneda_extranjera_version
         )
@@ -81,7 +81,7 @@ module Contabilidad
       private
 
       def politica_vigente!(fecha)
-        configuracion = ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
+        configuracion = ::ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
           .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
           .order(vigente_desde: :desc, version: :desc).first
         politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'factura_venta' }

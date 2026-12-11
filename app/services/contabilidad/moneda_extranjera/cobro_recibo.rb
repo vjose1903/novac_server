@@ -100,6 +100,7 @@ module Contabilidad
             importe_funcional_recibido: importe_recibido, importe_funcional_liberado: importe_liberado,
             idempotency_key: "recibo_fx:#{recibo.id}:distribucion:#{detalles.first.id}"
           )
+          ajustar_balance_cliente!(recibo.cliente_id, importe_liberado)
           asiento
         end
       rescue FeatureGateMonedaExtranjera::Error => error
@@ -141,7 +142,7 @@ module Contabilidad
       end
 
       def politica_recibo!(fecha)
-        configuracion = ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
+        configuracion = ::ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
           .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
           .order(vigente_desde: :desc, version: :desc).first
         politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'recibo_ingreso' }
@@ -222,6 +223,13 @@ module Contabilidad
       def siguiente_revision_cobro(factura)
         PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id, evento: 'cobro')
           .maximum(:revision).to_i + 1
+      end
+
+      def ajustar_balance_cliente!(cliente_id, importe_funcional)
+        resultado = Cliente.calculate_balance_cliente(cliente_id, importe_funcional.to_f, '-', true)
+        return if resultado.status_valid
+
+        raise Error, resultado.get_msgs.to_a.join(' ').presence || 'No se pudo actualizar el saldo funcional del cliente.'
       end
 
       def plantilla_vigente!(fecha)

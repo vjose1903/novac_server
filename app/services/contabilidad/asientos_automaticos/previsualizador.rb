@@ -429,7 +429,7 @@ module Contabilidad
           mora_detalle.zero? && deposito.positive? && deposito == monto_pago && deposito == total_fx
 
         fecha = fecha.to_date
-        configuracion = ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
+        configuracion = ::ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
           .where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
           .order(vigente_desde: :desc, version: :desc).first
         politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == 'recibo_ingreso' }

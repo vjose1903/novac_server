@@ -14,7 +14,7 @@ module Contabilidad
     def mensaje_bloqueo_venta(params:, factura_actual: nil)
       tipo_actual = factura_actual&.tipo
       if tipo_actual.to_s.casecmp('venta').zero? && factura_actual&.divisa_id.present? &&
-          !divisa_principal_activa?(factura_actual.divisa_id)
+          !divisa_principal_activa?(factura_actual.divisa_id) && !VENTAS_FX_HABILITADAS
         return MENSAJE_VENTA_BLOQUEADA
       end
 

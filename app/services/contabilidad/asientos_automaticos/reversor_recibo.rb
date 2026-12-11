@@ -62,6 +62,7 @@ module Contabilidad
           cliente = Cliente.lock.find(recibo.cliente_id)
           validar_balance_facturas!(detalles_recibo)
 
+          reversion = nil
           asiento_reverso = crear_asiento_reverso!(
             asiento_original: asiento_original,
             detalles_originales: detalles_originales,
@@ -70,22 +71,18 @@ module Contabilidad
             actor: actor,
             recibo: recibo,
             motivo: motivo
-          )
-
-          reversion = ReversionReciboIngreso.create!(
-            recibos_ingreso: recibo,
-            contabilizacion_automatica_original: evento_original,
-            cabeza_asiento_original: asiento_original,
-            cabeza_asiento_reverso: asiento_reverso,
-            fecha_efectiva: fecha,
-            motivo: motivo,
-            request_key: request_key,
-            request_fingerprint: fingerprint,
-            user: actor
-          )
-
-          asiento_reverso.detalles_asientos_contables.each do |detalle|
-            detalle.update!(origen_type: ORIGEN_TYPE, origen_id: reversion.id)
+          ) do |asiento|
+            reversion = ReversionReciboIngreso.create!(
+              recibos_ingreso: recibo,
+              contabilizacion_automatica_original: evento_original,
+              cabeza_asiento_original: asiento_original,
+              cabeza_asiento_reverso: asiento,
+              fecha_efectiva: fecha,
+              motivo: motivo,
+              request_key: request_key,
+              request_fingerprint: fingerprint,
+              user: actor
+            )
           end
 
           if contexto_fx
@@ -95,7 +92,8 @@ module Contabilidad
           registrar_evento_reverso!(reversion, asiento_reverso, evento_original, detalles_originales, actor)
           restaurar_aplicaciones!(detalles_recibo)
           deposito_total = detalles_recibo.sum { |detalle| decimal(detalle.deposito) }
-          actualizar_balance_cliente!(cliente, deposito_total) if !contexto_fx && deposito_total.positive?
+          importe_cliente_restaurado = contexto_fx ? contexto_fx.fetch(:aplicacion).importe_funcional_liberado : deposito_total
+          actualizar_balance_cliente!(cliente, importe_cliente_restaurado) if decimal(importe_cliente_restaurado).positive?
           recibo.update!(estado: false)
 
           reversion
@@ -384,7 +382,7 @@ module Contabilidad
           unless balance_actual == balance_despues
             raise Error, "La factura #{factura.id} cambió después del recibo; no se puede restaurar su balance con el snapshot antiguo."
           end
-          raise Error, "El estado de la factura #{factura.id} cambió después del recibo." unless factura.pagada == balance_despues.zero?
+          raise Error, "El estado de la factura #{factura.id} cambió después del recibo." unless (!!factura.pagada) == balance_despues.zero?
           if decimal(detalle.balance_anterior_factura) <= 0
             raise Error, "La factura #{factura.id} no tenía saldo pendiente antes de este recibo."
           end
@@ -402,10 +400,14 @@ module Contabilidad
         )
         asiento.get_sequence
 
+        raise Error, asiento.errors.full_messages.join(' ') unless asiento.valid?
+        asiento.save!
+        reversion = yield asiento
+
         detalles = detalles_originales.map do |original|
           validar_cuentas_historicas!(original)
           DetalleAsientoContable.new(
-            cabeza_asiento_contable: asiento,
+            cabeza_asiento_contable_id: asiento.id,
             cuenta_contable_auxiliar_id: original.cuenta_contable_auxiliar_id,
             cuenta_contable_control_id: original.cuenta_contable_control_id,
             valor_debito: original.valor_credito,
@@ -417,14 +419,12 @@ module Contabilidad
             entidad_id: original.entidad_id,
             forma_pago: original.forma_pago,
             rol_contable: original.rol_contable,
-            origen_type: 'RecibosIngreso',
-            origen_id: recibo.id,
+            origen_type: ORIGEN_TYPE,
+            origen_id: reversion.id,
             origen_detalle_type: original.origen_detalle_type,
             origen_detalle_id: original.origen_detalle_id
           )
         end
-        asiento.detalles_asientos_contables = detalles
-
         detalles.each do |detalle|
           detalle.valid?
           detalle.otras_validaciones({})
@@ -433,9 +433,11 @@ module Contabilidad
         balance = asiento.validate_detalles_amount(detalles)
         raise Error, balance.get_msgs.to_a.join(' ') unless balance.status_valid
         raise Error, asiento.errors.full_messages.join(' ') unless asiento.valid?
-
         asiento.save!
-        detalles.each(&:save!)
+
+        detalles.each do |detalle|
+          detalle.save!
+        end
         asiento
       end
 

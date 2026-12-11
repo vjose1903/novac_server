@@ -674,9 +674,11 @@ module Contabilidad
         end
         es_banco_liquidacion_cheque = evento_key.to_s == 'liquidacion_suplidor_cheque' &&
           rol == 'banco_cheque_liquidacion'
+        es_banco_recibo_fx = evento_key.to_s == 'recibo_ingreso' &&
+          value(contexto_linea, :recibo_fx) == true && rol == 'banco_recibo_fx'
         tercero = es_banco_liquidacion_cheque ? {} : (value(contexto_linea, :tercero) || {})
         origen_detalle = value(contexto_linea, :origen_detalle) || {}
-        entidad = if es_banco_liquidacion_cheque
+        entidad = if es_banco_liquidacion_cheque || es_banco_recibo_fx
           value(contexto_linea, :cuenta_bancaria)
         else
           value(contexto_linea, :entidad)
