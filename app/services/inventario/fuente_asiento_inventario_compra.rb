@@ -61,7 +61,7 @@ module Inventario
           raise Error, "El débito de inventario de la línea #{detalle.id} no coincide con su importe WAC en moneda funcional."
         end
 
-        FuenteAsientoInventarioCompra.create!(
+        ::FuenteAsientoInventarioCompra.create!(
           movimiento_inventario_valorizado: movimiento,
           detalle_asiento_contable: linea,
           contabilizacion_automatica: posting,

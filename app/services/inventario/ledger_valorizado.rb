@@ -820,8 +820,12 @@ module Inventario
     private_class_method :validar_key!
 
     def self.parsear_fecha(value)
-      fecha = value.is_a?(Date) ? value : Date.iso8601(value.to_s)
-      raise Error, 'La fecha efectiva del movimiento valorizado no es válida.' unless fecha
+      fecha = if value.is_a?(String)
+        Date.iso8601(value)
+      elsif value.respond_to?(:to_date)
+        value.to_date
+      end
+      raise Error, 'La fecha efectiva del movimiento valorizado no es válida.' unless fecha.is_a?(Date)
       fecha
     rescue ArgumentError, TypeError, Date::Error
       raise Error, 'La fecha efectiva del movimiento valorizado no es válida.'

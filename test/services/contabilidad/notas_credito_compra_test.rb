@@ -58,6 +58,14 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     )
   end
 
+  test 'captura de snapshots FX de compra no muta facturas fuera de su alcance' do
+    invoice = CabeceraFactura.new(tipo: 'compra', condicion: 'Crédito')
+
+    assert_nil Contabilidad::MonedaExtranjera::ImportesFacturaCompra.new.capturar!(factura: invoice)
+    assert_nil invoice.total_divisa_decimal
+    assert_nil invoice.total_funcional_decimal
+  end
+
   test 'recepción persiste una captura pendiente y repite la misma clave sin duplicarla' do
     with_source do
       first = register
@@ -255,7 +263,7 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     skip 'El piloto integrado requiere NOVAC_PAGOS_SUPLIDOR_FX_HABILITADOS=true al iniciar el proceso de test.' unless
       Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
 
-    source = persist_cxp_opening!
+    source = persist_real_cxp_opening!
     payment_fx_setup = prepare_payment_fx_writer!
     payment_request = {
       idempotency_key: SecureRandom.uuid,
@@ -305,6 +313,7 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     cxp_posting_line = posting.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_por_pagar_fx')
     assert_equal note.importe_funcional_estimado.to_d, cxp_posting_line.valor_debito.to_d
     assert_equal BigDecimal('0'), cxp_posting_line.valor_credito.to_d
+    assert_historical_supplier_dimensions!(cxp_posting_line, source.detalle_asiento_contable)
     assert_equal BigDecimal('50'), @invoice.reload.balance.to_d
     assert_equal 0, MovimientoInventarioValorizado.where(
       articulo_id: @source_detail.articulo_id, origen_type: 'NotaCreditoCompra', origen_id: note.id
@@ -353,13 +362,13 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     skip 'El piloto integrado requiere NOVAC_PAGOS_SUPLIDOR_FX_HABILITADOS=true al iniciar el proceso de test.' unless
       Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
 
-    source = persist_cxp_opening!
+    source = persist_real_cxp_opening!
     payment_setup = prepare_payment_fx_writer!
     source_wac = MovimientoInventarioValorizado.find_by!(
       articulo_id: @source_detail.articulo_id, origen_type: 'CabeceraFactura', origen_id: @invoice.id,
       origen_detalle_type: 'DetalleFactura', origen_detalle_id: @source_detail.id, tipo: 'compra'
     )
-    initial_inventory = @synthetic_inventory_balance
+    initial_inventory = @opening_inventory_balance
     assert_equal @source_detail.articulo_id, initial_inventory.articulo_id
     assert_equal BigDecimal('100'), source_wac.cantidad_base
     assert_equal BigDecimal('5800'), source_wac.valor_funcional
@@ -400,6 +409,7 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
       cxp_posting_line = posting.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_por_pagar_fx')
       assert_equal note.importe_funcional_estimado.to_d, cxp_posting_line.valor_debito.to_d
       assert_equal BigDecimal('0'), cxp_posting_line.valor_credito.to_d
+      assert_historical_supplier_dimensions!(cxp_posting_line, source.detalle_asiento_contable)
       return_wac = MovimientoInventarioValorizado.find_by!(
         origen_type: 'NotaCreditoCompra', origen_id: note.id,
         tipo: 'devolucion_compra', direccion: 'salida'
@@ -473,7 +483,171 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
   end
 
   def with_open_period
-    PeriodoFiscal.stub(:with_open_period_for!, ->(_date) {}) { yield }
+    PeriodoFiscal.stub(:with_open_period_for!, ->(_date) { @test_period }) { yield }
+  end
+
+  def assert_historical_supplier_dimensions!(line, historical_line)
+    assert_equal [historical_line.tercero_type, historical_line.tercero_id],
+      [line.tercero_type, line.tercero_id]
+    assert_equal [historical_line.entidad_type, historical_line.entidad_id],
+      [line.entidad_type, line.entidad_id]
+    assert_equal ['Suplidor', @suplidor.id], [line.entidad_type, line.entidad_id]
+  end
+
+  # The integrated pilots begin at the same ordinary purchase writer used by
+  # POST /cabecera_facturas. Keep this isolated from the synthetic invoice used
+  # by the narrower unit tests above.
+  def persist_real_cxp_opening!
+    group = insert_test_row(GrupoCuenta, descripcion: 'Test CxP FX real', grupo: 2, origen: 'C', tipo: 'R', estado: true)
+    control = insert_test_row(CuentaContable,
+      grupo_cuenta_id: group.id, descripcion: 'Test CxP control real', codigo: "TRC-#{SecureRandom.hex(3)}",
+      nivel: 2, origen: 'C', tipo: 'R', is_control: true, estado: true)
+    auxiliary = insert_test_row(CuentaContable,
+      grupo_cuenta_id: group.id, descripcion: 'Test CxP auxiliar real', codigo: "TRA-#{SecureRandom.hex(3)}",
+      nivel: 3, origen: 'C', tipo: 'R', is_control: false, estado: true, cuenta_control_id: control.id)
+    inventory_group = insert_test_row(GrupoCuenta, descripcion: 'Test inventario FX real', grupo: 1, origen: 'D', tipo: 'R', estado: true)
+    inventory_control = insert_test_row(CuentaContable,
+      grupo_cuenta_id: inventory_group.id, descripcion: 'Test inventario control real', codigo: "TIR-C-#{SecureRandom.hex(3)}",
+      nivel: 2, origen: 'D', tipo: 'R', is_control: true, estado: true)
+    inventory_account = insert_test_row(CuentaContable,
+      grupo_cuenta_id: inventory_group.id, descripcion: 'Test inventario auxiliar real', codigo: "TIR-A-#{SecureRandom.hex(3)}",
+      nivel: 3, origen: 'D', tipo: 'R', is_control: false, estado: true, cuenta_control_id: inventory_control.id)
+
+    supplier_account_config = insert_test_row(ConfiguracionEntidadCuenta,
+      entidad: 'suplidor', key: 'pagar', descripcion: 'CxP suplidor FX real', cuenta_contable_id: control.id,
+      has_individual: true, has_comun: false)
+    insert_test_row(EntidadCuentaContable,
+      configuracion_entidad_cuenta_id: supplier_account_config.id, origen_entidad_type: 'Suplidor',
+      origen_entidad_id: @suplidor.id, tipo_agrupacion_contable: 'individual', cuenta_contable_id: auxiliary.id,
+      key: 'pagar', is_comun: false)
+
+    apertura_key = "test-compra-fx-apertura-#{SecureRandom.uuid}"
+    insert_test_row(AperturaInventario,
+      estado: 'aprobada', fecha_corte: Date.new(2026, 1, 1), request_key: apertura_key,
+      approval_request_key: "test-compra-fx-aprobacion-#{SecureRandom.uuid}",
+      user_creador_id: @actor.id, user_aprobador_id: @actor.id,
+      aprobada_at: Time.zone.parse('2026-01-01 00:00:00'))
+    article_type = insert_test_row(TipoArticulo,
+      descripcion: "Tipo de artículo compra FX real #{SecureRandom.hex(3)}", tipo: TipoArticuloType.venta_normal)
+    article = insert_test_row(Articulo, tipo_articulo_id: article_type.id,
+      nombre: "Artículo compra FX real #{SecureRandom.hex(3)}", estado: true, existencia: 0,
+      costo_principal: 58, precio_principal: 100, medida: 'Unidad', vendido_en: 'Unidad')
+    article.update_column(:created_at, Time.zone.parse('2026-01-02 12:00:00'))
+    inventory_account_config = insert_test_row(ConfiguracionEntidadCuenta,
+      entidad: 'articulo', key: 'inventario', descripcion: 'Inventario FX real', cuenta_contable_id: inventory_control.id,
+      has_individual: true, has_comun: false)
+    insert_test_row(TipoArticuloCuentaContable,
+      origen_tipo_type: 'TipoArticulo', origen_tipo_id: article_type.id,
+      configuracion_entidad_cuenta_id: inventory_account_config.id,
+      cuenta_contable_control_id: inventory_control.id, cuenta_contable_auxiliar_id: inventory_account.id,
+      key: 'inventario', entidad: 'articulo')
+    insert_test_row(EntidadCuentaContable,
+      configuracion_entidad_cuenta_id: inventory_account_config.id, origen_entidad_type: 'Articulo',
+      origen_entidad_id: article.id, tipo_agrupacion_contable: 'individual', cuenta_contable_id: inventory_account.id,
+      key: 'inventario', is_comun: false)
+
+    insert_test_row(ConfiguracionInventarioCosteo,
+      singleton_key: Inventario::ConfiguracionCosteo::SINGLETON_KEY,
+      itbis_recuperable: 'separar_credito_fiscal', cargos_indirectos: 'registrar_como_gasto',
+      devoluciones_compra: 'promedio_vigente', devoluciones_venta: 'promedio_vigente',
+      compras_retroactivas: 'bloquear_si_hay_movimientos_posteriores', inventario_negativo: 'bloquear',
+      evento_salida_factura_adelantada: 'al_facturar', existencia_inicial_articulo: 'compra_inicial',
+      revision: 1)
+
+    purchase_template = create_published_test_template!('factura_compra_credito_extranjera', [
+      { orden: 1, concepto: 'Inventario histórico', lado: 'debito', importe_key: 'valor_funcional',
+        ambito: 'detalle', selector_tipo: 'entidad_configurada', selector_entidad: 'articulo',
+        selector_key: 'inventario', configuracion_entidad_cuenta_id: inventory_account_config.id,
+        omitir_si_cero: true },
+      { orden: 2, concepto: 'CxP del suplidor', lado: 'credito', importe_key: 'total',
+        ambito: 'documento', selector_tipo: 'entidad_configurada', selector_entidad: 'suplidor',
+        selector_key: 'pagar', configuracion_entidad_cuenta_id: supplier_account_config.id,
+        omitir_si_cero: false }
+    ])
+    purchase_template.validar_completa!
+
+    purchase_type = TipoFacturaManagement.get_by_key(TiposFacturasKey.compra)
+    purchase_type ||= insert_test_row(TipoFactura,
+      descripcion: TiposFacturasDescripcion.compra, key: TiposFacturasKey.compra)
+    unless SecuenciaFactura.exists?(tipo_factura_id: purchase_type.id)
+      insert_test_row(SecuenciaFactura, tipo_factura_id: purchase_type.id, secuencia: 0)
+    end
+    @test_period = insert_test_row(PeriodoFiscal,
+      fecha_inicio: Date.new(2026, 1, 1), fecha_cierre: Date.new(2026, 12, 31), estado: true, is_open: true)
+    insert_test_row(DetallePeriodoFiscal,
+      periodo_fiscal_id: @test_period.id, enero: true, febrero: true, marzo: true, abril: true,
+      mayo: true, junio: true, julio: true, agosto: true, septiembre: true,
+      octubre: true, noviembre: true, diciembre: true)
+    request_key = SecureRandom.uuid
+    params = ActionController::Parameters.new({
+      idempotency_key: request_key, FACTURA_DE: purchase_type.id, tipo_factura_id: purchase_type.id,
+      numero_comprobante: "TEST-COMPRA-FX-#{SecureRandom.hex(3)}",
+      tipo: TiposFacturasDescripcion.compra.downcase, condicion: 'Crédito', fecha_equivalente: '2026-12-10',
+      suplidor_id: @suplidor.id, divisa_id: @divisa.id,
+      total_factura: '100', itbis: '0', descuento: '0', Bruto: '100', balance: '100',
+      detalle_facturas: [{ articulo_id: article.id, codigo: article.codigo || 'ITEM-FX', unidad: 'Unidad',
+        cantidad: '100', cantidad_en_unidades: '100', total: '100', precio: '1', costo: '1',
+        itbis: '0', descuento_valor: '0' }]
+    })
+    previous_current_user = Thread.current[:current_user]
+    previous_has_contabilidad = Thread.current[:has_contabilidad]
+    begin
+      Thread.current[:current_user] = @actor
+      Thread.current[:has_contabilidad] = true
+      response = nil
+      replay_response = nil
+      with_open_period do
+        response = CabeceraFactura.create_factura(params, true)
+        replay_response = CabeceraFactura.create_factura(params, true)
+      end
+      assert response.status_valid, "La compra FX normal debe registrarse: #{response.get_msgs.to_a.join(' | ')}"
+      assert replay_response.status_valid, "El reintento de la compra FX debe ser idempotente: #{replay_response.get_msgs.to_a.join(' | ')}"
+    ensure
+      Thread.current[:current_user] = previous_current_user
+      Thread.current[:has_contabilidad] = previous_has_contabilidad
+    end
+
+    idempotency_request = Inventario::IdempotencyRequest.find_by!(
+      entity_type: 'cabecera_factura', action: 'create', idempotency_key: request_key
+    )
+    @invoice = CabeceraFactura.find(idempotency_request.record_id)
+    @source_detail = @invoice.detalle_facturas.sole
+    assert_equal BigDecimal('100'), @invoice.total_divisa_decimal
+    assert_equal BigDecimal('5800'), @invoice.total_funcional_decimal
+    assert_equal BigDecimal('100'), @source_detail.total_divisa_decimal
+    assert_equal BigDecimal('0'), @source_detail.itbis_divisa_decimal
+    assert_equal BigDecimal('0'), @source_detail.descuento_divisa_decimal
+    assert_equal BigDecimal('5800'), @source_detail.total_funcional_decimal
+    assert_equal BigDecimal('0'), @source_detail.itbis_funcional_decimal
+    assert_equal BigDecimal('0'), @source_detail.descuento_funcional_decimal
+    source = PartidaCuentaPagarDivisa.find_by!(cabecera_factura_id: @invoice.id, evento: 'factura')
+    @opening_inventory_balance = SaldoInventarioValorizado.find_by!(articulo_id: article.id)
+    physical_entry = MovimientosInventario.find_by!(
+      articulo_id: article.id, origen_type: 'CabeceraFactura', origen_id: @invoice.id,
+      origen_detalle_type: 'DetalleFactura', origen_detalle_id: @source_detail.id,
+      evento: 'factura_entrada'
+    )
+    assert_equal 'DetalleFactura', physical_entry.origen_detalle_type
+    assert_equal @source_detail.id, physical_entry.origen_detalle_id
+    assert_equal BigDecimal('100'), @invoice.reload.detalle_facturas.sole.articulo.reload.existencia.to_d
+    source_wac = MovimientoInventarioValorizado.find_by!(
+      articulo_id: article.id, origen_type: 'CabeceraFactura', origen_id: @invoice.id,
+      origen_detalle_type: 'DetalleFactura', origen_detalle_id: @source_detail.id, tipo: 'compra'
+    )
+    assert_equal BigDecimal('100'), source_wac.cantidad_base
+    assert_equal BigDecimal('5800'), source_wac.valor_funcional
+    assert_equal BigDecimal('100'), @opening_inventory_balance.cantidad_base
+    assert_equal BigDecimal('5800'), @opening_inventory_balance.valor_funcional
+    assert_equal 1, ContabilizacionAutomatica.where(
+      evento_key: 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura', origen_id: @invoice.id,
+      estado: 'procesada'
+    ).count
+    assert_equal 1, PartidaCuentaPagarDivisa.where(cabecera_factura_id: @invoice.id, evento: 'factura').count
+    assert_equal 1, MovimientoInventarioValorizado.where(
+      articulo_id: article.id, origen_type: 'CabeceraFactura', origen_id: @invoice.id,
+      origen_detalle_type: 'DetalleFactura', origen_detalle_id: @source_detail.id, tipo: 'compra'
+    ).count
+    source
   end
 
   # A persisted synthetic opening and payment ledger row give the capture

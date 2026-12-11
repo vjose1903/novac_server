@@ -22,6 +22,26 @@ class InventarioLedgerTest < ActiveSupport::TestCase
     assert_equal hora.iso8601(6), Inventario::Ledger.send(:canonicalizar, hora)
   end
 
+  test 'normaliza fechas ISO datetime y valores zonificados a Date para WAC' do
+    fecha = Date.new(2026, 12, 10)
+    fecha_hora = Time.zone.parse('2026-12-10T00:00:00-04:00')
+
+    assert_equal fecha, Inventario::LedgerValorizado.send(:parsear_fecha, fecha)
+    assert_equal fecha, Inventario::LedgerValorizado.send(:parsear_fecha, '2026-12-10')
+    assert_equal fecha, Inventario::LedgerValorizado.send(:parsear_fecha, '2026-12-10T00:00:00-04:00')
+    assert_equal fecha, Inventario::LedgerValorizado.send(:parsear_fecha, fecha_hora)
+    assert_instance_of Date, Inventario::LedgerValorizado.send(:parsear_fecha, fecha_hora)
+  end
+
+  test 'el parser WAC sigue rechazando fechas no ISO y objetos sin to_date' do
+    assert_raises(Inventario::LedgerValorizado::Error) do
+      Inventario::LedgerValorizado.send(:parsear_fecha, 'Thu, 10 Dec 2026 00:00:00 AST -04:00')
+    end
+    assert_raises(Inventario::LedgerValorizado::Error) do
+      Inventario::LedgerValorizado.send(:parsear_fecha, Object.new)
+    end
+  end
+
   test 'reintento devuelve movimiento solo si coincide la huella' do
     movement = Struct.new(:request_fingerprint).new('fingerprint-1')
     lookup = ->(request_key:) { request_key == 'key-1' ? movement : nil }

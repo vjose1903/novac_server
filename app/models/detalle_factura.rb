@@ -180,6 +180,7 @@ class DetalleFactura < ApplicationRecord
       "factura",
       cabecera,
       origen: factura_origen,
+      detalle_origen: self,
       vende_sin_inventario: params[:vende_sin_inventario],
       evento: "factura_#{operador == '+' ? 'entrada' : 'salida'}",
       request_key: movimiento_key,
@@ -189,6 +190,7 @@ class DetalleFactura < ApplicationRecord
 
     if factura_origen&.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
       key_digest = Inventario::Ledger.fingerprint(idempotency_key: idempotency_key, factura_id: factura_origen.id, detalle_id: id)
+      articulo.reload
       Inventario::CompraValorizada.registrar!(
         factura: factura_origen,
         detalle: self,

@@ -416,7 +416,9 @@ class CabeceraFactura < ApplicationRecord
 
     begin
       Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.capturar!(factura: cabecera_factura)
-    rescue Contabilidad::MonedaExtranjera::ImportesFacturaVenta::Error => error
+      Contabilidad::MonedaExtranjera::ImportesFacturaCompra.new.capturar!(factura: cabecera_factura)
+    rescue Contabilidad::MonedaExtranjera::ImportesFacturaVenta::Error,
+      Contabilidad::MonedaExtranjera::ImportesFacturaCompra::Error => error
       return set_error_response(Response.new, error.message)
     end
 

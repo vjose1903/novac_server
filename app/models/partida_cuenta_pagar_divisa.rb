@@ -222,7 +222,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       detalle.tercero_type == 'Suplidor' && detalle.tercero_id.to_s == suplidor_id.to_s &&
       detalle.cuenta_contable_auxiliar&.estado && contabilizacion.present? &&
       decimal(detalle.valor_credito, 6) == decimal(importe_funcional, 6) &&
-      decimal(detalle.valor_debito, 6).zero?
+      decimal_lado_gl(detalle.valor_debito, 6).zero?
     errors.add(:detalle_asiento_contable, 'debe ser el único crédito de CxP procesado de la factura por su valor funcional.') unless es_linea
   rescue ArgumentError, TypeError, FloatDomainError
     errors.add(:detalle_asiento_contable, 'no contiene un crédito CxP válido.')

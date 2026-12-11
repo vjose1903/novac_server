@@ -49,7 +49,7 @@ module Contabilidad
             },
             importes_por_detalle: importes_por_detalle,
             contexto: { nota_credito_compra: nota, factura_origen: nota.cabecera_factura,
-              tercero: nota.suplidor, detalles: nota.detalles.to_a }
+              tercero: nota.suplidor, entidad: nota.suplidor, detalles: nota.detalles.to_a }
           )
           asiento = Persistidor.new.procesar(propuesta: propuesta, usuario_creador_id: usuario_creador_id,
             comentario: "Nota de crédito de compra FX ##{nota.id}")
