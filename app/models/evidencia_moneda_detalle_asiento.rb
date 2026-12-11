@@ -1,7 +1,7 @@
 class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   self.table_name = 'evidencias_moneda_detalles_asientos'
 
-  FUENTES_TASA = %w[snapshot_operativo tasa_documento manual reversa apertura recibo_fx valor_en_libros pago_suplidor_fx].freeze
+  FUENTES_TASA = %w[snapshot_operativo deposito_fx tasa_documento manual reversa apertura recibo_fx valor_en_libros pago_suplidor_fx].freeze
 
   belongs_to :detalle_asiento_contable
   belongs_to :linea_plantilla_asiento_automatico, class_name: 'LineaPlantillaAsientoAutomatico', optional: true
@@ -79,7 +79,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
 
     # A receipt reversal must preserve the carrying snapshot exactly; the
     # rounded rate is descriptive and is not a fresh currency conversion.
-    return if fuente_tasa == 'reversa' && %w[ReversionReciboIngreso PagoFactura].include?(detalle.origen_type)
+    return if fuente_tasa == 'reversa' && %w[ReversionReciboIngreso PagoFactura LiquidacionDeposito].include?(detalle.origen_type)
 
     importe_gl = detalle.valor_debito.presence || detalle.valor_credito
     return if importe_gl.blank?

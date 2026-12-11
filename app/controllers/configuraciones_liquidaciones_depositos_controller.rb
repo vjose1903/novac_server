@@ -37,7 +37,8 @@ class ConfiguracionesLiquidacionesDepositosController < ApplicationController
   def parametros_configuracion
     params.require(:configuracion_liquidacion_deposito).permit(
       :vigente_desde, :motivo, :politica_fecha_reversa,
-      origenes: %i[tipo_origen habilitado modo_contrapartida cuenta_contable_id]
+      origenes: %i[tipo_origen habilitado modo_contrapartida cuenta_contable_id fuente_tasa_fx
+        tratamiento_valor_origen_fx cuenta_ganancia_realizada_fx_id cuenta_perdida_realizada_fx_id]
     )
   end
 end

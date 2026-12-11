@@ -9,6 +9,11 @@ module Contabilidad
       'cobro_vinculado' => 'deposito_cobro_vinculado',
       'otro' => 'deposito_otro'
     }.freeze
+    EVENTOS_FX = {
+      'traslado_caja' => 'deposito_fx_traslado_caja',
+      'cobro_vinculado' => 'deposito_fx_cobro_vinculado',
+      'otro' => 'deposito_fx_otro'
+    }.freeze
     TIPOS = [
       { value: 'traslado_caja', label: 'Traslado de caja', disponible: true, bloqueado: false, diagnostico: nil },
       { value: 'cobro_vinculado', label: 'Cobro vinculado a recibo', disponible: false, bloqueado: true,
@@ -24,6 +29,8 @@ module Contabilidad
       { value: 'periodo_original', label: 'Período original', example: 'La reversa usa la fecha de la liquidación y requiere que ese período esté abierto.' },
       { value: 'siguiente_periodo_abierto', label: 'Siguiente período abierto', example: 'La reversa se fecha al primer día de un período abierto posterior a la liquidación.' }
     ].freeze
+    FUENTES_TASA_FX = %w[snapshot_deposito tasa_cambio_por_fecha captura_manual].freeze
+    TRATAMIENTOS_ORIGEN_FX = %w[conservar_valor_libros reexpresar_a_tasa_liquidacion].freeze
 
     def consultar(fecha:)
       fecha = parse_fecha!(fecha)
@@ -44,7 +51,9 @@ module Contabilidad
         proxima_fecha_publicable: ultima ? (ultima.vigente_desde + 1.day).iso8601 : nil,
         configurada: efectiva.present?,
         opciones: { tipos_origen: TIPOS, modos_contrapartida: MODOS, politicas_fecha_reversa: POLITICAS,
-          cuentas_auxiliares: serializar_cuentas_auxiliares },
+          fuentes_tasa_fx: FUENTES_TASA_FX.map { |value| { value: value, label: value.humanize } },
+          tratamientos_valor_origen_fx: TRATAMIENTOS_ORIGEN_FX.map { |value| { value: value, label: value.humanize } },
+          cuentas_auxiliares: serializar_cuentas_auxiliares, cuentas_nominales_fx: serializar_cuentas_nominales_fx },
         plantillas: {
           por_tipo_origen: readiness_por_tipo,
           por_evento: readiness_por_evento
@@ -86,7 +95,11 @@ module Contabilidad
             tipo_origen: tipo_origen,
             habilitado: habilitado,
             modo_contrapartida: modo_contrapartida,
-            cuenta_contable_id: item[:cuenta_contable_id]
+            cuenta_contable_id: item[:cuenta_contable_id],
+            fuente_tasa_fx: normalizar_opcional!(item[:fuente_tasa_fx], FUENTES_TASA_FX, 'fuente_tasa_fx'),
+            tratamiento_valor_origen_fx: normalizar_opcional!(item[:tratamiento_valor_origen_fx], TRATAMIENTOS_ORIGEN_FX, 'tratamiento_valor_origen_fx'),
+            cuenta_ganancia_realizada_fx: cuenta_nominal_fx!(item[:cuenta_ganancia_realizada_fx_id]),
+            cuenta_perdida_realizada_fx: cuenta_nominal_fx!(item[:cuenta_perdida_realizada_fx_id])
           )
         end
         config.publicada_at = Time.current
@@ -121,7 +134,30 @@ module Contabilidad
         elsif !origen&.habilitado?
           errores << 'Este tipo de origen no está habilitado en la configuración vigente.'
         end
+        plantilla_fx = PlantillaAsientoAutomatico.vigente(EVENTOS_FX.fetch(tipo_origen), fecha)
+          .includes(:lineas_plantillas_asientos_automaticos).to_a
+        errores_fx = if plantilla_fx.one?
+          begin
+            plantilla_fx.first.validar_completa!
+            []
+          rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError => error
+            error.errores
+          end
+        elsif plantilla_fx.empty?
+          ['No existe una plantilla FX publicada y vigente.']
+        else
+          ['Hay más de una plantilla FX vigente para este origen.']
+        end
+        fx_politica_configurada = origen&.fuente_tasa_fx.present? && origen&.tratamiento_valor_origen_fx.present? &&
+          origen&.cuenta_ganancia_realizada_fx&.estado? && origen&.cuenta_perdida_realizada_fx&.estado?
+        fx_configurada = fx_politica_configurada && errores_fx.empty?
         resultado[tipo_origen] = { key: event_key, configurada: errores.empty? && origen&.habilitado? && event_key != EVENTOS['cobro_vinculado'],
+          fx_configurada: fx_configurada,
+          fx_errores: (fx_configurada ? [] : ['Falta una política FX publicada con fuente, tratamiento del valor de origen y cuentas nominales de diferencias.']) + errores_fx,
+          fx_key: EVENTOS_FX.fetch(tipo_origen),
+          fx_plantilla: { key: EVENTOS_FX.fetch(tipo_origen), configurada: errores_fx.empty?, errores: errores_fx },
+          fx: { key: EVENTOS_FX.fetch(tipo_origen), configurada: fx_configurada,
+            errores: ((fx_politica_configurada ? [] : ['Falta una política FX publicada con fuente, tratamiento del valor de origen y cuentas nominales de diferencias.']) + errores_fx) },
           errores: errores.compact.uniq, version: plantilla&.version, vigente_desde: plantilla&.vigente_desde,
           vigente_hasta: plantilla&.vigente_hasta }
       end
@@ -145,7 +181,10 @@ module Contabilidad
         user_creacion_id: config.user_creacion_id, publicada_at: config.publicada_at,
         origenes: config.origenes.map do |origen|
           { tipo_origen: origen.tipo_origen, habilitado: origen.habilitado?,
-            modo_contrapartida: origen.modo_contrapartida, cuenta_contable: serializar_cuenta(origen.cuenta_contable) }
+            modo_contrapartida: origen.modo_contrapartida, cuenta_contable: serializar_cuenta(origen.cuenta_contable),
+            fuente_tasa_fx: origen.fuente_tasa_fx, tratamiento_valor_origen_fx: origen.tratamiento_valor_origen_fx,
+            cuenta_ganancia_realizada_fx: serializar_cuenta(origen.cuenta_ganancia_realizada_fx),
+            cuenta_perdida_realizada_fx: serializar_cuenta(origen.cuenta_perdida_realizada_fx) }
         end
       }
     end
@@ -156,6 +195,29 @@ module Contabilidad
         next unless control&.estado? && control.is_control? && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
         serializar_cuenta(cuenta)
       end
+    end
+
+    def serializar_cuentas_nominales_fx
+      CuentaContable.where(estado: true, is_control: false, tipo: TipoGrupo.nominal)
+        .includes(:grupo_cuenta).order(:codigo).map { |cuenta| serializar_cuenta(cuenta) }
+    end
+
+    def normalizar_opcional!(value, permitidos, nombre)
+      return nil if value.blank?
+      raise ErrorOperacion, "#{nombre} no es válido." unless permitidos.include?(value.to_s)
+      value.to_s
+    end
+
+    def cuenta_nominal_fx!(value)
+      return nil if value.blank?
+      id = Integer(value.to_s, 10)
+      cuenta = CuentaContable.lock.find_by(id: id)
+      unless cuenta&.estado? && !cuenta.is_control && cuenta.tipo == TipoGrupo.nominal
+        raise ErrorOperacion, 'Las cuentas FX deben ser auxiliares nominales activas.'
+      end
+      cuenta
+    rescue ArgumentError, TypeError
+      raise ErrorOperacion, 'El identificador de cuenta FX no es válido.'
     end
 
     def serializar_cuenta(cuenta)

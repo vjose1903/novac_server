@@ -134,6 +134,21 @@ module Contabilidad
         version: 1,
         nombre: 'Liquidación de depósito por otro origen',
         descripcion: 'Borrador sin cuentas predeterminadas. Configure débito al banco del depósito y crédito a la cuenta auxiliar seleccionada en el depósito.'
+      },
+      {
+        key: 'deposito_fx_traslado_caja', version: 1,
+        nombre: 'Liquidación FX de depósito por traslado de caja',
+        descripcion: 'Borrador FX sin cuentas predeterminadas. Configure banco, valor de origen y líneas opcionales de diferencia realizada.'
+      },
+      {
+        key: 'deposito_fx_cobro_vinculado', version: 1,
+        nombre: 'Liquidación FX de depósito por cobro vinculado',
+        descripcion: 'Borrador FX bloqueado hasta enlazar recibo procesado con cuenta/snapshot histórico de fondos.'
+      },
+      {
+        key: 'deposito_fx_otro', version: 1,
+        nombre: 'Liquidación FX de depósito por otro origen',
+        descripcion: 'Borrador FX sin cuentas predeterminadas. Configure banco, origen y líneas opcionales de diferencia realizada.'
       }
     ].freeze
 

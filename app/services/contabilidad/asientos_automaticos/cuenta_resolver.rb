@@ -79,7 +79,7 @@ module Contabilidad
           linea.plantilla_asiento_automatico&.key == 'pago_suplidor_fx' && linea.selector_key == 'banco_pago_suplidor_fx'
         return resolver_cuenta_bancaria_pago_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
         return resolver_cuenta_bancaria_liquidacion_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
-        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
+        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_bancaria_deposito(linea, contexto)
         end
         transferencia = contexto[:transferencia] || contexto['transferencia']
@@ -132,7 +132,7 @@ module Contabilidad
         if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
           return resolver_cuenta_transitoria_cheque(linea, contexto)
         end
-        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(linea.plantilla_asiento_automatico&.key)
+        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_origen_deposito(linea, contexto)
         end
         if linea.plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante'
@@ -244,6 +244,23 @@ module Contabilidad
       end
 
       def resolver_cuenta_politica_fx(linea, contexto)
+        if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(linea.plantilla_asiento_automatico&.key)
+          deposito = contexto[:deposito] || contexto['deposito']
+          origen = contexto[:origen_configuracion_liquidacion_deposito] || contexto['origen_configuracion_liquidacion_deposito']
+          unless deposito.is_a?(Deposito) && deposito.persisted? && origen.is_a?(OrigenConfiguracionLiquidacionDeposito) &&
+              origen.persisted? && origen.configuracion_liquidacion_deposito&.publicada_at.present? &&
+              origen.configuracion_liquidacion_deposito.vigente_desde <= deposito.fecha_equivalente.to_date
+            raise CuentaNoResueltaError, 'La diferencia FX del depósito requiere su política de origen versionada.'
+          end
+          cuenta = case linea.selector_key.to_s
+          when 'ganancia_realizada' then origen.cuenta_ganancia_realizada_fx
+          when 'perdida_realizada' then origen.cuenta_perdida_realizada_fx
+          end
+          unless cuenta&.persisted? && cuenta.estado? && !cuenta.is_control && cuenta.tipo == TipoGrupo.nominal
+            raise CuentaNoResueltaError, "La política FX del depósito no tiene una cuenta nominal activa para #{linea.selector_key}."
+          end
+          return [cuenta, nil, false]
+        end
         if linea.plantilla_asiento_automatico&.key == 'revaluacion_bancaria_fx'
           conciliacion = contexto[:conciliacion_bancaria] || contexto['conciliacion_bancaria']
           politica = contexto[:politica_moneda_extranjera] || contexto['politica_moneda_extranjera']
@@ -454,7 +471,7 @@ module Contabilidad
       def resolver_cuenta_bancaria_deposito(linea, contexto)
         deposito = contexto[:deposito] || contexto['deposito']
         banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
-        tipo_template = linea.plantilla_asiento_automatico.key.delete_prefix('deposito_')
+        tipo_template = linea.plantilla_asiento_automatico.key.delete_prefix('deposito_').delete_prefix('fx_')
         tipo_esperado = { 'traslado_caja' => 'traslado_caja', 'cobro_vinculado' => 'cobro_vinculado', 'otro' => 'otro' }[tipo_template]
         unless linea.selector_key == 'banco_deposito' && deposito.is_a?(Deposito) && deposito.persisted? && deposito.estado? &&
             banco.is_a?(CuentaBancaria) && banco.persisted? && deposito.cuenta_bancaria_id == banco.id &&
@@ -471,7 +488,7 @@ module Contabilidad
         deposito = contexto[:deposito] || contexto['deposito']
         origen_config = contexto[:origen_configuracion_liquidacion_deposito] || contexto['origen_configuracion_liquidacion_deposito']
         cuenta_resuelta = contexto[:cuenta_contable_contrapartida_deposito] || contexto['cuenta_contable_contrapartida_deposito']
-        tipo_template = linea.plantilla_asiento_automatico.key.delete_prefix('deposito_')
+        tipo_template = linea.plantilla_asiento_automatico.key.delete_prefix('deposito_').delete_prefix('fx_')
         unless linea.selector_key == 'cuenta_contrapartida_deposito' && deposito.is_a?(Deposito) && deposito.persisted? &&
             deposito.estado? && deposito.tipo_origen == tipo_template && origen_config.is_a?(OrigenConfiguracionLiquidacionDeposito) &&
             origen_config.persisted? && origen_config.habilitado? && origen_config.tipo_origen == tipo_template &&

@@ -10,6 +10,8 @@ class OrigenConfiguracionLiquidacionDeposito < ApplicationRecord
 
   belongs_to :configuracion_liquidacion_deposito, inverse_of: :origenes
   belongs_to :cuenta_contable, optional: true
+  belongs_to :cuenta_ganancia_realizada_fx, class_name: 'CuentaContable', optional: true
+  belongs_to :cuenta_perdida_realizada_fx, class_name: 'CuentaContable', optional: true
 
   validates :tipo_origen, inclusion: { in: TIPOS }
   validates :modo_contrapartida, inclusion: { in: %w[cuenta_fija cuenta_origen_vinculada seleccion_documento] }
@@ -17,6 +19,7 @@ class OrigenConfiguracionLiquidacionDeposito < ApplicationRecord
   validates :tipo_origen, uniqueness: { scope: :configuracion_liquidacion_deposito_id }
   validate :modo_y_cuenta_coherentes
   validate :no_habilitar_cobro_sin_fuente_verificada
+  validate :politica_fx_valida
   validate :rechazar_creacion_en_configuracion_publicada, on: :create
   before_update :rechazar_mutacion_si_publicada
   before_destroy :rechazar_mutacion_si_publicada
@@ -51,6 +54,26 @@ class OrigenConfiguracionLiquidacionDeposito < ApplicationRecord
   def no_habilitar_cobro_sin_fuente_verificada
     return unless tipo_origen == 'cobro_vinculado' && habilitado?
     errors.add(:habilitado, 'el origen cobro vinculado permanece bloqueado hasta verificar la cuenta de fondos del recibo contabilizado.')
+  end
+
+  def politica_fx_valida
+    campos = [fuente_tasa_fx, tratamiento_valor_origen_fx, cuenta_ganancia_realizada_fx_id, cuenta_perdida_realizada_fx_id]
+    return if campos.all?(&:blank?)
+    if fuente_tasa_fx.present? && !%w[snapshot_deposito tasa_cambio_por_fecha captura_manual].include?(fuente_tasa_fx)
+      errors.add(:fuente_tasa_fx, 'no es una fuente de tasa FX admitida.')
+    end
+    unless %w[conservar_valor_libros reexpresar_a_tasa_liquidacion].include?(tratamiento_valor_origen_fx)
+      errors.add(:tratamiento_valor_origen_fx, 'debe indicar cómo se trata el valor de origen.')
+    end
+    if cuenta_ganancia_realizada_fx_id.blank? || cuenta_perdida_realizada_fx_id.blank? || cuenta_ganancia_realizada_fx_id == cuenta_perdida_realizada_fx_id
+      errors.add(:base, 'La política FX requiere cuentas nominales distintas para ganancia y pérdida realizada.')
+      return
+    end
+    [cuenta_ganancia_realizada_fx, cuenta_perdida_realizada_fx].each do |cuenta|
+      unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == TipoGrupo.nominal
+        errors.add(:base, 'Las cuentas de diferencias FX deben ser auxiliares nominales activas.')
+      end
+    end
   end
 
   def rechazar_mutacion_si_publicada

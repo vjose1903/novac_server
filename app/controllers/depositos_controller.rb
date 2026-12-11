@@ -1,6 +1,7 @@
 class DepositosController < ApplicationController
   before_action :authorize_liquidation_action!, only: [:liquidacion, :liquidar, :revertir_liquidacion]
-  before_action :set_deposito, only: [ :show, :anularDeposito, :liquidacion, :liquidar, :revertir_liquidacion ]
+  before_action :authorize_atestacion_monetaria!, only: [:atestacion_monetaria]
+  before_action :set_deposito, only: [ :show, :anularDeposito, :liquidacion, :liquidar, :revertir_liquidacion, :atestacion_monetaria ]
 
   # GET /depositos
   def index
@@ -47,10 +48,23 @@ class DepositosController < ApplicationController
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 
+  def atestacion_monetaria
+    atributos = params.require(:atestacion_monetaria).permit(:es_moneda_funcional_snapshot, :moneda_funcional_id,
+      :divisa_id, :divisa_codigo_snapshot, :importe_divisa, :tasa_aplicada, :importe_funcional,
+      :fuente_tasa, :referencia_evidencia, :motivo, :request_key).to_h.symbolize_keys
+    atributos[:es_moneda_funcional_snapshot] = ActiveModel::Type::Boolean.new.cast(atributos[:es_moneda_funcional_snapshot]) if atributos.key?(:es_moneda_funcional_snapshot)
+    atestacion = Contabilidad::AtestacionesMonetariasDepositos.new.atestar!(deposito: @deposito, atributos: atributos, actor: current_user)
+    render json: { data: { id: atestacion.id, atestada_at: atestacion.atestada_at.iso8601, fuente_tasa: atestacion.fuente_tasa,
+      referencia_evidencia: atestacion.referencia_evidencia, request_key: atestacion.request_key }, msg: ['La evidencia monetaria legacy quedó atestada.'] }, status: :created
+  rescue ActionController::ParameterMissing, Contabilidad::AtestacionesMonetariasDepositos::ErrorOperacion => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
   def liquidar
-    atributos = params.require(:liquidacion).permit(:fecha_liquidacion, :request_key, :evidencia_bancaria)
+    atributos = params.require(:liquidacion).permit(:fecha_liquidacion, :request_key, :evidencia_bancaria, :tasa_manual)
     liquidaciones_service.liquidar!(deposito: @deposito, fecha_liquidacion: atributos[:fecha_liquidacion],
-      request_key: atributos[:request_key], evidencia_bancaria: atributos[:evidencia_bancaria], actor: current_user)
+      request_key: atributos[:request_key], evidencia_bancaria: atributos[:evidencia_bancaria],
+      tasa_manual: atributos[:tasa_manual], actor: current_user)
     data = ActiveRecord::Base.transaction(isolation: :repeatable_read) do
       liquidaciones_service.consultar(deposito: @deposito)
     end
@@ -88,6 +102,17 @@ class DepositosController < ApplicationController
       .where(permisos: { descripcion: 'deposito' }, acciones: { descripcion: accion }).exists?
     return if autorizado
     render json: { data: nil, msg: ['No tiene permiso para consultar, liquidar o revertir depósitos.'] }, status: :forbidden
+  end
+
+  def authorize_atestacion_monetaria!
+    unless current_user
+      render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
+      return
+    end
+    autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'configuracion_liquidacion_deposito' }, acciones: { descripcion: 'create' }).exists?
+    return if autorizado
+    render json: { data: nil, msg: ['No tiene permiso contable para atestar la moneda histórica del depósito.'] }, status: :forbidden
   end
     # Use callbacks to share common setup or constraints between actions.
     def set_deposito

@@ -7,12 +7,15 @@ class Deposito < ApplicationRecord
   belongs_to :user_anulador,      class_name: 'User', optional: true
   belongs_to :last_user_update,   class_name: 'User', optional: true
   has_many :liquidaciones_depositos, dependent: :restrict_with_error
+  has_one :atestacion_monetaria, class_name: 'AtestacionMonetariaDeposito', dependent: :restrict_with_error
 
   validates :monto,             presence: { :message => "El monto del depósito no puede estar vacío." }, numericality: { greater_than: 0, :message => "La cantidad del monto del depósito debe de ser mayor a 0." }
   validates :fecha_equivalente, presence: { :message => "Debe de especificar una fecha para el depósito." }
   validate :origen_de_liquidacion_valido
   validate :proteger_cambios_despues_de_liquidar
+  validate :proteger_valores_originales_atestados
   before_destroy :proteger_eliminacion_liquidada
+  before_update :proteger_snapshot_monetario
 
   # =========================================================================================================================================================
 
@@ -50,6 +53,13 @@ class Deposito < ApplicationRecord
         deposito.last_user_update_id      = get_current_user[:id] if (!params[:id].nil? || params.has_key?(:id)) && !deposito.id.nil?
         deposito.cuenta_bancaria_id       = params[:cuenta_bancaria_id]
         deposito.divisa_id                = params[:divisa_id]
+        divisa_cambio_explicito = deposito.new_record? ||
+          (deposito.divisa_id.to_s != deposito.divisa_id_in_database.to_s && [true, false].include?(deposito.es_moneda_funcional_snapshot_in_database))
+        if divisa_cambio_explicito
+          divisa_snapshot = Divisa.find_by(id: deposito.divisa_id)
+          deposito.es_moneda_funcional_snapshot = divisa_snapshot.is_principal if [true, false].include?(divisa_snapshot&.is_principal)
+          deposito.divisa_codigo_snapshot = divisa_snapshot&.code.presence || divisa_snapshot&.simbolo.presence || divisa_snapshot&.nombre
+        end
         deposito.monto                    = params[:monto]
         deposito.comentario               = params[:comentario]
         deposito.numero_referencia        = params[:numero_referencia]
@@ -170,6 +180,21 @@ class Deposito < ApplicationRecord
     return unless liquidaciones_depositos.exists?
     errors.add(:base, 'No se puede eliminar un depósito con evidencia contable.')
     throw(:abort)
+  end
+
+  def proteger_snapshot_monetario
+    return unless will_save_change_to_es_moneda_funcional_snapshot? || will_save_change_to_divisa_codigo_snapshot?
+    return if will_save_change_to_divisa_id? && liquidaciones_depositos.none?
+
+    errors.add(:es_moneda_funcional_snapshot, 'el snapshot monetario solo cambia al actualizar explícitamente la divisa de un depósito sin liquidación.')
+    throw(:abort)
+  end
+
+  def proteger_valores_originales_atestados
+    return unless persisted? && atestacion_monetaria
+    campos = %w[divisa_id monto tasa monto_local]
+    return if (changes_to_save.keys & campos).empty?
+    errors.add(:base, 'Los importes originales de un depósito atestado son inmutables; la corrección requiere revisión contable nueva.')
   end
 
   # =========================================================================================================================================================

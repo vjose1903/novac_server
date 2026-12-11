@@ -282,6 +282,26 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         contrapartida.first.selector_key == 'cuenta_contrapartida_deposito' && contrapartida.first.omitir_si_cero == false &&
         contrapartida.first.cuenta_contable_id.nil?
     end
+    if %w[deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(key)
+      banco = lineas.select { |linea| linea.rol_contable_semantico == 'banco_deposito' }
+      contrapartida = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_contrapartida_deposito' }
+      diferencias = lineas.select { |linea| %w[ganancia_realizada perdida_realizada].include?(linea.rol_contable_semantico) }
+      diferencias_validas = diferencias.all? do |linea|
+        linea.ambito == 'documento' && linea.selector_tipo == 'cuenta_politica_fx' &&
+          linea.importe_key == 'ganancia_perdida_realizada' && linea.omitir_si_cero == true &&
+          ((linea.rol_contable_semantico == 'ganancia_realizada' && linea.lado == 'credito') ||
+            (linea.rol_contable_semantico == 'perdida_realizada' && linea.lado == 'debito'))
+      end
+      forma_fx = lineas.length == 4 && banco.one? && contrapartida.one? && diferencias.map(&:rol_contable_semantico).sort == %w[ganancia_realizada perdida_realizada].sort &&
+        banco.first.ambito == 'documento' && banco.first.lado == 'debito' && banco.first.importe_key == 'total' &&
+        banco.first.selector_tipo == 'cuenta_bancaria' && banco.first.selector_key == 'banco_deposito' &&
+        banco.first.omitir_si_cero == false && banco.first.cuenta_contable_id.nil? &&
+        contrapartida.first.ambito == 'documento' && contrapartida.first.lado == 'credito' &&
+        contrapartida.first.importe_key == 'valor_funcional_origen_fx' && contrapartida.first.selector_tipo == 'cuenta_origen' &&
+        contrapartida.first.selector_key == 'cuenta_contrapartida_deposito' && contrapartida.first.omitir_si_cero == false &&
+        contrapartida.first.cuenta_contable_id.nil? && diferencias_validas
+      errores << 'La plantilla FX requiere banco, contrapartida por valor de origen y líneas opcionales para diferencias realizadas.' unless forma_fx
+    end
     if key == 'conduce_independiente_costo_diferido'
       debit = lineas.select { |linea| linea.rol_contable_semantico == 'mercancia_entregada_no_facturada' }
       credit = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }

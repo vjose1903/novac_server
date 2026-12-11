@@ -294,7 +294,12 @@ module Contabilidad
           return
         end
 
-        if fuente == 'reversa'
+        if fuente == 'deposito_fx'
+          validar_evidencia_liquidacion_deposito_fx!(detalle, propuesta, linea_plantilla, snapshot, rol)
+          return
+        end
+
+        if fuente == 'reversa' && proposal_value(propuesta, :origen_type).to_s == 'LiquidacionTransferencia'
           reversas = {
             'transferencia_salida_reversion' => ['salida', 'banco_origen'],
             'transferencia_entrada_reversion' => ['entrada', 'banco_destino']
@@ -315,6 +320,19 @@ module Contabilidad
             evidencia_original.linea_plantilla_asiento_automatico_id.to_s == linea_plantilla.id.to_s &&
             valores_snapshot_iguales?(snapshot, evidencia_original)
           raise ErrorPersistencia, 'La reversa no conserva exactamente la evidencia monetaria de la línea bancaria original.' unless coincide
+          return
+        end
+
+        if fuente == 'reversa' && proposal_value(propuesta, :origen_type).to_s == 'LiquidacionDeposito'
+          liquidacion = LiquidacionDeposito.includes(cabeza_asiento_contable: { detalles_asientos_contables: :evidencia_moneda_detalle_asiento })
+            .find_by(id: proposal_value(propuesta, :origen_id))
+          original = liquidacion&.cabeza_asiento_contable&.detalles_asientos_contables&.find do |item|
+            item.rol_contable.to_s == rol && item.evidencia_moneda_detalle_asiento.present?
+          end
+          original_evidencia = original&.evidencia_moneda_detalle_asiento
+          coincide = original_evidencia && linea_plantilla.rol_contable_semantico(proposal_value(propuesta, :plantilla_key)).to_s == rol &&
+            valores_snapshot_iguales?(snapshot, original_evidencia)
+          raise ErrorPersistencia, 'La reversa del depósito debe copiar exactamente el snapshot monetario de cada rol original.' unless coincide
           return
         end
 
@@ -436,6 +454,71 @@ module Contabilidad
         end
       rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
         raise ErrorPersistencia, 'La evidencia del pago FX contiene una tasa, importe o fecha inválidos.'
+      end
+
+      def validar_evidencia_liquidacion_deposito_fx!(detalle, propuesta, linea, snapshot, rol)
+        deposito = Deposito.includes(:cuenta_bancaria, :atestacion_monetaria).find_by(id: proposal_value(propuesta, :origen_id))
+        tipo = { 'deposito_traslado_caja' => 'traslado_caja', 'deposito_otro' => 'otro',
+          'deposito_fx_traslado_caja' => 'traslado_caja', 'deposito_fx_otro' => 'otro' }[proposal_value(propuesta, :evento_key).to_s]
+        fecha_liquidacion = proposal_value(propuesta, :fecha).to_date
+        origen_config = OrigenConfiguracionLiquidacionDeposito.joins(:configuracion_liquidacion_deposito)
+          .where(tipo_origen: tipo).where('configuraciones_liquidaciones_depositos.publicada_at IS NOT NULL AND configuraciones_liquidaciones_depositos.vigente_desde <= ?', fecha_liquidacion)
+          .order('configuraciones_liquidaciones_depositos.vigente_desde DESC, configuraciones_liquidaciones_depositos.version DESC').first
+        atestacion = deposito&.atestacion_monetaria
+        clasificacion = deposito&.es_moneda_funcional_snapshot
+        divisa_id = deposito&.divisa_id
+        importe_origen = deposito&.monto
+        tasa_origen_guardada = deposito&.tasa
+        valor_origen_guardado = deposito&.monto_local
+        codigo = deposito&.divisa_codigo_snapshot
+        if atestacion
+          clasificacion = atestacion.es_moneda_funcional_snapshot
+          divisa_id = atestacion.divisa_id
+          importe_origen = atestacion.importe_divisa
+          tasa_origen_guardada = atestacion.tasa_aplicada
+          valor_origen_guardado = atestacion.importe_funcional
+          codigo = atestacion.divisa_codigo_snapshot
+        end
+        fecha = line_value(snapshot, :fecha_tasa).to_s
+        tasa = decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10)
+        importe = decimal_snapshot(line_value(snapshot, :importe_divisa), 6)
+        unless deposito&.persisted? && clasificacion == false && codigo.present? && origen_config&.persisted? &&
+            line_value(snapshot, :es_moneda_funcional_snapshot) == false && line_value(snapshot, :divisa_id).to_s == divisa_id.to_s &&
+            line_value(snapshot, :divisa_codigo_snapshot).to_s == codigo.to_s && importe == importe_origen.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+            tasa.positive? && fecha.present? && decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6).zero? &&
+            linea.rol_contable_semantico(proposal_value(propuesta, :plantilla_key)).to_s == rol
+          raise ErrorPersistencia, 'La evidencia monetaria requiere un depósito FX y una línea de rol válida.'
+        end
+        origen = origen_config
+        source = origen.fuente_tasa_fx
+        expected_tasa, expected_id, expected_fecha = case source
+        when 'snapshot_deposito' then [tasa_origen_guardada.to_d.round(10, BigDecimal::ROUND_HALF_UP), nil, deposito.fecha_equivalente.to_date.iso8601]
+        when 'tasa_cambio_por_fecha'
+          tasas = TasaCambio.where(divisa_id: divisa_id, fecha_equivalente: fecha_liquidacion).limit(2).to_a
+          raise ErrorPersistencia, 'La evidencia FX del depósito no tiene una tasa única para la fecha publicada.' unless tasas.one?
+          [tasas.first.valor.to_d.round(10, BigDecimal::ROUND_HALF_UP), tasas.first.id, fecha_liquidacion.iso8601]
+        when 'captura_manual' then [tasa, nil, fecha_liquidacion.iso8601]
+        else raise ErrorPersistencia, 'La fuente de tasa FX del depósito no está permitida.'
+        end
+        if rol == 'banco_deposito'
+          coincide = linea.selector_tipo == 'cuenta_bancaria' && linea.selector_key == rol && tasa == expected_tasa &&
+            line_value(snapshot, :tasa_cambio_id).to_s == expected_id.to_s && fecha == expected_fecha &&
+            detalle.cuenta_contable_auxiliar_id.to_s == deposito.cuenta_bancaria.cuenta_contable_id.to_s &&
+            (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP) == (detalle.valor_debito.to_d.presence || detalle.valor_credito.to_d).round(6, BigDecimal::ROUND_HALF_UP)
+        elsif rol == 'cuenta_contrapartida_deposito'
+          tasa_origen = tasa_origen_guardada.to_d.round(10, BigDecimal::ROUND_HALF_UP)
+          tasa_esperada = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? tasa_origen : expected_tasa
+          fecha_esperada = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? deposito.fecha_equivalente.to_date.iso8601 : fecha_liquidacion.iso8601
+          monto_esperado = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? valor_origen_guardado.to_d.round(6, BigDecimal::ROUND_HALF_UP) : (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP)
+          coincide = linea.selector_tipo == 'cuenta_origen' && linea.selector_key == rol && tasa == tasa_esperada && fecha == fecha_esperada &&
+            detalle.cuenta_contable_auxiliar_id.to_s == (origen.modo_contrapartida == 'cuenta_fija' ? origen.cuenta_contable_id : deposito.cuenta_contable_contrapartida_id).to_s &&
+            monto_esperado == (detalle.valor_credito.to_d.presence || detalle.valor_debito.to_d).round(6, BigDecimal::ROUND_HALF_UP)
+        else
+          raise ErrorPersistencia, 'La plantilla de depósito FX contiene un rol con evidencia monetaria no permitido.'
+        end
+        raise ErrorPersistencia, 'La evidencia monetaria del depósito FX no coincide con su origen, tasa o importe GL.' unless coincide
+      rescue ArgumentError, TypeError, NoMethodError
+        raise ErrorPersistencia, 'La evidencia FX del depósito contiene datos inválidos.'
       end
 
       def validar_evidencia_tender_fx_recibo!(detalle, propuesta, linea, snapshot, rol)

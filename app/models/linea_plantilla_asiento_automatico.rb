@@ -4,7 +4,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
   SELECTORES_VALIDOS = %w[cuenta_fija entidad_configurada cuenta_forma_pago cuenta_origen cuenta_bancaria cuenta_politica_fx].freeze
   LADOS_VALIDOS = %w[debito credito].freeze
   AMBITOS_VALIDOS = %w[documento detalle pago aplicacion].freeze
-  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+  FUENTES_IMPORTE_VALIDAS = %w[total itbis descuento_valor base_neta base_bruta valor_funcional valor_funcional_origen_fx wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
   ROLES_CONTABLES_POR_EVENTO = {
     'factura_compra' => { 'inventario' => 'inventario' },
     'factura_compra_contado_efectivo' => { 'inventario' => 'inventario' },
@@ -22,9 +22,12 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     'transferencia_salida' => { 'cuenta_transito' => 'cuenta_transito', 'banco_origen' => 'banco_origen' },
     'transferencia_entrada' => { 'banco_destino' => 'banco_destino', 'cuenta_transito' => 'cuenta_transito' },
     'liquidacion_suplidor_cheque' => { 'cheque_pendiente_liquidacion' => 'cheque_pendiente_liquidacion', 'banco_cheque_liquidacion' => 'banco_cheque_liquidacion' },
-    'deposito_traslado_caja' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
-    'deposito_cobro_vinculado' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
-    'deposito_otro' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito' },
+    'deposito_traslado_caja' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito', 'ganancia_realizada' => 'ganancia_realizada', 'perdida_realizada' => 'perdida_realizada' },
+    'deposito_cobro_vinculado' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito', 'ganancia_realizada' => 'ganancia_realizada', 'perdida_realizada' => 'perdida_realizada' },
+    'deposito_otro' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito', 'ganancia_realizada' => 'ganancia_realizada', 'perdida_realizada' => 'perdida_realizada' },
+    'deposito_fx_traslado_caja' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito', 'ganancia_realizada' => 'ganancia_realizada', 'perdida_realizada' => 'perdida_realizada' },
+    'deposito_fx_cobro_vinculado' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito', 'ganancia_realizada' => 'ganancia_realizada', 'perdida_realizada' => 'perdida_realizada' },
+    'deposito_fx_otro' => { 'banco_deposito' => 'banco_deposito', 'cuenta_contrapartida_deposito' => 'cuenta_contrapartida_deposito', 'ganancia_realizada' => 'ganancia_realizada', 'perdida_realizada' => 'perdida_realizada' },
     'revaluacion_bancaria_fx' => {
       'banco_ganancia_revaluacion_fx' => 'banco_ganancia_revaluacion_fx',
       'ganancia_no_realizada_fx' => 'ganancia_no_realizada_fx',
@@ -171,8 +174,12 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     if %w[transferencia_salida transferencia_entrada].include?(evento) && ambito == 'documento' && importe_key == 'total'
       return selector_key.to_s if %w[cuenta_transito banco_origen banco_destino].include?(selector_key.to_s)
     end
-    if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(evento) && ambito == 'documento' && importe_key == 'total'
+    if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(evento) && ambito == 'documento' && %w[total valor_funcional_origen_fx].include?(importe_key)
       return selector_key.to_s if %w[banco_deposito cuenta_contrapartida_deposito].include?(selector_key.to_s)
+    end
+    if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(evento) && ambito == 'documento'
+      return selector_key.to_s if selector_tipo == 'cuenta_politica_fx' && importe_key == 'ganancia_perdida_realizada' && %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s)
+      return 'cuenta_contrapartida_deposito' if importe_key == 'valor_funcional_origen_fx' && selector_key.to_s == 'cuenta_contrapartida_deposito'
     end
 
     nil
@@ -203,7 +210,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       { 'banco_destino' => 'debito', 'cuenta_transito' => 'credito' }.fetch(rol)
     elsif plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
       { 'cheque_pendiente_liquidacion' => 'debito', 'banco_cheque_liquidacion' => 'credito' }.fetch(rol)
-    elsif %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(plantilla_asiento_automatico&.key)
+    elsif %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(plantilla_asiento_automatico&.key)
       { 'banco_deposito' => 'debito', 'cuenta_contrapartida_deposito' => 'credito' }.fetch(rol)
     elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(plantilla_asiento_automatico&.key) && rol == 'inventario'
       'debito'
@@ -215,9 +222,9 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       'credito'
     elsif rol == 'banco_recibo_fx' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
       'debito'
-    elsif rol == 'ganancia_realizada' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
+    elsif rol == 'ganancia_realizada' && (%w[recibo_ingreso deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(plantilla_asiento_automatico&.key))
       'credito'
-    elsif rol == 'perdida_realizada' && plantilla_asiento_automatico&.key == 'recibo_ingreso'
+    elsif rol == 'perdida_realizada' && (%w[recibo_ingreso deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(plantilla_asiento_automatico&.key))
       'debito'
     elsif rol == 'cuenta_por_pagar_fx' && plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
       'debito'
@@ -453,7 +460,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       evento = plantilla_asiento_automatico&.key
       clave_permitida = (evento == 'transferencia_salida' && selector_key == 'banco_origen') ||
         (evento == 'transferencia_entrada' && selector_key == 'banco_destino') ||
-        (%w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro].include?(evento) && selector_key == 'banco_deposito') ||
+        (%w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(evento) && selector_key == 'banco_deposito') ||
         (evento == 'liquidacion_suplidor_cheque' && selector_key == 'banco_cheque_liquidacion') ||
         (evento == 'pago_suplidor_cheque' && selector_key == 'banco_cheque') ||
         (evento == 'recibo_ingreso' && selector_key == 'banco_recibo_fx') ||
@@ -476,7 +483,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       errors.add(:cuenta_contable, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if cuenta_contable_id.present?
       errors.add(:configuracion_entidad_cuenta, 'no aplica para cuentas bancarias resueltas desde la transferencia.') if configuracion_entidad_cuenta_id.present?
     when 'cuenta_politica_fx'
-      permitido = %w[recibo_ingreso pago_suplidor_fx].include?(plantilla_asiento_automatico&.key) && ambito == 'documento' &&
+      permitido = (%w[recibo_ingreso pago_suplidor_fx deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(plantilla_asiento_automatico&.key)) && ambito == 'documento' &&
         %w[ganancia_realizada perdida_realizada].include?(selector_key.to_s) && importe_key == 'ganancia_perdida_realizada'
       permitido ||= plantilla_asiento_automatico&.key == 'revaluacion_bancaria_fx' && ambito == 'documento' &&
         ((selector_key == 'ganancia_no_realizada_fx' && importe_key == 'ganancia_revaluacion_fx') ||

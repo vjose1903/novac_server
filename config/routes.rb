@@ -414,6 +414,7 @@ Rails.application.routes.draw do
     end
     member do
       get :liquidacion
+      post :atestacion_monetaria
       post :liquidar
       post 'liquidaciones/:liquidacion_id/revertir' => 'depositos#revertir_liquidacion', as: :revertir_liquidacion
     end
