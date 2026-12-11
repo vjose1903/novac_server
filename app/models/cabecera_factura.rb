@@ -53,7 +53,7 @@ class CabeceraFactura < ApplicationRecord
   before_update :proteger_snapshot_monetario_fx
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_partida_cxp_fx
-  before_destroy :proteger_partida_cxp_fx
+  before_destroy :proteger_borrado_partida_cxp_fx
 
   # Callbacks
   after_create :generar_identificador
@@ -106,12 +106,65 @@ class CabeceraFactura < ApplicationRecord
 
   def proteger_partida_cxp_fx
     return unless persisted? && PartidaCuentaPagarDivisa.exists?(cabecera_factura_id: id)
+    return if @actualizacion_balance_cxp_fx && cambios_cache_cxp_fx_validos? && balance_coincide_subledger_cxp_fx?
 
     errors.add(:base, 'La compra tiene una partida CxP FX histórica; no se puede modificar ni eliminar hasta que exista una reversa contable segura.')
     throw(:abort)
   end
 
+  def proteger_borrado_partida_cxp_fx
+    return unless persisted? && PartidaCuentaPagarDivisa.exists?(cabecera_factura_id: id)
+
+    errors.add(:base, 'La compra tiene una partida CxP FX histórica; no se puede modificar ni eliminar hasta que exista una reversa contable segura.')
+    throw(:abort)
+  end
+
+  def cambios_cache_cxp_fx_validos?
+    (changes_to_save.keys - %w[balance pagada fecha_completada updated_at]).empty?
+  end
+
+  def balance_coincide_subledger_cxp_fx?(saldo_solicitado = balance)
+    partidas = PartidaCuentaPagarDivisa.where(cabecera_factura_id: id).order(:id).lock.to_a
+    iniciales = partidas.select { |partida| partida.evento == 'factura' && partida.lado == 'credito' }
+    return false unless iniciales.one? && tipo.to_s.casecmp('compra').zero? &&
+      condicion.to_s.casecmp('crédito').zero? && divisa&.is_principal == false
+
+    saldo = partidas.sum(BigDecimal('0')) do |partida|
+      importe = BigDecimal(partida.importe_divisa.to_s)
+      partida.lado == 'credito' ? importe : -importe
+    end.round(6, BigDecimal::ROUND_HALF_UP)
+    saldo >= 0 && BigDecimal(saldo_solicitado.to_s).round(6, BigDecimal::ROUND_HALF_UP) == saldo
+  rescue ArgumentError, TypeError, FloatDomainError
+    false
+  end
+
   public
+
+  # The operational balance is a cache of the immutable CxP FX ledger. Writers
+  # may refresh only these three cache fields, inside the ledger transaction,
+  # and only to the balance that the persisted append-only entries derive.
+  def actualizar_balance_desde_subledger_cxp_fx!(balance:, pagada: self.pagada, fecha_completada: self.fecha_completada)
+    raise ArgumentError, 'La actualización del saldo CxP FX requiere una transacción activa.' unless self.class.connection.transaction_open?
+    raise ArgumentError, 'No se puede actualizar el saldo sin partidas CxP FX persistidas.' unless
+      persisted? && PartidaCuentaPagarDivisa.exists?(cabecera_factura_id: id)
+    raise ArgumentError, 'El balance solicitado no coincide con el saldo firmado del subledger CxP FX.' unless
+      balance_coincide_subledger_cxp_fx?(balance)
+    raise ArgumentError, 'La factura pagada debe tener saldo cero y fecha de completado.' if pagada &&
+      (!BigDecimal(balance.to_s).zero? || fecha_completada.blank?)
+    raise ArgumentError, 'La fecha de completado solo se conserva cuando la factura está pagada.' if !pagada && fecha_completada.present?
+    cambios_no_cache = changes_to_save.keys - %w[balance pagada fecha_completada updated_at]
+    raise ArgumentError, 'La actualización CxP FX solo puede modificar balance, estado de pago y fecha de completado.' if cambios_no_cache.any?
+
+    self.balance = balance
+    self.pagada = pagada
+    self.fecha_completada = fecha_completada
+    return true if changes_to_save.empty?
+
+    @actualizacion_balance_cxp_fx = true
+    save!
+  ensure
+    @actualizacion_balance_cxp_fx = false
+  end
 
   def fiscal_document_locked?
     serie == SerieFactura.electronica &&

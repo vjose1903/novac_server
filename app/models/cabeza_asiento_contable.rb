@@ -284,7 +284,7 @@ class CabezaAsientoContable < ApplicationRecord
   end
 
   def bloquear_cambio_en_conciliacion_cerrada
-    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+    mensaje = Contabilidad::ConciliacionBancariaLock.lock_and_check_closed!(
       cuenta_ids: cuentas_gl_asiento,
       fechas: [fecha_equivalente_in_database, fecha_equivalente]
     )
@@ -292,7 +292,7 @@ class CabezaAsientoContable < ApplicationRecord
   end
 
   def asegurar_lock_conciliacion_gl
-    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+    mensaje = Contabilidad::ConciliacionBancariaLock.lock_and_check_closed!(
       cuenta_ids: cuentas_gl_asiento,
       fechas: [fecha_equivalente_in_database, fecha_equivalente]
     )
@@ -303,7 +303,7 @@ class CabezaAsientoContable < ApplicationRecord
   end
 
   def bloquear_borrado_en_conciliacion_cerrada
-    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+    mensaje = Contabilidad::ConciliacionBancariaLock.lock_and_check_closed!(
       cuenta_ids: cuentas_gl_asiento,
       fechas: [fecha_equivalente]
     )

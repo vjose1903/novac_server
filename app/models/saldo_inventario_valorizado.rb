@@ -1,4 +1,7 @@
 class SaldoInventarioValorizado < ApplicationRecord
+  self.table_name = 'saldos_inventario_valorizados'
+  self.primary_key = 'articulo_id'
+
   belongs_to :articulo
 
   validates :cantidad_base, :valor_funcional, :costo_promedio_funcional, presence: true

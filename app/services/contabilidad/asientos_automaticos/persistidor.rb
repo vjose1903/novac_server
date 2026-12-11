@@ -235,7 +235,7 @@ module Contabilidad
         linea_plantilla = LineaPlantillaAsientoAutomatico.includes(:plantilla_asiento_automatico)
           .find_by(id: plantilla_linea_id)
         plantilla = linea_plantilla&.plantilla_asiento_automatico
-        unless plantilla_linea && plantilla&.key.to_s == proposal_value(propuesta, :plantilla_key).to_s &&
+        unless linea_plantilla && plantilla&.key.to_s == proposal_value(propuesta, :plantilla_key).to_s &&
             plantilla.version.to_s == proposal_value(propuesta, :plantilla_version).to_s
           raise ErrorPersistencia, 'La evidencia monetaria no coincide con la línea/versión de plantilla del posting.'
         end

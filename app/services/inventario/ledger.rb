@@ -41,8 +41,10 @@ module Inventario
         valor.map { |item| canonicalizar(item) }
       when BigDecimal
         valor.to_s('F')
-      when Date, Time, DateTime
+      when DateTime, Time
         valor.iso8601(6)
+      when Date
+        valor.iso8601
       else
         valor
       end

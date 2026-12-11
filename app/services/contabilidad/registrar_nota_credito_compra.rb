@@ -108,16 +108,35 @@ module Contabilidad
       raise Error, 'La factura debe estar activa.' unless invoice.estado?
       raise Error, 'La factura no corresponde al suplidor seleccionado.' unless supplier && invoice.suplidor_id == supplier.id
       raise Error, 'La nota recibida debe usar una divisa extranjera.' unless invoice.divisa && invoice.divisa.is_principal == false
-      already_paid = PartidaCuentaPagarDivisa.where(cabecera_factura_id: invoice.id, evento: 'pago')
-        .where.not(id: PartidaCuentaPagarDivisa.where(evento: 'reversa').select(:partida_origen_id)).exists?
-      raise Error, 'No se puede registrar la nota después de un pago FX de esta factura.' if already_paid
     end
 
     def saldo_disponible(invoice, source)
       pending_notes = NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: invoice.id, estado: 'pendiente_contabilizar')
-      fx = source.importe_divisa - pending_notes.sum(:importe_divisa)
-      functional = source.importe_funcional - pending_notes.sum(:importe_funcional_estimado)
-      [fx, functional]
+      movimientos = PartidaCuentaPagarDivisa.where(cabecera_factura_id: invoice.id)
+        .where.not(id: source.id).order(:fecha_operacion, :id).lock.to_a
+      saldo_fx, saldo_funcional = movimientos.reduce(
+        [decimal!(source.importe_divisa, 'El saldo FX inicial'), decimal!(source.importe_funcional, 'El saldo funcional inicial')]
+      ) do |(fx, funcional), partida|
+        signo = partida.lado == 'credito' ? BigDecimal('1') : BigDecimal('-1')
+        [
+          fx + signo * decimal!(partida.importe_divisa, 'El movimiento CxP FX'),
+          funcional + signo * decimal!(partida.importe_funcional, 'El movimiento funcional CxP FX')
+        ]
+      end
+      saldo_fx = saldo_fx.round(6, BigDecimal::ROUND_HALF_UP)
+      saldo_funcional = saldo_funcional.round(6, BigDecimal::ROUND_HALF_UP)
+      balance_operativo = decimal!(invoice.balance, 'El balance operativo de la factura').round(6, BigDecimal::ROUND_HALF_UP)
+      raise Error, 'El balance operativo de la factura no coincide con el subledger CxP FX.' unless balance_operativo == saldo_fx
+
+      reservado_fx = pending_notes.sum(:importe_divisa).to_d.round(6, BigDecimal::ROUND_HALF_UP)
+      reservado_funcional = pending_notes.sum(:importe_funcional_estimado).to_d.round(6, BigDecimal::ROUND_HALF_UP)
+      disponible_fx = (saldo_fx - reservado_fx).round(6, BigDecimal::ROUND_HALF_UP)
+      disponible_funcional = (saldo_funcional - reservado_funcional).round(6, BigDecimal::ROUND_HALF_UP)
+      unless disponible_fx.positive? && disponible_funcional.positive?
+        raise Error, 'La factura no conserva saldo CxP FX disponible para otra nota de crédito.'
+      end
+
+      [disponible_fx, disponible_funcional]
     end
 
     def decimal!(value, label)

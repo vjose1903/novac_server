@@ -12,6 +12,10 @@ class PagoFacturaDetalle < ApplicationRecord
 
   def proteger_snapshot_cxp_fx
     return unless aplicacion_pago_factura_divisa.present? || partidas_cuentas_pagar_divisas.exists?
+    # `is_ultimo` is a derived operational marker used to restore the prior
+    # payment after a compensating reversal; it is not part of the FX snapshot.
+    cambios_no_operativos = changes_to_save.keys - %w[is_ultimo updated_at]
+    return if will_save_change_to_is_ultimo? && cambios_no_operativos.empty?
 
     errors.add(:base, 'El detalle tiene snapshots CxP FX append-only y no se puede editar ni eliminar.')
     throw(:abort)

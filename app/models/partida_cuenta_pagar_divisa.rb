@@ -156,8 +156,8 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       detalle_reverso.cuenta_contable_control_id.to_s == detalle_original.cuenta_contable_control_id.to_s &&
       detalle_reverso.tercero_type.to_s == detalle_original.tercero_type.to_s &&
       detalle_reverso.tercero_id.to_s == detalle_original.tercero_id.to_s &&
-      decimal(detalle_reverso.valor_credito, 6) == decimal(detalle_original.valor_debito, 6) &&
-      decimal(detalle_reverso.valor_debito, 6).zero? &&
+      decimal_lado_gl(detalle_reverso.valor_credito, 6) == decimal_lado_gl(detalle_original.valor_debito, 6) &&
+      decimal_lado_gl(detalle_reverso.valor_debito, 6).zero? &&
       linea_cxp_nota_procesada?(reversion.nota_credito_compra, lado: 'credito', importe: importe_funcional,
         evento_key: 'nota_credito_compra_fx_reversa', asiento_id: detalle_reverso&.cabeza_asiento_contable_id)
     errors.add(:base, 'La partida de reversa debe espejear exactamente la línea CxP FX de la NC contabilizada.') unless valido
@@ -180,7 +180,8 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       detalle.origen_type == 'NotaCreditoCompra' && detalle.origen_id.to_s == nota.id.to_s &&
       detalle.tercero_type == 'Suplidor' && detalle.tercero_id.to_s == suplidor_id.to_s &&
       detalle.cuenta_contable_auxiliar&.estado && contabilizacion.present? &&
-      decimal(detalle.valor_debito, 6) == decimal(debit, 6) && decimal(detalle.valor_credito, 6) == decimal(credit, 6)
+      decimal_lado_gl(detalle.valor_debito, 6) == decimal_lado_gl(debit, 6) &&
+      decimal_lado_gl(detalle.valor_credito, 6) == decimal_lado_gl(credit, 6)
   end
 
   def snapshot_compra_coincide
@@ -294,8 +295,8 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       detalle_reverso.entidad_type.to_s == detalle_original.entidad_type.to_s &&
       detalle_reverso.entidad_id.to_s == detalle_original.entidad_id.to_s &&
       detalle_reverso.cuenta_comun == detalle_original.cuenta_comun &&
-      decimal(detalle_reverso.valor_credito, 6) == decimal(detalle_original.valor_debito, 6) &&
-      decimal(detalle_reverso.valor_debito, 6).zero?
+      decimal_lado_gl(detalle_reverso.valor_credito, 6) == decimal_lado_gl(detalle_original.valor_debito, 6) &&
+      decimal_lado_gl(detalle_reverso.valor_debito, 6).zero?
 
     errors.add(:base, 'La partida de reversa debe espejear exactamente el pago FX y su línea histórica de CxP.') unless valido
   rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
@@ -320,9 +321,11 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       (!detalle_origen_type || (detalle.origen_detalle_type == detalle_origen_type && detalle.origen_detalle_id.to_s == detalle_origen_id.to_s)) &&
       detalle.tercero_type == 'Suplidor' && detalle.tercero_id.to_s == suplidor_id.to_s &&
       detalle.cuenta_contable_auxiliar&.estado && contabilizacion.present? &&
-      decimal(detalle.valor_debito, 6) == decimal(valor_debito, 6) &&
-      decimal(detalle.valor_credito, 6) == decimal(valor_credito, 6)
+      decimal_lado_gl(detalle.valor_debito, 6) == decimal_lado_gl(valor_debito, 6) &&
+      decimal_lado_gl(detalle.valor_credito, 6) == decimal_lado_gl(valor_credito, 6)
     errors.add(:detalle_asiento_contable, 'debe corresponder a la línea GL procesada de CxP con importe, tercero y origen coincidentes.') unless es_linea
+  rescue ArgumentError, TypeError, FloatDomainError
+    errors.add(:detalle_asiento_contable, 'contiene importes GL no válidos para el snapshot CxP FX.')
   end
 
   def bloquear_escritura_pago_fx
@@ -335,6 +338,15 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
     raise ArgumentError if value.blank?
 
     BigDecimal(value.to_s).round(scale, BigDecimal::ROUND_HALF_UP)
+  end
+
+  def decimal_lado_gl(value, scale)
+    return BigDecimal('0') if value.nil?
+
+    importe = BigDecimal(value.to_s)
+    raise ArgumentError unless importe.finite?
+
+    importe.round(scale, BigDecimal::ROUND_HALF_UP)
   end
 
   def rechazar_mutacion

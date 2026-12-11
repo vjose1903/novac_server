@@ -53,7 +53,7 @@ module Contabilidad
           importe_funcional: importe_funcional, nota_credito_compra: @nota
         )
         balance_nuevo = (saldo_divisa - importe_divisa).round(6, BigDecimal::ROUND_HALF_UP)
-        @factura.update!(balance: balance_nuevo.to_f)
+        @factura.actualizar_balance_desde_subledger_cxp_fx!(balance: balance_nuevo.to_f)
         partida
       end
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, PeriodoFiscal::PeriodoCerradoError => error

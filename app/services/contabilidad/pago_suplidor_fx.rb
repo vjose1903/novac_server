@@ -122,7 +122,9 @@ module Contabilidad
 
       @response.set_data(@pago, { all: true }, PagoFactura.models_includes)
       @response.add_msg('Pago FX a suplidor registrado correctamente.')
+      @response
     rescue StandardError => error
+      @last_error = error
       @response.set_status(HTTP_STATUS_CODE[:conflict])
       @response.add_msg(error.message.presence || 'No se pudo registrar el pago FX a suplidor.')
       @response
@@ -170,7 +172,7 @@ module Contabilidad
         raise Error, 'El asiento original no tiene líneas para revertir.' if detalles_originales.empty?
         periodo = PeriodoFiscal.with_open_period_for!(@fecha)
         asiento_reverso = crear_asiento_reverso!(asiento_original, detalles_originales, periodo)
-        evento_reverso = crear_evento_reverso!(asiento_original, asiento_reverso)
+        evento_reverso = crear_evento_reverso!(evento_original, asiento_reverso)
         @reversion = ReversionPagoFacturaDivisa.create!(
           pago_factura: @pago, contabilizacion_automatica_original: evento_original,
           contabilizacion_automatica_reversa: evento_reverso,
@@ -184,9 +186,12 @@ module Contabilidad
       end
       @response.set_data(@reversion)
       @response.add_msg('Pago FX a suplidor revertido correctamente.')
+      @response
     rescue StandardError => error
+      @last_error = error
       @response.set_status(HTTP_STATUS_CODE[:conflict])
-      @response.add_msg(error.message.presence || 'No se pudo revertir el pago FX a suplidor.')
+      mensaje = error.is_a?(ActiveRecord::RecordInvalid) ? error.record.errors.full_messages.to_sentence : error.message
+      @response.add_msg(mensaje.presence || 'No se pudo revertir el pago FX a suplidor.')
       @response
     end
 
@@ -279,7 +284,9 @@ module Contabilidad
     end
 
     def bloquear_nota_credito!(factura_id)
-      if NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: factura_id, estado: 'pendiente_contabilizar').exists?
+      notas_activas = NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: factura_id, estado: 'pendiente_contabilizar')
+        .where.not(id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id))
+      if notas_activas.exists?
         raise Error, 'La factura tiene una nota de crédito de compra pendiente de contabilizar; el pago FX continúa bloqueado.'
       end
 
@@ -330,7 +337,7 @@ module Contabilidad
     end
 
     def politica_vigente!
-      configuracion = ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
+      configuracion = ::ConfiguracionMonedaExtranjera.includes(:politicas_monedas_extranjeras)
         .where('vigente_desde <= ? AND publicada_at IS NOT NULL', @fecha)
         .order(vigente_desde: :desc, version: :desc).first
       politica = configuracion&.politicas_monedas_extranjeras&.find { |item| item.evento_key == EVENTO }
@@ -418,7 +425,6 @@ module Contabilidad
           balance_anterior_factura: anterior.to_f, balance_factura: nuevo.to_f,
           is_ultimo: true, descripcion: nil, pago_a_tiempo: nil
         )
-        factura.update!(balance: nuevo.to_f, pagada: nuevo.zero?, fecha_completada: nuevo.zero? ? @fecha : nil)
         item[:detalle] = detalle
       end
     end
@@ -480,6 +486,10 @@ module Contabilidad
           pago_factura_detalle: detalle, aplicacion_pago_factura_divisa: aplicacion,
           tender_pago_factura_divisa: tender, partida_origen: item[:origen]
         )
+        item[:factura].actualizar_balance_desde_subledger_cxp_fx!(
+          balance: item[:balance_nuevo].to_f, pagada: item[:balance_nuevo].zero?,
+          fecha_completada: item[:balance_nuevo].zero? ? @fecha : nil
+        )
       end
     end
 
@@ -533,8 +543,7 @@ module Contabilidad
           cuenta_comun: detalle.cuenta_comun, tercero_type: detalle.tercero_type, tercero_id: detalle.tercero_id,
           entidad_type: detalle.entidad_type, entidad_id: detalle.entidad_id, forma_pago: detalle.forma_pago,
           rol_contable: detalle.rol_contable, origen_type: 'PagoFactura', origen_id: @pago.id,
-          origen_detalle_type: detalle.origen_detalle_type, origen_detalle_id: detalle.origen_detalle_id,
-          origen_detalle_snapshot: detalle.origen_detalle_snapshot
+          origen_detalle_type: detalle.origen_detalle_type, origen_detalle_id: detalle.origen_detalle_id
         )
       end
       asiento.detalles_asientos_contables = reversos
@@ -581,7 +590,7 @@ module Contabilidad
       raise Error, error.record.errors.full_messages.to_sentence
     end
 
-    def crear_evento_reverso!(original, asiento)
+    def crear_evento_reverso!(evento_original, asiento)
       lineas = asiento.detalles_asientos_contables.order(:id).map do |detalle|
         {
           cuenta_contable_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
@@ -590,13 +599,12 @@ module Contabilidad
           cuenta_comun: detalle.cuenta_comun, tercero_type: detalle.tercero_type, tercero_id: detalle.tercero_id,
           entidad_type: detalle.entidad_type, entidad_id: detalle.entidad_id, forma_pago: detalle.forma_pago,
           rol_contable: detalle.rol_contable, origen_type: detalle.origen_type, origen_id: detalle.origen_id,
-          origen_detalle_type: detalle.origen_detalle_type, origen_detalle_id: detalle.origen_detalle_id,
-          origen_detalle_snapshot: detalle.origen_detalle_snapshot
+          origen_detalle_type: detalle.origen_detalle_type, origen_detalle_id: detalle.origen_detalle_id
         }
       end
       propuesta = {
         evento_key: EVENTO_REVERSA, origen_type: 'PagoFactura', origen_id: @pago.id,
-        revision: 1, plantilla_key: original.plantilla_key, plantilla_version: original.plantilla_version,
+        revision: 1, plantilla_key: evento_original.plantilla_key, plantilla_version: evento_original.plantilla_version,
         fecha: @fecha, lineas: lineas,
         total_debito: lineas.sum { |linea| BigDecimal((linea[:valor_debito] || 0).to_s) },
         total_credito: lineas.sum { |linea| BigDecimal((linea[:valor_credito] || 0).to_s) }
@@ -607,8 +615,8 @@ module Contabilidad
       propuesta[:fingerprint] = AsientosAutomaticos::IdentidadEvento.fingerprint(propuesta)
       ContabilizacionAutomatica.create!(
         idempotency_key: clave, evento_key: EVENTO_REVERSA, origen_type: 'PagoFactura', origen_id: @pago.id,
-        revision: 1, fingerprint: propuesta[:fingerprint], plantilla_key: original.plantilla_key,
-        plantilla_version: original.plantilla_version, fecha: @fecha, estado: 'procesada', intentos: 1,
+        revision: 1, fingerprint: propuesta[:fingerprint], plantilla_key: evento_original.plantilla_key,
+        plantilla_version: evento_original.plantilla_version, fecha: @fecha, estado: 'procesada', intentos: 1,
         ultimo_intento_at: Time.current, procesado_at: Time.current, cabeza_asiento_contable: asiento
       )
     end
@@ -650,7 +658,7 @@ module Contabilidad
         current = decimal!(factura.balance, 'Balance actual', permitir_cero: true)
         expected = decimal!(aplicacion.pago_factura_detalle.balance_factura, 'Balance aplicado', permitir_cero: true)
         raise Error, 'El balance operativo de la factura cambió después del pago; la reversa se bloqueó.' unless current == expected
-        factura.update!(balance: aplicacion.pago_factura_detalle.balance_anterior_factura,
+        factura.actualizar_balance_desde_subledger_cxp_fx!(balance: aplicacion.pago_factura_detalle.balance_anterior_factura,
           pagada: false, fecha_completada: nil)
         aplicacion.pago_factura_detalle.update!(is_ultimo: false)
         anterior = PagoFacturaDetalle.joins(:pago_factura)

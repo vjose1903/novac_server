@@ -46,6 +46,13 @@ module Contabilidad
         if requiere_aplicaciones && !%w[recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por aplicación solo están habilitadas para recibos de ingreso.']
         end
+        pagos_contexto = if requiere_pagos
+          if previsualizacion && value(contexto, :borrador_recibo) == true
+            validar_pagos_borrador!(contexto, origen_type, origen_id)
+          else
+            validar_pagos_persistidos!(origen_type, origen_id)
+          end
+        end
         detalles_contexto = if requiere_aplicaciones
           if previsualizacion && value(contexto, :borrador_recibo) == true
             validar_aplicaciones_borrador!(contexto, origen_type, origen_id)
@@ -73,18 +80,21 @@ module Contabilidad
           omitidos = Array(detalles_omitidos_ids).map(&:to_s)
           elegibles.reject { |detalle| omitidos.include?(detalle.id.to_s) }
         end
-        pagos_contexto = if requiere_pagos
-          if previsualizacion && value(contexto, :borrador_recibo) == true
-            validar_pagos_borrador!(contexto, origen_type, origen_id)
-          else
-            validar_pagos_persistidos!(origen_type, origen_id)
-          end
-        end
         if requiere_pagos
           if evento_key.to_s == 'pago_suplidor_cheque'
             lineas_pago = lineas.select { |linea| ambito(linea) == 'pago' }
             unless pagos_contexto.one? && pagos_contexto.first.forma_pago == 'Cheque' && lineas_pago.one?
               raise ReglaIncompletaError, ['El pago a suplidor requiere un solo cheque y exactamente una contrapartida configurada.']
+            end
+          elsif evento_key.to_s == 'pago_suplidor_fx'
+            lineas_pago = lineas.select { |linea| ambito(linea) == 'pago' }
+            linea_banco_fx = lineas_pago.select do |linea|
+              value(linea, :selector_tipo) == 'cuenta_bancaria' &&
+                value(linea, :selector_key).to_s == 'banco_pago_suplidor_fx'
+            end
+            unless pagos_contexto.one? && pagos_contexto.first.forma_pago == 'Transferencia' &&
+                lineas_pago.one? && linea_banco_fx.one?
+              raise ReglaIncompletaError, ['El pago FX a suplidor requiere una transferencia y una única línea bancaria FX configurada.']
             end
           else
             if evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true

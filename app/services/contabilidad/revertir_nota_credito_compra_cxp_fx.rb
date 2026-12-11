@@ -56,6 +56,7 @@ module Contabilidad
         raise Error, 'La nota de crédito de compra ya fue revertida.' if @nota.revertida?
         raise Error, 'La fecha de reversa no puede ser anterior a la fecha original.' if @fecha < @partida_original.fecha_operacion
         validar_ultima_actividad!
+        saldo_previo_divisa = saldo_actual_divisa!
 
         @posting_original = ContabilizacionAutomatica.lock.find_by(
           evento_key: 'nota_credito_compra_fx', origen_type: 'NotaCreditoCompra', origen_id: @nota.id, estado: 'procesada'
@@ -86,7 +87,9 @@ module Contabilidad
           importe_funcional: @partida_original.importe_funcional,
           partida_origen: @partida_original, reversion_nota_credito_compra: @reversion
         )
-        @factura.update!(balance: (saldo_actual_divisa! + decimal!(@partida_original.importe_divisa)).to_f)
+        @factura.actualizar_balance_desde_subledger_cxp_fx!(
+          balance: (saldo_previo_divisa + decimal!(@partida_original.importe_divisa)).to_f
+        )
         partida
       end
     rescue ArgumentError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, PeriodoFiscal::PeriodoCerradoError => error

@@ -6,7 +6,7 @@ class DetalleNotaCreditoCompra < ApplicationRecord
   belongs_to :detalle_factura
   belongs_to :movimiento_inventario_valorizado, optional: true
   belongs_to :movimiento_wac_devolucion, class_name: 'MovimientoInventarioValorizado', optional: true
-  delegate :articulo, :cabecera_factura, to: :detalle_factura
+  delegate :articulo, :articulo_id, :cabecera_factura, to: :detalle_factura
 
   validates :naturaleza, inclusion: { in: NATURALEZAS }
   validates :descripcion_origen_snapshot, :unidad_origen_snapshot, :divisa_codigo_snapshot, presence: true

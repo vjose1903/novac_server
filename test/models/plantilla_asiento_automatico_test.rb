@@ -1,6 +1,8 @@
 require 'test_helper'
 
 class PlantillaAsientoAutomaticoTest < ActiveSupport::TestCase
+  self.fixture_table_names = []
+
   setup do
     @servicio = Contabilidad::PlantillasAsientosAutomaticos.new
     token = SecureRandom.hex(5)
@@ -15,6 +17,22 @@ class PlantillaAsientoAutomaticoTest < ActiveSupport::TestCase
         codigo: "PT-A-#{indice}-#{token}", nivel: 2, origen: 'test', tipo: 'test', is_control: false, estado: true
       )
     end
+  end
+
+  test 'la asociación de plantilla resuelve la clase de línea explícitamente' do
+    asociacion = PlantillaAsientoAutomatico.reflect_on_association(:lineas_plantillas_asientos_automaticos)
+    assert_equal LineaPlantillaAsientoAutomatico, asociacion.klass
+
+    plantilla = PlantillaAsientoAutomatico.new(
+      key: 'asociacion_test', nombre: 'Asociación test', version: 1, vigente_desde: Date.new(2026, 1, 1)
+    )
+    linea = plantilla.lineas_plantillas_asientos_automaticos.build(
+      orden: 1, concepto: 'Débito', lado: 'debito', importe_key: 'total', selector_tipo: 'cuenta_fija',
+      cuenta_contable: @cuentas.first, ambito: 'documento', omitir_si_cero: false
+    )
+
+    assert_same plantilla, linea.plantilla_asiento_automatico
+    assert_includes plantilla.errores_de_completitud, 'La plantilla debe incluir al menos una línea débito y una crédito.'
   end
 
   test 'permite crear un borrador incompleto y rechaza publicarlo' do

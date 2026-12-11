@@ -79,8 +79,7 @@ class ReversionPagoFacturaDivisa < ApplicationRecord
         linea.origen_type.to_s,
         linea.origen_id.to_s,
         linea.origen_detalle_type.to_s,
-        linea.origen_detalle_id.to_s,
-        linea.origen_detalle_snapshot.to_json
+        linea.origen_detalle_id.to_s
       ]
     end
   end

@@ -8,6 +8,7 @@ module Inventario
     class Error < StandardError; end
 
     def self.aplicar(movimiento:, operador:, fecha_movimiento:, accion:, padre:, origen: nil, detalle_origen: nil,
+                     actor: nil,
                      reversa_de: nil, evento: nil, request_key: nil, request_fingerprint: nil,
                      vende_sin_inventario: nil, reversion_asignacion_regularizacion_faltante: nil,
                      asignacion_faltante_nota_credito: nil)
@@ -73,6 +74,7 @@ module Inventario
           respuesta: respuesta,
           origen: origen,
           detalle_origen: detalle_origen,
+          actor: actor,
           reversa_de: reversa_de,
           reversion_asignacion_regularizacion_faltante: reversion_asignacion_regularizacion_faltante,
           asignacion_faltante_nota_credito: asignacion_faltante_nota_credito,
@@ -135,6 +137,7 @@ module Inventario
           respuesta: respuesta,
           origen: origen,
           detalle_origen: detalle_origen,
+          actor: nil,
           reversa_de: nil,
           evento: evento,
           request_key: request_key,
@@ -339,7 +342,7 @@ module Inventario
     private_class_method :validar_entrada_post_apertura!
 
     def self.aplicar_bajo_lock!(articulo:, movimiento:, cantidad:, operador:, fecha_movimiento:, accion:, padre:, respuesta:,
-                                origen:, detalle_origen:, reversa_de:, evento:, request_key:, request_fingerprint:,
+                                origen:, detalle_origen:, actor:, reversa_de:, evento:, request_key:, request_fingerprint:,
                                 reversion_asignacion_regularizacion_faltante: nil, asignacion_faltante_nota_credito: nil)
       existencia_anterior = normalizar_cantidad(articulo.existencia || 0)
       nueva_existencia = calcular_existencia(articulo, movimiento, operador)
@@ -352,6 +355,7 @@ module Inventario
       registro = construir_movimiento(
         movimiento.merge('cantidad_en_unidades' => cantidad_aplicada), operador, fecha_movimiento, accion, padre, cantidad_aplicada,
         origen: origen, detalle_origen: detalle_origen, reversa_de: reversa_de,
+        actor: actor,
         reversion_asignacion_regularizacion_faltante: reversion_asignacion_regularizacion_faltante,
         asignacion_faltante_nota_credito: asignacion_faltante_nota_credito,
         evento: evento, request_key: request_key, request_fingerprint: request_fingerprint
@@ -384,11 +388,11 @@ module Inventario
     private_class_method :aplicar_bajo_lock!
 
     def self.construir_movimiento(movimiento, operador, fecha_movimiento, accion, padre, cantidad,
-                                  origen:, detalle_origen:, reversa_de:, reversion_asignacion_regularizacion_faltante:,
+                                  origen:, detalle_origen:, actor:, reversa_de:, reversion_asignacion_regularizacion_faltante:,
                                   asignacion_faltante_nota_credito:,
                                   evento:, request_key:, request_fingerprint:)
       MovimientosInventario.new(
-        user_id: get_current_user['id'],
+        user_id: actor&.id || get_current_user['id'],
         articulo_id: movimiento['articulo_id'],
         cantidad: movimiento['cantidad'],
         cantidad_en_unidades: cantidad,

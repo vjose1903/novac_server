@@ -2,7 +2,8 @@ class PlantillaAsientoAutomatico < ApplicationRecord
   self.table_name = 'plantillas_asientos_automaticos'
 
   has_many :lineas_plantillas_asientos_automaticos,
-    -> { order(:orden) }, dependent: :destroy, inverse_of: :plantilla_asiento_automatico
+    -> { order(:orden) }, class_name: 'LineaPlantillaAsientoAutomatico',
+    dependent: :destroy, inverse_of: :plantilla_asiento_automatico
 
   validates :key, :nombre, :version, :vigente_desde, presence: true
   validates :key, uniqueness: { scope: :version }
@@ -204,7 +205,7 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       componentes = lineas - cxp - diferencias
       errores << 'La plantilla de NC de compra FX debe tener exactamente una línea de débito a la CxP histórica.' unless
         cxp.one? && cxp.first.ambito == 'documento' && cxp.first.lado == 'debito' &&
-          cxp.first.importe_key == 'valor_funcional' && cxp.first.selector_tipo == 'cuenta_origen' &&
+          cxp.first.importe_key == 'total' && cxp.first.selector_tipo == 'cuenta_origen' &&
           cxp.first.selector_key == 'cuenta_por_pagar_fx' && !cxp.first.omitir_si_cero
       roles_permitidos = %w[inventario itbis_compras descuento_compras compras]
       roles = componentes.map(&:rol_contable_semantico)

@@ -177,7 +177,8 @@ module Contabilidad
           if existente
             raise ReglaIncompletaError, ['La devolución física ya tiene un movimiento WAC; no se puede volver a contabilizar.']
           end
-          articulo = Articulo.lock.find(detalle.articulo_id)
+          articulo_id = detalle.detalle_factura.articulo_id
+          articulo = Articulo.lock.find(articulo_id)
           fuente = detalle.movimiento_inventario_valorizado
           raise ReglaIncompletaError, ['La línea física no conserva el movimiento WAC original de compra.'] unless
             fuente&.tipo == 'compra' && fuente.direccion == 'entrada' && fuente.articulo_id == articulo.id
@@ -196,7 +197,7 @@ module Contabilidad
               'cantidad_en_unidades' => detalle.cantidad_base, 'medida' => detalle.unidad_origen_snapshot,
               'motivo' => "Devolución de compra FX ##{nota.id}, línea ##{detalle.detalle_factura_id}" },
             operador: '-', fecha_movimiento: nota.fecha_equivalente.strftime('%d/%m/%Y'), accion: 'movimiento', padre: nil,
-            origen: nota, detalle_origen: detalle, evento: 'nota_credito_compra_devolucion',
+            origen: nota, detalle_origen: detalle, actor: actor, evento: 'nota_credito_compra_devolucion',
             request_key: key, request_fingerprint: fingerprint
           )
           raise ReglaIncompletaError, respuesta.get_msgs.to_a.join(' ').presence || 'No se pudo registrar la salida física de la devolución.' unless respuesta.status_valid
@@ -215,19 +216,21 @@ module Contabilidad
             origen_type: nota.class.name, origen_id: nota.id, origen_detalle_type: detalle.class.name,
             origen_detalle_id: detalle.id)
           raise ReglaIncompletaError, ['La devolución física no conserva su movimiento de existencia para reversar.'] unless fisico&.persisted? && fisico.reversa.blank?
-          ultimo_fisico = MovimientosInventario.where(articulo_id: detalle.articulo_id)
+          articulo_id = detalle.detalle_factura.articulo_id
+          ultimo_fisico = MovimientosInventario.where(articulo_id: articulo_id)
             .order(fecha_efectiva: :desc, id: :desc).first
           raise ReglaIncompletaError, ['Hay movimientos físicos posteriores; reviértalos antes de revertir esta devolución.'] unless ultimo_fisico&.id == fisico.id
           Inventario::LedgerValorizado.revertir!(
             movimiento: wac, fecha_efectiva: fecha, actor: actor,
             request_key: "nota-compra-wac-reversa:#{nota.id}:#{detalle.id}"
           )
+          wac.reload
           respuesta = Inventario::MovimientoFisico.aplicar(
-            movimiento: { 'articulo_id' => detalle.articulo_id, 'cantidad' => fisico.cantidad_en_unidades,
+            movimiento: { 'articulo_id' => articulo_id, 'cantidad' => fisico.cantidad_en_unidades,
               'cantidad_en_unidades' => fisico.cantidad_en_unidades, 'medida' => detalle.unidad_origen_snapshot,
               'motivo' => "Reversa de devolución de compra FX ##{nota.id}, línea ##{detalle.detalle_factura_id}" },
             operador: '+', fecha_movimiento: fecha.strftime('%d/%m/%Y'), accion: 'movimiento', padre: nil,
-            origen: nota, detalle_origen: detalle, reversa_de: fisico, evento: 'nota_credito_compra_reversa',
+            origen: nota, detalle_origen: detalle, actor: actor, reversa_de: fisico, evento: 'nota_credito_compra_reversa',
             request_key: "nota-compra-fisico-reversa:#{nota.id}:#{detalle.id}",
             request_fingerprint: Digest::SHA256.hexdigest([nota.id, detalle.id, fisico.id, fecha.iso8601].join(':'))
           )

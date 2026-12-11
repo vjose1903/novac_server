@@ -154,12 +154,14 @@ class TenderPagoFacturaDivisa < ApplicationRecord
       linea.origen_type == 'PagoFactura' && linea.origen_id.to_s == pago_factura_id.to_s &&
       linea.cuenta_contable_auxiliar_id.to_s == cuenta_contable_id.to_s &&
       linea.cuenta_contable_control_id.to_s == cuenta_contable_control_id_snapshot.to_s &&
-      decimal(linea.valor_credito, 6) == decimal(importe_funcional, 6) && decimal(linea.valor_debito, 6).zero? &&
+      decimal_lado_gl(linea.valor_credito, 6) == decimal(importe_funcional, 6) && decimal_lado_gl(linea.valor_debito, 6).zero? &&
       linea.tercero_type.to_s == tercero_type_snapshot.to_s && linea.tercero_id.to_s == tercero_id_snapshot.to_s &&
       linea.entidad_type.to_s == entidad_type_snapshot.to_s && linea.entidad_id.to_s == entidad_id_snapshot.to_s &&
       linea.cuenta_comun == cuenta_comun_snapshot && evento.present? &&
       linea.cabeza_asiento_contable&.estado == true && linea.cabeza_asiento_contable&.is_validated == true
     errors.add(:detalle_asiento_contable, 'debe ser la línea bancaria GL procesada con cuenta y dimensiones iguales al snapshot.') unless gl_coincide
+  rescue ArgumentError, TypeError, FloatDomainError
+    errors.add(:detalle_asiento_contable, 'contiene importes GL no válidos para el tender FX.')
   end
 
   def request_key_fingerprint_coinciden
@@ -174,6 +176,15 @@ class TenderPagoFacturaDivisa < ApplicationRecord
 
   def decimal(value, scale)
     BigDecimal(value.to_s).round(scale, BigDecimal::ROUND_HALF_UP)
+  end
+
+  def decimal_lado_gl(value, scale)
+    return BigDecimal('0') if value.nil?
+
+    importe = BigDecimal(value.to_s)
+    raise ArgumentError unless importe.finite?
+
+    importe.round(scale, BigDecimal::ROUND_HALF_UP)
   end
 
   def rechazar_mutacion

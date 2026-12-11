@@ -151,7 +151,7 @@ class DetalleAsientoContable < ApplicationRecord
   end
 
   def bloquear_cambio_en_conciliacion_cerrada
-    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+    mensaje = Contabilidad::ConciliacionBancariaLock.lock_and_check_closed!(
       cuenta_ids: [cuenta_contable_auxiliar_id, cuenta_contable_auxiliar_id_in_database],
       fechas: fechas_asiento_para_lock
     )
@@ -159,7 +159,7 @@ class DetalleAsientoContable < ApplicationRecord
   end
 
   def asegurar_lock_conciliacion_gl
-    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+    mensaje = Contabilidad::ConciliacionBancariaLock.lock_and_check_closed!(
       cuenta_ids: [cuenta_contable_auxiliar_id, cuenta_contable_auxiliar_id_in_database],
       fechas: fechas_asiento_para_lock
     )
@@ -170,7 +170,7 @@ class DetalleAsientoContable < ApplicationRecord
   end
 
   def bloquear_borrado_en_conciliacion_cerrada
-    mensaje = ConciliacionBancariaLock.lock_and_check_closed!(
+    mensaje = Contabilidad::ConciliacionBancariaLock.lock_and_check_closed!(
       cuenta_ids: [cuenta_contable_auxiliar_id, cuenta_contable_auxiliar_id_in_database],
       fechas: fechas_asiento_para_lock
     )

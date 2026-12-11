@@ -12,6 +12,16 @@ class InventarioLedgerTest < ActiveSupport::TestCase
     refute_equal first, different
   end
 
+  test 'canonicaliza fechas sin precisión de hora y conserva precisión para timestamps' do
+    fecha = Date.new(2026, 12, 10)
+    fecha_hora = DateTime.new(2026, 12, 10, 12, 30, 0, '-04:00')
+    hora = Time.utc(2026, 12, 10, 16, 30, 0, 123456)
+
+    assert_equal '2026-12-10', Inventario::Ledger.send(:canonicalizar, fecha)
+    assert_equal fecha_hora.iso8601(6), Inventario::Ledger.send(:canonicalizar, fecha_hora)
+    assert_equal hora.iso8601(6), Inventario::Ledger.send(:canonicalizar, hora)
+  end
+
   test 'reintento devuelve movimiento solo si coincide la huella' do
     movement = Struct.new(:request_fingerprint).new('fingerprint-1')
     lookup = ->(request_key:) { request_key == 'key-1' ? movement : nil }

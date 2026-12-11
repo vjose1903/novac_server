@@ -1,4 +1,6 @@
 class AperturaEfectivoDivisa < ApplicationRecord
+  self.table_name = 'aperturas_efectivo_divisas'
+
   ESTADOS = %w[borrador aprobada descartada].freeze
 
   belongs_to :periodo_fiscal
