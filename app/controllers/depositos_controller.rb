@@ -61,10 +61,12 @@ class DepositosController < ApplicationController
   end
 
   def liquidar
-    atributos = params.require(:liquidacion).permit(:fecha_liquidacion, :request_key, :evidencia_bancaria, :tasa_manual)
+    atributos = params.require(:liquidacion).permit(:fecha_liquidacion, :request_key, :evidencia_bancaria, :tasa_manual,
+      :recibo_ingreso_id, :tender_recibo_divisa_id)
     liquidaciones_service.liquidar!(deposito: @deposito, fecha_liquidacion: atributos[:fecha_liquidacion],
       request_key: atributos[:request_key], evidencia_bancaria: atributos[:evidencia_bancaria],
-      tasa_manual: atributos[:tasa_manual], actor: current_user)
+      tasa_manual: atributos[:tasa_manual], recibo_ingreso_id: atributos[:recibo_ingreso_id],
+      tender_recibo_divisa_id: atributos[:tender_recibo_divisa_id], actor: current_user)
     data = ActiveRecord::Base.transaction(isolation: :repeatable_read) do
       liquidaciones_service.consultar(deposito: @deposito)
     end

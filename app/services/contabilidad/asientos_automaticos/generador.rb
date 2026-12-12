@@ -683,6 +683,8 @@ module Contabilidad
         else
           value(contexto_linea, :entidad)
         end
+        entidades_por_rol = value(contexto_linea, :entidad_por_rol) || {}
+        entidad = value(entidades_por_rol, rol&.to_sym) || value(entidades_por_rol, rol) || entidad
         tercero_type, tercero_id = identity(tercero)
         origen_detalle_type, origen_detalle_id = identity(origen_detalle)
         entidad_type, entidad_id = identity(entidad)

@@ -6,7 +6,7 @@ class Deposito < ApplicationRecord
   belongs_to :user_creador,       class_name: 'User', optional: false
   belongs_to :user_anulador,      class_name: 'User', optional: true
   belongs_to :last_user_update,   class_name: 'User', optional: true
-  has_many :liquidaciones_depositos, dependent: :restrict_with_error
+  has_many :liquidaciones_depositos, class_name: 'LiquidacionDeposito', dependent: :restrict_with_error
   has_one :atestacion_monetaria, class_name: 'AtestacionMonetariaDeposito', dependent: :restrict_with_error
 
   validates :monto,             presence: { :message => "El monto del depósito no puede estar vacío." }, numericality: { greater_than: 0, :message => "La cantidad del monto del depósito debe de ser mayor a 0." }
@@ -154,9 +154,7 @@ class Deposito < ApplicationRecord
       errors.add(:tipo_origen, 'no es un origen válido para liquidar depósitos.')
       return
     end
-    if tipo_origen == 'cobro_vinculado'
-      errors.add(:tipo_origen, 'todavía no está habilitado porque el sistema no identifica de forma verificable la cuenta histórica de fondos del recibo.')
-    elsif tipo_origen == 'otro'
+    if tipo_origen == 'otro'
       cuenta = cuenta_contable_contrapartida
       control = cuenta&.cuenta_control
       unless cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && control&.estado? && control.is_control &&

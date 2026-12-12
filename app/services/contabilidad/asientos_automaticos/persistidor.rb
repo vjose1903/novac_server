@@ -458,12 +458,18 @@ module Contabilidad
 
       def validar_evidencia_liquidacion_deposito_fx!(detalle, propuesta, linea, snapshot, rol)
         deposito = Deposito.includes(:cuenta_bancaria, :atestacion_monetaria).find_by(id: proposal_value(propuesta, :origen_id))
-        tipo = { 'deposito_traslado_caja' => 'traslado_caja', 'deposito_otro' => 'otro',
-          'deposito_fx_traslado_caja' => 'traslado_caja', 'deposito_fx_otro' => 'otro' }[proposal_value(propuesta, :evento_key).to_s]
+        tipo = { 'deposito_traslado_caja' => 'traslado_caja', 'deposito_cobro_vinculado' => 'cobro_vinculado',
+          'deposito_otro' => 'otro', 'deposito_fx_traslado_caja' => 'traslado_caja',
+          'deposito_fx_cobro_vinculado' => 'cobro_vinculado', 'deposito_fx_otro' => 'otro' }[proposal_value(propuesta, :evento_key).to_s]
         fecha_liquidacion = proposal_value(propuesta, :fecha).to_date
         origen_config = OrigenConfiguracionLiquidacionDeposito.joins(:configuracion_liquidacion_deposito)
           .where(tipo_origen: tipo).where('configuraciones_liquidaciones_depositos.publicada_at IS NOT NULL AND configuraciones_liquidaciones_depositos.vigente_desde <= ?', fecha_liquidacion)
           .order('configuraciones_liquidaciones_depositos.vigente_desde DESC, configuraciones_liquidaciones_depositos.version DESC').first
+        tender = if tipo == 'cobro_vinculado'
+          TenderReciboDivisa.includes(:cuenta_bancaria, :cuenta_contable, :recibos_ingreso).find_by(
+            id: line_value(snapshot, :tender_recibo_divisa_id), recibos_ingreso_id: line_value(snapshot, :recibo_ingreso_id)
+          )
+        end
         atestacion = deposito&.atestacion_monetaria
         clasificacion = deposito&.es_moneda_funcional_snapshot
         divisa_id = deposito&.divisa_id
@@ -479,10 +485,38 @@ module Contabilidad
           valor_origen_guardado = atestacion.importe_funcional
           codigo = atestacion.divisa_codigo_snapshot
         end
+        if tender
+          clasificacion = false
+          divisa_id = tender.divisa_id
+          importe_origen = tender.importe_divisa
+          tasa_origen_guardada = tender.tasa_aplicada
+          valor_origen_guardado = tender.importe_funcional
+          codigo = tender.divisa_codigo_snapshot
+        end
+        tender_posting_valid = if tender
+          recibo = tender.recibos_ingreso
+          evento_recibo = ContabilizacionAutomatica.find_by(
+            evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo&.id, estado: 'procesada'
+          )
+          lineas_recibo = evento_recibo&.cabeza_asiento_contable&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
+            rol_contable: 'banco_recibo_fx', cuenta_contable_auxiliar_id: tender.cuenta_contable_id
+          )&.to_a || []
+          recibo&.estado == true && recibo.reversion_contable.nil? && evento_recibo&.procesada_historicamente? &&
+            evento_recibo.cabeza_asiento_contable&.estado? && evento_recibo.cabeza_asiento_contable.is_validated? &&
+            lineas_recibo.one? && lineas_recibo.first.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP) == tender.importe_funcional.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+            lineas_recibo.first.valor_credito.to_d.zero? &&
+            lineas_recibo.first.evidencia_moneda_detalle_asiento&.then { |e| e.fuente_tasa == 'recibo_fx' &&
+              e.divisa_id.to_s == tender.divisa_id.to_s && e.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) == tender.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+              e.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) == tender.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) &&
+              e.fecha_tasa.to_date == tender.fecha_tasa.to_date }
+        end
         fecha = line_value(snapshot, :fecha_tasa).to_s
         tasa = decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10)
         importe = decimal_snapshot(line_value(snapshot, :importe_divisa), 6)
         unless deposito&.persisted? && clasificacion == false && codigo.present? && origen_config&.persisted? &&
+            (tipo != 'cobro_vinculado' || (tender&.persisted? && tender_posting_valid && tender.cuenta_bancaria_id.to_s != deposito.cuenta_bancaria_id.to_s &&
+              tender.cuenta_contable_id.to_s != deposito.cuenta_bancaria&.cuenta_contable_id.to_s &&
+              tender.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) == deposito.monto.to_d.round(6, BigDecimal::ROUND_HALF_UP))) &&
             line_value(snapshot, :es_moneda_funcional_snapshot) == false && line_value(snapshot, :divisa_id).to_s == divisa_id.to_s &&
             line_value(snapshot, :divisa_codigo_snapshot).to_s == codigo.to_s && importe == importe_origen.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
             tasa.positive? && fecha.present? && decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6).zero? &&
@@ -492,7 +526,8 @@ module Contabilidad
         origen = origen_config
         source = origen.fuente_tasa_fx
         expected_tasa, expected_id, expected_fecha = case source
-        when 'snapshot_deposito' then [tasa_origen_guardada.to_d.round(10, BigDecimal::ROUND_HALF_UP), nil, deposito.fecha_equivalente.to_date.iso8601]
+        when 'snapshot_deposito' then [tasa_origen_guardada.to_d.round(10, BigDecimal::ROUND_HALF_UP), nil,
+          (tender ? tender.fecha_tasa.to_date : deposito.fecha_equivalente.to_date).iso8601]
         when 'tasa_cambio_por_fecha'
           tasas = TasaCambio.where(divisa_id: divisa_id, fecha_equivalente: fecha_liquidacion).limit(2).to_a
           raise ErrorPersistencia, 'La evidencia FX del depósito no tiene una tasa única para la fecha publicada.' unless tasas.one?
@@ -508,10 +543,12 @@ module Contabilidad
         elsif rol == 'cuenta_contrapartida_deposito'
           tasa_origen = tasa_origen_guardada.to_d.round(10, BigDecimal::ROUND_HALF_UP)
           tasa_esperada = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? tasa_origen : expected_tasa
-          fecha_esperada = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? deposito.fecha_equivalente.to_date.iso8601 : fecha_liquidacion.iso8601
+          fecha_base = tender ? tender.fecha_tasa.to_date : deposito.fecha_equivalente.to_date
+          fecha_esperada = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? fecha_base.iso8601 : fecha_liquidacion.iso8601
           monto_esperado = origen.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? valor_origen_guardado.to_d.round(6, BigDecimal::ROUND_HALF_UP) : (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP)
           coincide = linea.selector_tipo == 'cuenta_origen' && linea.selector_key == rol && tasa == tasa_esperada && fecha == fecha_esperada &&
-            detalle.cuenta_contable_auxiliar_id.to_s == (origen.modo_contrapartida == 'cuenta_fija' ? origen.cuenta_contable_id : deposito.cuenta_contable_contrapartida_id).to_s &&
+            detalle.cuenta_contable_auxiliar_id.to_s == (tender ? tender.cuenta_contable_id :
+              (origen.modo_contrapartida == 'cuenta_fija' ? origen.cuenta_contable_id : deposito.cuenta_contable_contrapartida_id)).to_s &&
             monto_esperado == (detalle.valor_credito.to_d.presence || detalle.valor_debito.to_d).round(6, BigDecimal::ROUND_HALF_UP)
         else
           raise ErrorPersistencia, 'La plantilla de depósito FX contiene un rol con evidencia monetaria no permitido.'

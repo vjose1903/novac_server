@@ -32,13 +32,15 @@ module Contabilidad
           atestar_elegible: deposito.estado? && liquidacion.nil? && deposito.es_moneda_funcional_snapshot.nil? &&
             deposito.divisa_codigo_snapshot.blank? && deposito.atestacion_monetaria.nil?
         },
-        opciones: { cuentas_contrapartida: serializar_cuentas_auxiliares }
+        opciones: { cuentas_contrapartida: serializar_cuentas_auxiliares,
+          tenders_recibo_fx_vinculables: (deposito.tipo_origen == 'cobro_vinculado' ? tenders_vinculables(deposito) : []) }
       }
     rescue ActiveRecord::RecordNotFound
       raise ErrorOperacion, 'El depósito no existe.'
     end
 
-    def liquidar!(deposito:, fecha_liquidacion:, request_key:, evidencia_bancaria:, cuenta_contrapartida_id: nil, tasa_manual: nil, actor:)
+    def liquidar!(deposito:, fecha_liquidacion:, request_key:, evidencia_bancaria:, cuenta_contrapartida_id: nil,
+      tasa_manual: nil, recibo_ingreso_id: nil, tender_recibo_divisa_id: nil, actor:)
       validar_actor_y_clave!(actor, request_key)
       fecha = parse_fecha!(fecha_liquidacion)
       evidencia = texto_obligatorio!(evidencia_bancaria, 'La referencia de evidencia bancaria', 500)
@@ -50,20 +52,25 @@ module Contabilidad
         if existente
           fingerprint = fingerprint_liquidacion(origen, existente.configuracion_liquidacion_deposito,
             existente.origen_configuracion_liquidacion_deposito, existente.cuenta_contable_contrapartida_id,
-            fecha, request_key, evidencia, actor, tasa_manual)
+            fecha, request_key, evidencia, actor, tasa_manual, recibo_ingreso_id, tender_recibo_divisa_id)
           raise ErrorOperacion, 'El depósito ya fue liquidado con una solicitud distinta.' unless existente.request_fingerprint == fingerprint
           next existente
         end
         raise ErrorOperacion, 'Solo se pueden liquidar depósitos activos.' unless origen.estado?
         raise ErrorOperacion, 'El depósito debe tener un tipo de origen explícito.' if origen.tipo_origen.blank?
-        raise ErrorOperacion, 'El origen cobro vinculado está bloqueado hasta implementar la verificación del posting de fondos del recibo.' if origen.tipo_origen == 'cobro_vinculado'
+        recibo, tender = if origen.tipo_origen == 'cobro_vinculado'
+          validar_fuente_cobro_vinculado!(origen, recibo_ingreso_id, tender_recibo_divisa_id)
+        else
+          raise ErrorOperacion, 'No se admite un recibo en un origen distinto a cobro_vinculado.' if recibo_ingreso_id.present? || tender_recibo_divisa_id.present?
+          [nil, nil]
+        end
 
         validar_fecha_liquidacion!(origen, fecha)
         config = configuracion_vigente!(fecha)
         origen_config = config.origenes.lock.find_by(tipo_origen: origen.tipo_origen)
         raise ErrorOperacion, 'El tipo de origen no está habilitado en la configuración vigente.' unless origen_config&.habilitado?
         raise ErrorOperacion, 'El origen de configuración no coincide con el depósito.' unless origen_config.tipo_origen == origen.tipo_origen
-        validar_modo_origen!(origen, origen_config, cuenta_contrapartida_id)
+        validar_modo_origen!(origen, origen_config, cuenta_contrapartida_id, tender)
         fx = es_moneda_funcional_snapshot(origen) == false
         validar_cuentas_diferencias_fx!(origen_config) if fx
         plantilla_key = (fx ? Contabilidad::ConfiguracionLiquidacionDeposito::EVENTOS_FX : Contabilidad::ConfiguracionLiquidacionDeposito::EVENTOS).fetch(origen.tipo_origen)
@@ -75,7 +82,7 @@ module Contabilidad
 
         banco = CuentaBancaria.lock.includes(:divisa, :cuenta_contable).find(origen.cuenta_bancaria_id)
         cuenta_banco, control_banco = validar_cuenta_bancaria!(banco, origen)
-        cuenta_contrapartida = cuenta_para_origen!(origen, origen_config)
+        cuenta_contrapartida = cuenta_para_origen!(origen, origen_config, tender: tender)
         cuenta_contrapartida, control_contrapartida = bloquear_y_validar_cuenta!(cuenta_contrapartida)
         raise ErrorOperacion, 'La cuenta del banco y la contrapartida deben ser distintas.' if cuenta_banco.id == cuenta_contrapartida.id
         ids_cuentas = [cuenta_banco.id, control_banco.id, cuenta_contrapartida.id, control_contrapartida.id].uniq.sort
@@ -91,11 +98,12 @@ module Contabilidad
         cuenta_contrapartida = cuenta_contrapartida_bloqueada
         control_contrapartida = control_contrapartida_bloqueado
 
-        monetario = validar_importes!(origen, origen_config: origen_config, fecha: fecha, tasa_manual: tasa_manual)
+        monetario = validar_importes!(origen, origen_config: origen_config, fecha: fecha, tasa_manual: tasa_manual,
+          tender_recibo_divisa: tender)
         monto_funcional, monto_divisa, tasa = monetario.values_at(:monto_banco_funcional, :monto_divisa, :tasa)
         PeriodoFiscal.with_open_period_for!(fecha)
         fingerprint = fingerprint_liquidacion(origen, config, origen_config, cuenta_contrapartida.id,
-          fecha, request_key, evidencia, actor, tasa_manual)
+          fecha, request_key, evidencia, actor, tasa_manual, recibo_ingreso_id, tender_recibo_divisa_id)
         propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
           plantilla: plantilla, fecha: fecha, evento_key: plantilla_key,
           origen_type: 'Deposito', origen_id: origen.id, revision: 1,
@@ -104,7 +112,9 @@ module Contabilidad
           contexto: { deposito: origen, cuenta_bancaria: banco, entidad: banco,
             origen_configuracion_liquidacion_deposito: origen_config,
             cuenta_contable_contrapartida_deposito: cuenta_contrapartida,
-            evidencia_moneda_por_rol: monetario[:evidencia_por_rol] }
+            evidencia_moneda_por_rol: monetario[:evidencia_por_rol], tender_recibo_divisa: tender,
+            recibo_ingreso: recibo,
+            entidad_por_rol: (tender ? { cuenta_contrapartida_deposito: tender.cuenta_bancaria } : {}) }
         )
         asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
           propuesta: propuesta, usuario_creador_id: actor.id,
@@ -117,12 +127,12 @@ module Contabilidad
             cuenta_control_banco_id: control_banco.id, cuenta_contrapartida_id: cuenta_contrapartida.id,
             cuenta_control_contrapartida_id: control_contrapartida.id, asiento_id: asiento.id, evento_id: evento.id,
             lineas: asiento.detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento).order(:id).map do |detalle|
-              evidencia = detalle.evidencia_moneda_detalle_asiento
+              evidencia_linea = detalle.evidencia_moneda_detalle_asiento
               { rol: detalle.rol_contable, cuenta_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
                 cuenta_control_id: detalle.cuenta_contable_control_id, debito: detalle.valor_debito,
-                credito: detalle.valor_credito, evidencia_id: evidencia&.id,
-                importe_divisa: evidencia&.importe_divisa, tasa_aplicada: evidencia&.tasa_aplicada,
-                fecha_tasa: evidencia&.fecha_tasa }
+                credito: detalle.valor_credito, evidencia_id: evidencia_linea&.id,
+                importe_divisa: evidencia_linea&.importe_divisa, tasa_aplicada: evidencia_linea&.tasa_aplicada,
+                fecha_tasa: evidencia_linea&.fecha_tasa }
             end)
         end
         LiquidacionDeposito.create!(
@@ -132,6 +142,7 @@ module Contabilidad
           cuenta_contable_contrapartida: cuenta_contrapartida, cuenta_control_contrapartida: control_contrapartida,
           contabilizacion_automatica: evento, cabeza_asiento_contable: asiento,
           tipo_origen_snapshot: origen.tipo_origen, modo_contrapartida_snapshot: origen_config.modo_contrapartida,
+          recibo_ingreso: recibo, tender_recibo_divisa: tender,
           fecha_liquidacion: fecha, monto_divisa: monto_divisa, tasa_aplicada: tasa, monto_funcional: monto_funcional,
           divisa_codigo_snapshot: (origen.atestacion_monetaria&.divisa_codigo_snapshot.presence || origen.divisa_codigo_snapshot.presence || origen.divisa&.code.presence || origen.divisa&.simbolo.presence || origen.divisa&.nombre).to_s,
           evidencia_bancaria: evidencia,
@@ -148,7 +159,8 @@ module Contabilidad
       raise ErrorOperacion, 'La clave idempotente ya fue utilizada para otro depósito.' unless existente.deposito_id.to_s == deposito.id.to_s
       huella = fingerprint_liquidacion(deposito, existente.configuracion_liquidacion_deposito,
         existente.origen_configuracion_liquidacion_deposito, existente.cuenta_contable_contrapartida_id,
-        parse_fecha!(fecha_liquidacion), request_key, evidencia_bancaria, actor, tasa_manual)
+        parse_fecha!(fecha_liquidacion), request_key, evidencia_bancaria, actor, tasa_manual,
+        recibo_ingreso_id, tender_recibo_divisa_id)
       raise ErrorOperacion, 'La clave idempotente ya fue usada con otros datos.' unless existente.request_fingerprint == huella
       existente
     rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
@@ -166,10 +178,16 @@ module Contabilidad
 
       LiquidacionDeposito.transaction do
         AdvisoryLock.acquire!("#{LOCK_KEY}:#{deposito.id}")
+        liquidacion_previa = LiquidacionDeposito.find_by!(id: liquidacion_id, deposito_id: deposito.id)
+        recibo_origen = if liquidacion_previa.tender_recibo_divisa_id.present?
+          # Receipt reversal locks receipt then liquidation; use the same order here.
+          RecibosIngreso.lock.find(liquidacion_previa.recibo_ingreso_id)
+        end
         origen = Deposito.lock.find(deposito.id)
         liquidacion = LiquidacionDeposito.lock.includes(:contabilizacion_automatica, :cabeza_asiento_contable,
           :cuenta_contable_banco, :cuenta_control_banco, :cuenta_contable_contrapartida,
-          :cuenta_control_contrapartida, :reversion).find_by!(id: liquidacion_id, deposito_id: origen.id)
+          :cuenta_control_contrapartida, :reversion, :recibo_ingreso, :tender_recibo_divisa)
+          .find_by!(id: liquidacion_id, deposito_id: origen.id)
         existente = ReversionLiquidacionDeposito.lock.find_by(request_key: request_key.to_s.strip)
         if existente
           raise ErrorOperacion, 'La clave de reversa pertenece a otra liquidación.' unless existente.liquidacion_deposito_id.to_s == liquidacion.id.to_s
@@ -179,6 +197,13 @@ module Contabilidad
         end
         raise ErrorOperacion, 'Solo se puede revertir un depósito activo.' unless origen.estado?
         raise ErrorOperacion, 'La liquidación ya tiene una reversa.' if liquidacion.revertida?
+        if liquidacion.tender_recibo_divisa_id.present?
+          tender_origen = TenderReciboDivisa.lock.find(liquidacion.tender_recibo_divisa_id)
+          unless recibo_origen&.id.to_s == liquidacion.recibo_ingreso_id.to_s && recibo_origen.estado == true &&
+              recibo_origen.reversion_contable.nil? && tender_origen.recibos_ingreso_id == recibo_origen.id
+            raise ErrorOperacion, 'El recibo fuente del cobro vinculado ya fue revertido o no coincide con el snapshot.'
+          end
+        end
         fecha = fecha_reversa!(liquidacion)
         PeriodoFiscal.with_open_period_for!(fecha)
         asiento_original = validar_asiento_original!(liquidacion)
@@ -192,12 +217,12 @@ module Contabilidad
         if snapshot_reversa.present?
           snapshot_reversa.merge!(reversion_asiento_id: asiento_reverso.id, reversion_evento_id: evento_reverso.id,
             reversion_lineas: asiento_reverso.detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento).order(:id).map do |detalle|
-              evidencia = detalle.evidencia_moneda_detalle_asiento
+              evidencia_linea = detalle.evidencia_moneda_detalle_asiento
               { rol: detalle.rol_contable, cuenta_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
                 cuenta_control_id: detalle.cuenta_contable_control_id, debito: detalle.valor_debito,
-                credito: detalle.valor_credito, evidencia_id: evidencia&.id,
-                importe_divisa: evidencia&.importe_divisa, tasa_aplicada: evidencia&.tasa_aplicada,
-                fecha_tasa: evidencia&.fecha_tasa }
+                credito: detalle.valor_credito, evidencia_id: evidencia_linea&.id,
+                importe_divisa: evidencia_linea&.importe_divisa, tasa_aplicada: evidencia_linea&.tasa_aplicada,
+                fecha_tasa: evidencia_linea&.fecha_tasa }
             end)
         end
         ReversionLiquidacionDeposito.create!(
@@ -226,17 +251,86 @@ module Contabilidad
 
     private
 
+    def validar_fuente_cobro_vinculado!(deposito, recibo_ingreso_id, tender_id)
+      raise ErrorOperacion, 'El origen cobro_vinculado requiere el ID del tender FX contabilizado.' if tender_id.blank?
+
+      tender_previa = TenderReciboDivisa.find(tender_id)
+      if recibo_ingreso_id.present? && recibo_ingreso_id.to_s != tender_previa.recibos_ingreso_id.to_s
+        raise ErrorOperacion, 'El tender FX no pertenece al recibo solicitado.'
+      end
+      recibo = RecibosIngreso.lock.find(tender_previa.recibos_ingreso_id)
+      tender = TenderReciboDivisa.lock.includes(:cuenta_bancaria, :cuenta_contable, :divisa, :divisa_funcional)
+        .find(tender_id)
+      raise ErrorOperacion, 'El propietario del tender cambió durante la validación.' unless tender.recibos_ingreso_id == recibo.id
+      raise ErrorOperacion, 'El recibo vinculado debe estar activo y no revertido.' unless recibo.estado == true && recibo.reversion_contable.nil?
+      evento = ContabilizacionAutomatica.lock.find_by(
+        evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo.id, estado: 'procesada'
+      )
+      asiento = evento&.cabeza_asiento_contable
+      unless evento&.procesada_historicamente? && asiento&.estado? && asiento.is_validated?
+        raise ErrorOperacion, 'El recibo vinculado no tiene un posting activo y validado.'
+      end
+      raise ErrorOperacion, 'El tender ya está vinculado a otra liquidación de depósito.' if
+        LiquidacionDeposito.where(tender_recibo_divisa_id: tender.id).exists?
+
+      raise ErrorOperacion, 'El origen cobro vinculado solo admite depósitos con snapshot de moneda extranjera.' unless
+        es_moneda_funcional_snapshot(deposito) == false
+      snapshot_deposito = snapshot_monetario_deposito!(deposito)
+      unless tender_fx_snapshot?(tender) && tender.divisa_id.to_s == deposito.divisa_id.to_s &&
+          snapshot_deposito[:codigo].present? && snapshot_deposito[:codigo].to_s == tender.divisa_codigo_snapshot.to_s
+        raise ErrorOperacion, 'El tender no conserva una divisa extranjera distinta de su moneda funcional o no coincide con el snapshot del depósito.'
+      end
+      banco_origen = tender.cuenta_bancaria
+      cuenta_origen = tender.cuenta_contable
+      raise ErrorOperacion, 'El recibo vinculado requiere un snapshot FX completo.' unless
+        tender.persisted? && tender.importe_divisa.present? && tender.tasa_aplicada.present? &&
+        tender.importe_funcional.present? && tender.fecha_tasa.present? && tender.fecha_operacion.present? &&
+        tender.divisa_codigo_snapshot.present? && tender.divisa_funcional_codigo_snapshot.present?
+      unless tender.divisa_id.to_s == deposito.divisa_id.to_s &&
+          BigDecimal(tender.importe_divisa.to_s).round(6, BigDecimal::ROUND_HALF_UP) == BigDecimal(deposito.monto.to_s).round(6, BigDecimal::ROUND_HALF_UP)
+        raise ErrorOperacion, 'El tender FX debe coincidir exactamente con la divisa y el monto del depósito.'
+      end
+      unless banco_origen&.estado? && banco_origen.divisa_id == tender.divisa_id &&
+          banco_origen.cuenta_contable_id == tender.cuenta_contable_id && cuenta_origen&.estado?
+        raise ErrorOperacion, 'El tender FX no conserva una cuenta bancaria y una cuenta contable de origen coherentes.'
+      end
+      if banco_origen.id.to_s == deposito.cuenta_bancaria_id.to_s || cuenta_origen.id.to_s == deposito.cuenta_bancaria&.cuenta_contable_id.to_s
+        raise ErrorOperacion, 'El recibo ya contabilizó el efectivo en el banco destino; no se puede volver a debitar ese banco.'
+      end
+
+      detalles = asiento.detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento)
+        .where(rol_contable: 'banco_recibo_fx').to_a
+      validos = detalles.select do |detalle|
+        evidencia = detalle.evidencia_moneda_detalle_asiento
+        evidencia && detalle.cuenta_contable_auxiliar_id.to_s == tender.cuenta_contable_id.to_s &&
+          detalle.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP) == BigDecimal(tender.importe_funcional.to_s).round(6, BigDecimal::ROUND_HALF_UP) &&
+          detalle.valor_credito.to_d.zero? && evidencia.fuente_tasa == 'recibo_fx' &&
+          evidencia.divisa_id.to_s == tender.divisa_id.to_s &&
+          evidencia.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) == tender.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+          evidencia.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) == tender.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) &&
+          evidencia.fecha_tasa.to_date == tender.fecha_tasa.to_date
+      end
+      raise ErrorOperacion, 'El posting del recibo no contiene una línea bancaria FX que coincida con el snapshot histórico del tender.' unless validos.one?
+
+      [recibo, tender]
+    rescue ActiveRecord::RecordNotFound
+      raise ErrorOperacion, 'No existe el recibo o tender FX indicado.'
+    rescue ArgumentError, TypeError
+      raise ErrorOperacion, 'El snapshot del tender FX contiene datos inválidos.'
+    end
+
     def diagnosticos_deposito(deposito)
       errores = []
       origen_config = nil
       errores << 'El depósito está anulado.' unless deposito.estado?
       errores << 'El depósito no tiene un tipo de origen explícito.' if deposito.tipo_origen.blank?
-      errores << 'El origen cobro vinculado no está soportado hasta verificar la cuenta de fondos histórica.' if deposito.tipo_origen == 'cobro_vinculado'
+      errores << 'Seleccione un recibo y tender FX contabilizados para liquidar el cobro vinculado.' if
+        deposito.tipo_origen == 'cobro_vinculado' && deposito.liquidaciones_depositos.empty?
       begin
         banco = deposito.cuenta_bancaria
         errores << 'La cuenta bancaria está inactiva o no usa la divisa del depósito.' unless banco&.estado? && banco.divisa_id == deposito.divisa_id
         validar_cuenta_bancaria!(banco, deposito) if banco
-        if deposito.tipo_origen.present? && deposito.tipo_origen != 'cobro_vinculado'
+        if deposito.tipo_origen.present?
           config = configuracion_vigente!(deposito.fecha_equivalente || Date.current)
           origen_config = config.origenes.find_by(tipo_origen: deposito.tipo_origen)
           errores << 'El tipo de origen no está habilitado en la configuración vigente.' unless origen_config&.habilitado?
@@ -249,8 +343,13 @@ module Contabilidad
             else
               errores.concat(readiness[:errores]) unless readiness[:configurada]
             end
-            validar_modo_origen!(deposito, origen_config, deposito.cuenta_contable_contrapartida_id)
-            cuenta_para_origen!(deposito, origen_config)
+            if deposito.tipo_origen == 'cobro_vinculado'
+              # The user selects a persisted tender in the liquidation request; its historical
+              # account cannot be inferred from the deposit record.
+            else
+              validar_modo_origen!(deposito, origen_config, deposito.cuenta_contable_contrapartida_id)
+              cuenta_para_origen!(deposito, origen_config)
+            end
           end
         end
         validar_importes!(deposito, origen_config: origen_config, fecha: deposito.fecha_equivalente || Date.current, diagnostico: true)
@@ -260,7 +359,7 @@ module Contabilidad
       errores.compact.uniq
     end
 
-    def validar_modo_origen!(deposito, origen_config, cuenta_id_payload)
+    def validar_modo_origen!(deposito, origen_config, cuenta_id_payload, tender = nil)
       case origen_config.modo_contrapartida
       when 'cuenta_fija'
         raise ErrorOperacion, 'El traslado de caja requiere una cuenta fija en la configuración.' unless origen_config.cuenta_contable_id.present?
@@ -271,23 +370,30 @@ module Contabilidad
           raise ErrorOperacion, 'La cuenta solicitada no coincide con la cuenta de contrapartida persistida en el depósito.'
         end
       when 'cuenta_origen_vinculada'
-        raise ErrorOperacion, 'El origen cobro vinculado todavía no puede liquidarse; falta una fuente contable de fondos verificable.'
+        raise ErrorOperacion, 'El origen cobro vinculado requiere un tender FX validado.' unless tender.is_a?(TenderReciboDivisa)
+        raise ErrorOperacion, 'No se admite seleccionar una cuenta manual para un cobro vinculado.' if cuenta_id_payload.present?
       else
         raise ErrorOperacion, 'El modo de contrapartida guardado no es válido.'
       end
     end
 
-    def cuenta_para_origen!(deposito, origen_config)
+    def cuenta_para_origen!(deposito, origen_config, tender: nil)
       cuenta = case origen_config.modo_contrapartida
       when 'cuenta_fija' then origen_config.cuenta_contable
       when 'seleccion_documento' then deposito.cuenta_contable_contrapartida
+      when 'cuenta_origen_vinculada'
+        raise ErrorOperacion, 'El origen cobro vinculado requiere el tender FX histórico.' unless tender.is_a?(TenderReciboDivisa)
+        tender.cuenta_contable
       else
         raise ErrorOperacion, 'Este modo de origen no está disponible para liquidar depósitos.'
       end
       cuenta = bloquear_y_validar_cuenta!(cuenta).first
       banco_usa_cuenta = CuentaBancaria.where(cuenta_contable_id: cuenta.id)
         .or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta.id)).exists?
-      raise ErrorOperacion, 'Una cuenta bancaria como contrapartida debe liquidarse mediante Transferencia; no se admite duplicar el asiento en un depósito.' if banco_usa_cuenta
+      raise ErrorOperacion, 'Una cuenta bancaria solo se admite como origen histórico de un cobro vinculado.' if banco_usa_cuenta && !tender
+      if tender && cuenta.id.to_s != tender.cuenta_contable_id.to_s
+        raise ErrorOperacion, 'La cuenta de contrapartida no coincide con la cuenta bancaria snapshot del tender.'
+      end
       cuenta
     end
 
@@ -328,10 +434,11 @@ module Contabilidad
       [cuenta, control]
     end
 
-    def validar_importes!(deposito, origen_config:, fecha:, tasa_manual: nil, diagnostico: false)
+    def validar_importes!(deposito, origen_config:, fecha:, tasa_manual: nil, diagnostico: false, tender_recibo_divisa: nil)
       monetario = snapshot_monetario_deposito!(deposito)
       unless monetario[:es_moneda_funcional]
-        return validar_importes_fx!(deposito, origen_config, fecha, tasa_manual, diagnostico: diagnostico)
+        return validar_importes_fx!(deposito, origen_config, fecha, tasa_manual, diagnostico: diagnostico,
+          tender_recibo_divisa: tender_recibo_divisa)
       end
       monto = decimal_positivo!(monetario[:importe_divisa], 'El monto del depósito')
       tasa = decimal_positivo!(monetario[:tasa], 'La tasa del depósito')
@@ -343,12 +450,26 @@ module Contabilidad
         diferencia_funcional: BigDecimal('0'), evidencia_por_rol: nil, snapshot: nil }
     end
 
-    def validar_importes_fx!(deposito, origen_config, fecha, tasa_manual, diagnostico: false)
+    def validar_importes_fx!(deposito, origen_config, fecha, tasa_manual, diagnostico: false, tender_recibo_divisa: nil)
       unless origen_config&.fuente_tasa_fx.present? && origen_config&.tratamiento_valor_origen_fx.present? &&
           origen_config.cuenta_ganancia_realizada_fx.present? && origen_config.cuenta_perdida_realizada_fx.present?
         raise ErrorOperacion, 'La configuración vigente no contiene una política FX completa para liquidar depósitos en moneda extranjera.'
       end
       monetario = snapshot_monetario_deposito!(deposito)
+      if tender_recibo_divisa
+        raise ErrorOperacion, 'El tender FX no coincide con el snapshot del depósito.' unless
+          tender_recibo_divisa.divisa_id.to_s == monetario[:divisa_id].to_s &&
+          tender_recibo_divisa.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) == monetario[:importe_divisa].to_d.round(6, BigDecimal::ROUND_HALF_UP)
+        monetario = monetario.merge(tasa: tender_recibo_divisa.tasa_aplicada,
+          importe_funcional: tender_recibo_divisa.importe_funcional,
+          codigo: tender_recibo_divisa.divisa_codigo_snapshot,
+          moneda_funcional_id: tender_recibo_divisa.divisa_funcional_id,
+          fuente_tasa: 'recibo_fx', fecha_fuente: tender_recibo_divisa.fecha_tasa,
+          recibo_ingreso_id: tender_recibo_divisa.recibos_ingreso_id,
+          tender_recibo_divisa_id: tender_recibo_divisa.id,
+          cuenta_bancaria_origen_id: tender_recibo_divisa.cuenta_bancaria_id,
+          cuenta_contable_origen_id: tender_recibo_divisa.cuenta_contable_id)
+      end
       monto = decimal_positivo!(monetario[:importe_divisa], 'El monto del depósito').round(6, BigDecimal::ROUND_HALF_UP)
       tasa_origen = tasa_fx_positiva!(monetario[:tasa], 'La tasa histórica del depósito')
       valor_origen = decimal_positivo!(monetario[:importe_funcional], 'El valor funcional histórico del depósito').round(6, BigDecimal::ROUND_HALF_UP)
@@ -383,15 +504,20 @@ module Contabilidad
       end
       codigo = monetario[:codigo].presence
       raise ErrorOperacion, 'La divisa del depósito no conserva un código o nombre para el snapshot.' if codigo.blank?
+      fuente_evidencia = 'deposito_fx'
+      fecha_origen = tender_recibo_divisa ? tender_recibo_divisa.fecha_tasa : deposito.fecha_equivalente
       evidencia = {
         'banco_deposito' => { divisa_id: monetario[:divisa_id], es_moneda_funcional_snapshot: false,
           tasa_cambio_id: tasa_id, divisa_codigo_snapshot: codigo, importe_divisa: monto,
-          tasa_aplicada: tasa, fecha_tasa: (origen_config.fuente_tasa_fx == 'snapshot_deposito' ? deposito.fecha_equivalente : fecha), fuente_tasa: 'deposito_fx' },
+          tasa_aplicada: tasa, fecha_tasa: (origen_config.fuente_tasa_fx == 'snapshot_deposito' ? (tender_recibo_divisa ? tender_recibo_divisa.fecha_tasa : deposito.fecha_equivalente) : fecha), fuente_tasa: 'deposito_fx',
+          recibo_ingreso_id: tender_recibo_divisa&.recibos_ingreso_id, tender_recibo_divisa_id: tender_recibo_divisa&.id,
+          cuenta_bancaria_origen_id: tender_recibo_divisa&.cuenta_bancaria_id, cuenta_contable_origen_id: tender_recibo_divisa&.cuenta_contable_id },
         'cuenta_contrapartida_deposito' => { divisa_id: monetario[:divisa_id], es_moneda_funcional_snapshot: false,
           tasa_cambio_id: nil, divisa_codigo_snapshot: codigo, importe_divisa: monto,
           tasa_aplicada: (origen_config.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? tasa_origen : tasa),
-          fecha_tasa: (origen_config.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? deposito.fecha_equivalente : fecha),
-          fuente_tasa: 'deposito_fx' }
+          fecha_tasa: (origen_config.tratamiento_valor_origen_fx == 'conservar_valor_libros' ? fecha_origen : fecha),
+          fuente_tasa: fuente_evidencia, recibo_ingreso_id: tender_recibo_divisa&.recibos_ingreso_id,
+          tender_recibo_divisa_id: tender_recibo_divisa&.id }
       }
       snapshot = { divisa_id: monetario[:divisa_id], divisa_codigo: codigo, es_moneda_funcional_snapshot: false, importe_divisa: monto,
         tasa_origen: tasa_origen, valor_origen_funcional: valor_origen, fuente_tasa: origen_config.fuente_tasa_fx,
@@ -403,6 +529,8 @@ module Contabilidad
         moneda_funcional_id: monetario[:moneda_funcional_id] || Divisa.find_by!(estado: true, is_principal: true).id,
         atestacion_monetaria_deposito_id: monetario[:atestacion_id],
         fuente_tasa_origen: monetario[:fuente_tasa], referencia_evidencia_origen: monetario[:referencia_evidencia],
+        recibo_ingreso_id: monetario[:recibo_ingreso_id], tender_recibo_divisa_id: monetario[:tender_recibo_divisa_id],
+        cuenta_bancaria_origen_id: monetario[:cuenta_bancaria_origen_id], cuenta_contable_origen_id: monetario[:cuenta_contable_origen_id],
         roles: evidencia }
       { monto_banco_funcional: monto_banco, monto_origen_funcional: monto_origen,
         monto_divisa: monto, tasa: tasa, diferencia_funcional: diferencia,
@@ -483,9 +611,11 @@ module Contabilidad
       banco = roles['banco_deposito']
       contrapartida = roles['cuenta_contrapartida_deposito']
       importe = decimal(liquidacion.monto_funcional)
+      source_bank_id = (liquidacion.snapshot_monetario || {}).with_indifferent_access[:cuenta_bancaria_origen_id]
       lineas_identidad_validas = [banco, contrapartida].all? do |detalle|
         detalle && detalle.origen_type == 'Deposito' && detalle.origen_id.to_s == liquidacion.deposito_id.to_s &&
-          detalle.entidad_type == 'CuentaBancaria' && detalle.entidad_id.to_s == liquidacion.cuenta_bancaria_id.to_s &&
+          detalle.entidad_type == 'CuentaBancaria' &&
+          detalle.entidad_id.to_s == (detalle == contrapartida && source_bank_id.present? ? source_bank_id : liquidacion.cuenta_bancaria_id).to_s &&
           detalle.tercero_type.nil? && detalle.tercero_id.nil? && detalle.origen_detalle_type.nil? &&
           detalle.origen_detalle_id.nil? && detalle.forma_pago.nil? && detalle.cuenta_comun == false
       end
@@ -603,7 +733,18 @@ module Contabilidad
       cuenta = liquidacion&.cuenta_contable_contrapartida ||
         (origen&.modo_contrapartida == 'cuenta_fija' ? origen.cuenta_contable : deposito.cuenta_contable_contrapartida)
       { tipo: deposito.tipo_origen, modo_contrapartida: liquidacion&.modo_contrapartida_snapshot || origen&.modo_contrapartida,
-        cuenta_contable: serializar_cuenta(cuenta), recibo: nil,
+        cuenta_contable: serializar_cuenta(cuenta),
+        recibo: liquidacion&.recibo_ingreso && { id: liquidacion.recibo_ingreso.id,
+          numero: liquidacion.recibo_ingreso.numero_recibo, fecha: liquidacion.recibo_ingreso.fecha_equivalente&.to_date&.iso8601,
+          cliente_id: liquidacion.recibo_ingreso.cliente_id },
+        tender_recibo_divisa: liquidacion&.tender_recibo_divisa && { id: liquidacion.tender_recibo_divisa.id,
+          cuenta_bancaria_id: liquidacion.tender_recibo_divisa.cuenta_bancaria_id,
+          cuenta_contable_id: liquidacion.tender_recibo_divisa.cuenta_contable_id,
+          divisa_id: liquidacion.tender_recibo_divisa.divisa_id,
+          divisa_codigo: liquidacion.tender_recibo_divisa.divisa_codigo_snapshot,
+          importe_divisa: liquidacion.tender_recibo_divisa.importe_divisa,
+          tasa: liquidacion.tender_recibo_divisa.tasa_aplicada,
+          importe_funcional: liquidacion.tender_recibo_divisa.importe_funcional },
         atestacion_monetaria: atestacion && { id: atestacion.id, moneda_funcional_id: atestacion.moneda_funcional_id,
           es_moneda_funcional: atestacion.es_moneda_funcional_snapshot, divisa_id: atestacion.divisa_id,
           divisa_codigo: atestacion.divisa_codigo_snapshot, fuente_tasa: atestacion.fuente_tasa,
@@ -647,6 +788,59 @@ module Contabilidad
         next unless cuenta.cuenta_control&.estado? && cuenta.cuenta_control.is_control && cuenta.cuenta_control_id == cuenta.cuenta_control.id
         serializar_cuenta(cuenta)
       end
+    end
+
+    def tenders_vinculables(deposito)
+      return [] unless deposito.es_moneda_funcional_snapshot == false && deposito.divisa_id.present?
+      codigo_divisa = snapshot_monetario_deposito!(deposito)[:codigo].to_s
+      return [] if codigo_divisa.blank?
+
+      TenderReciboDivisa.includes(:recibos_ingreso, :cuenta_bancaria, :cuenta_contable, :divisa)
+        .where(divisa_id: deposito.divisa_id)
+        .where(importe_divisa: deposito.monto)
+        .order(id: :desc).limit(100).filter_map do |tender|
+          recibo = tender.recibos_ingreso
+          next unless recibo&.estado == true && recibo.reversion_contable.nil? &&
+            recibo.contabilizacion_automatica_procesada&.procesada_historicamente? &&
+            tender.cuenta_bancaria_id.to_s != deposito.cuenta_bancaria_id.to_s &&
+          !LiquidacionDeposito.where(tender_recibo_divisa_id: tender.id).exists? &&
+            tender.cuenta_contable_id.to_s != deposito.cuenta_bancaria&.cuenta_contable_id.to_s &&
+            tender_fx_snapshot?(tender) &&
+            tender.divisa_codigo_snapshot.to_s == codigo_divisa &&
+            tender.fecha_tasa.present? && tender.importe_funcional.present? && tender_posting_coincide?(tender, recibo)
+
+          { recibo_ingreso_id: recibo.id, recibo_numero: recibo.numero_recibo,
+            fecha: recibo.fecha_equivalente&.to_date&.iso8601, cliente_id: recibo.cliente_id,
+            tender_recibo_divisa_id: tender.id, divisa_id: tender.divisa_id,
+            divisa_codigo: tender.divisa_codigo_snapshot, importe_divisa: tender.importe_divisa,
+            tasa: tender.tasa_aplicada, importe_funcional: tender.importe_funcional,
+            banco_origen: { id: tender.cuenta_bancaria_id, descripcion: tender.cuenta_bancaria&.info_completa },
+            cuenta_contable_origen: serializar_cuenta(tender.cuenta_contable),
+            cuenta_bancaria_origen_id: tender.cuenta_bancaria_id }
+        end
+    end
+
+    def tender_fx_snapshot?(tender)
+      tender.divisa_id.present? && tender.divisa_funcional_id.present? &&
+        tender.divisa_id.to_s != tender.divisa_funcional_id.to_s &&
+        tender.divisa_codigo_snapshot.present? && tender.divisa_funcional_codigo_snapshot.present? &&
+        tender.divisa_codigo_snapshot.to_s != tender.divisa_funcional_codigo_snapshot.to_s
+    end
+
+    def tender_posting_coincide?(tender, recibo)
+      evento = recibo.contabilizacion_automatica_procesada
+      asiento = evento&.cabeza_asiento_contable
+      return false unless evento&.procesada_historicamente? && asiento&.estado? && asiento.is_validated?
+
+      detalles = asiento.detalles_asientos_contables.includes(:evidencia_moneda_detalle_asiento)
+        .where(rol_contable: 'banco_recibo_fx', cuenta_contable_auxiliar_id: tender.cuenta_contable_id).to_a
+      detalles.one? && detalles.first.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP) == tender.importe_funcional.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+        detalles.first.valor_credito.to_d.zero? && detalles.first.evidencia_moneda_detalle_asiento&.then { |e|
+          e.fuente_tasa == 'recibo_fx' && e.divisa_id.to_s == tender.divisa_id.to_s &&
+            e.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) == tender.importe_divisa.to_d.round(6, BigDecimal::ROUND_HALF_UP) &&
+            e.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) == tender.tasa_aplicada.to_d.round(10, BigDecimal::ROUND_HALF_UP) &&
+            e.fecha_tasa.to_date == tender.fecha_tasa.to_date
+        }
     end
 
     def serializar_cuenta(cuenta)
@@ -711,13 +905,15 @@ module Contabilidad
         fuente_tasa: atestacion.fuente_tasa, referencia_evidencia: atestacion.referencia_evidencia }
     end
 
-    def fingerprint_liquidacion(deposito, config, origen_config, contraparte_id, fecha, request_key, evidencia, actor, tasa_manual = nil)
+    def fingerprint_liquidacion(deposito, config, origen_config, contraparte_id, fecha, request_key, evidencia, actor,
+      tasa_manual = nil, recibo_ingreso_id = nil, tender_recibo_divisa_id = nil)
       Digest::SHA256.hexdigest(JSON.generate(Contabilidad::AsientosAutomaticos::IdentidadEvento.canonicalizar({
         deposito_id: deposito.id, tipo_origen: deposito.tipo_origen,
         banco_id: deposito.cuenta_bancaria_id, divisa_id: deposito.divisa_id,
         monto: deposito.monto, tasa: deposito.tasa, monto_funcional: deposito.monto_local,
         config_id: config&.id, config_version: config&.version, origen_config_id: origen_config&.id,
         contraparte_id: contraparte_id, fecha: fecha, request_key: request_key.to_s.strip,
+        recibo_ingreso_id: recibo_ingreso_id.presence, tender_recibo_divisa_id: tender_recibo_divisa_id.presence,
         evidencia: evidencia.to_s.strip, tasa_manual: tasa_manual.presence,
         politica_fx: origen_config&.attributes&.slice('fuente_tasa_fx', 'tratamiento_valor_origen_fx'), actor_id: actor.id
       })))

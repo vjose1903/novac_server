@@ -16,8 +16,8 @@ module Contabilidad
     }.freeze
     TIPOS = [
       { value: 'traslado_caja', label: 'Traslado de caja', disponible: true, bloqueado: false, diagnostico: nil },
-      { value: 'cobro_vinculado', label: 'Cobro vinculado a recibo', disponible: false, bloqueado: true,
-        diagnostico: 'Pendiente: el sistema no conserva una relación verificable entre recibo contabilizado y cuenta histórica de fondos.' },
+      { value: 'cobro_vinculado', label: 'Cobro vinculado a recibo', disponible: true, bloqueado: false,
+        diagnostico: 'Requiere un recibo FX procesado y un tender histórico sin reversa ni liquidación previa.' },
       { value: 'otro', label: 'Otro origen', disponible: true, bloqueado: false, diagnostico: nil }
     ].freeze
     MODOS = [
@@ -129,9 +129,7 @@ module Contabilidad
         end
         plantilla = plantillas.one? ? plantillas.first : nil
         origen = configuracion&.origenes&.find { |item| item.tipo_origen == tipo_origen }
-        if event_key == EVENTOS['cobro_vinculado']
-          errores << TIPOS.find { |item| item[:value] == 'cobro_vinculado' }[:diagnostico]
-        elsif !origen&.habilitado?
+        if !origen&.habilitado?
           errores << 'Este tipo de origen no está habilitado en la configuración vigente.'
         end
         plantilla_fx = PlantillaAsientoAutomatico.vigente(EVENTOS_FX.fetch(tipo_origen), fecha)
@@ -151,7 +149,7 @@ module Contabilidad
         fx_politica_configurada = origen&.fuente_tasa_fx.present? && origen&.tratamiento_valor_origen_fx.present? &&
           origen&.cuenta_ganancia_realizada_fx&.estado? && origen&.cuenta_perdida_realizada_fx&.estado?
         fx_configurada = fx_politica_configurada && errores_fx.empty?
-        resultado[tipo_origen] = { key: event_key, configurada: errores.empty? && origen&.habilitado? && event_key != EVENTOS['cobro_vinculado'],
+        resultado[tipo_origen] = { key: event_key, configurada: errores.empty? && origen&.habilitado?,
           fx_configurada: fx_configurada,
           fx_errores: (fx_configurada ? [] : ['Falta una política FX publicada con fuente, tratamiento del valor de origen y cuentas nominales de diferencias.']) + errores_fx,
           fx_key: EVENTOS_FX.fetch(tipo_origen),

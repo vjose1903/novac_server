@@ -36,6 +36,7 @@ module Contabilidad
           end
           raise Error, 'El recibo ya está anulado.' unless recibo.estado == true
           raise Error, 'El recibo ya fue revertido contablemente.' if recibo.reversion_contable
+          bloquear_liquidaciones_deposito_vinculadas!(recibo)
 
           evento_original = ContabilizacionAutomatica.lock.find_by(
             evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo.id, estado: 'procesada'
@@ -256,6 +257,17 @@ module Contabilidad
               (partida.fecha_operacion.to_date > partida_origen.fecha_operacion.to_date ||
                 (partida.fecha_operacion.to_date == partida_origen.fecha_operacion.to_date && partida.id > partida_origen.id))
           end
+      end
+
+      def bloquear_liquidaciones_deposito_vinculadas!(recibo)
+        tender_ids = recibo.tenders_recibo_divisas.order(:id).pluck(:id)
+        return if tender_ids.empty?
+
+        activas = LiquidacionDeposito.where(tender_recibo_divisa_id: tender_ids)
+          .where.not(id: ReversionLiquidacionDeposito.select(:liquidacion_deposito_id)).lock
+        if activas.exists?
+          raise Error, 'Revierta primero la liquidación bancaria vinculada antes de revertir el recibo de origen.'
+        end
       end
 
       def crear_partida_reversa_fx!(reversion, contexto, asiento, fecha)

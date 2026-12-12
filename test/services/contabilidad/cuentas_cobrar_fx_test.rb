@@ -264,6 +264,185 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     assert_includes error.message, 'estado de la factura 77 cambió'
   end
 
+  test 'venta y recibo FX se liquidan como traslado vinculado y se reversan sin repostear efectivo ni CxC' do
+    gates = Contabilidad::FeatureGateMonedaExtranjera
+    skip 'El piloto requiere gates de venta FX y recibo/subledger CxC habilitados por QA.' unless
+      gates::VENTAS_FX_HABILITADAS && gates::PARTIDAS_CXC_FACTURAS_FX_HABILITADAS &&
+      gates::RECIBOS_FX_HABILITADOS && gates::PARTIDAS_CXC_COBROS_FX_HABILITADAS
+
+    deposit_config = publicar_config_y_plantillas_liquidacion_fx!
+    deposit_config = ConfiguracionLiquidacionDeposito.find(deposit_config.id)
+    linked_policy = deposit_config.origenes.find_by!(tipo_origen: 'cobro_vinculado')
+    assert_equal 'captura_manual', linked_policy.fuente_tasa_fx
+    assert_equal 'conservar_valor_libros', linked_policy.tratamiento_valor_origen_fx
+    assert_equal @fx_gain_account.id, linked_policy.cuenta_ganancia_realizada_fx_id
+    assert_equal @fx_loss_account.id, linked_policy.cuenta_perdida_realizada_fx_id
+    domestic_policy = deposit_config.origenes.find_by!(tipo_origen: 'traslado_caja')
+    assert_equal false, domestic_policy.habilitado?
+    assert_nil domestic_policy.fuente_tasa_fx
+    assert_nil domestic_policy.tratamiento_valor_origen_fx
+    assert_nil domestic_policy.cuenta_ganancia_realizada_fx_id
+    assert_nil domestic_policy.cuenta_perdida_realizada_fx_id
+    venta_params_real = venta_params(SecureRandom.uuid)
+    venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_params_real, true) } }
+    assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+    invoice = CabeceraFactura.find(Inventario::IdempotencyRequest.find_by!(entity_type: 'cabecera_factura',
+      action: 'create', idempotency_key: venta_params_real[:idempotency_key]).record_id)
+    response = with_actor { with_open_period { RecibosIngreso.create_update_recibo(recibo_params(invoice, importe: 40), true) } }
+    assert response.status_valid, response.get_msgs.to_a.join(' | ')
+    receipt = RecibosIngreso.where(cliente_id: @cliente.id).order(:id).last
+    tender = TenderReciboDivisa.find_by!(recibos_ingreso_id: receipt.id)
+    posting_receipt = receipt.contabilizacion_automatica_procesada.cabeza_asiento_contable
+    bank_a_line = posting_receipt.detalles_asientos_contables.find_by!(rol_contable: 'banco_recibo_fx')
+    assert_equal @bank_account.cuenta_contable_id, bank_a_line.cuenta_contable_auxiliar_id
+    assert_equal BigDecimal('2400'), bank_a_line.valor_debito.to_d
+    assert_equal 'recibo_fx', bank_a_line.evidencia_moneda_detalle_asiento.fuente_tasa
+
+    deposito = nuevo_deposito_vinculado!
+    deposito = Deposito.find(deposito.id)
+    assert_equal false, deposito.es_moneda_funcional_snapshot
+    assert_equal @divisa.code, deposito.divisa_codigo_snapshot
+    servicio = Contabilidad::LiquidacionesDepositos.new
+    consulta = servicio.consultar(deposito: deposito)
+    candidato = consulta.dig(:opciones, :tenders_recibo_fx_vinculables)&.find do |item|
+      item[:tender_recibo_divisa_id] == tender.id && item[:recibo_ingreso_id] == receipt.id
+    end
+    assert candidato, 'el tender contabilizado debe aparecer como candidato elegible'
+
+    partidas_cxc_antes = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: invoice.id).count
+    tender_snapshot = tender.attributes
+    cxc_divisa_antes = saldo_cxc_divisa(invoice)
+    cxc_funcional_antes = saldo_cxc_funcional(invoice)
+    saldo_cliente_antes = @cliente.reload.balance.to_d
+    liquidacion_count_antes = LiquidacionDeposito.count
+    posting_deposito_antes = ContabilizacionAutomatica.where(evento_key: 'deposito_fx_cobro_vinculado').count
+    args = { deposito: deposito, fecha_liquidacion: '2026-12-11', request_key: SecureRandom.uuid,
+      evidencia_bancaria: 'TRASLADO-SINTETICO-1', tasa_manual: '61',
+      recibo_ingreso_id: receipt.id, tender_recibo_divisa_id: tender.id, actor: @actor }
+    error_link = assert_raises(Contabilidad::LiquidacionesDepositos::ErrorOperacion) do
+      with_actor { with_open_period { servicio.liquidar!(**args.merge(recibo_ingreso_id: receipt.id + 1)) } }
+    end
+    assert_includes error_link.message, 'no pertenece al recibo solicitado'
+    assert_equal liquidacion_count_antes, LiquidacionDeposito.count
+    assert_equal posting_deposito_antes, ContabilizacionAutomatica.where(evento_key: 'deposito_fx_cobro_vinculado').count
+
+    same_bank_deposito = nuevo_deposito_vinculado!(cuenta_bancaria: @bank_account)
+    error_mismo_banco = assert_raises(Contabilidad::LiquidacionesDepositos::ErrorOperacion) do
+      with_actor do
+        with_open_period do
+          servicio.liquidar!(**args.merge(deposito: same_bank_deposito, request_key: SecureRandom.uuid))
+        end
+      end
+    end
+    assert_includes error_mismo_banco.message, 'ya contabilizó el efectivo en el banco destino'
+    assert_equal liquidacion_count_antes, LiquidacionDeposito.count
+    assert_equal posting_deposito_antes, ContabilizacionAutomatica.where(evento_key: 'deposito_fx_cobro_vinculado').count
+    refute LiquidacionDeposito.exists?(deposito_id: same_bank_deposito.id)
+
+    liquidacion, replay = with_actor do
+      with_open_period do
+        [servicio.liquidar!(**args), servicio.liquidar!(**args)]
+      end
+    end
+    assert_equal liquidacion.id, replay.id
+    assert_equal args[:evidencia_bancaria], liquidacion.reload.evidencia_bancaria
+    assert_equal liquidacion_count_antes + 1, LiquidacionDeposito.count
+    assert_equal posting_deposito_antes + 1, ContabilizacionAutomatica.where(evento_key: 'deposito_fx_cobro_vinculado').count
+    conflict = assert_raises(Contabilidad::LiquidacionesDepositos::ErrorOperacion) do
+      with_actor do
+        with_open_period do
+          servicio.liquidar!(**args.merge(evidencia_bancaria: 'TRASLADO-SINTETICO-DISTINTO'))
+        end
+      end
+    end
+    assert_includes conflict.message, 'solicitud distinta'
+    asiento = liquidacion.cabeza_asiento_contable
+    banco_b_line = asiento.detalles_asientos_contables.find_by!(rol_contable: 'banco_deposito')
+    banco_a_credito = asiento.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_contrapartida_deposito')
+    gain_line = asiento.detalles_asientos_contables.find_by!(rol_contable: 'ganancia_realizada')
+    assert_equal @bank_b_account.cuenta_contable_id, banco_b_line.cuenta_contable_auxiliar_id
+    assert_equal BigDecimal('2440'), banco_b_line.valor_debito.to_d
+    assert_equal @bank_account.cuenta_contable_id, banco_a_credito.cuenta_contable_auxiliar_id
+    assert_equal BigDecimal('2400'), banco_a_credito.valor_credito.to_d
+    assert_equal BigDecimal('40'), gain_line.valor_credito.to_d
+    evidencia_origen = banco_a_credito.evidencia_moneda_detalle_asiento
+    assert_equal 'deposito_fx', evidencia_origen.fuente_tasa
+    assert_equal BigDecimal('60'), evidencia_origen.tasa_aplicada.to_d
+    assert_equal BigDecimal('40'), evidencia_origen.importe_divisa.to_d
+    importe_funcional_origen = (evidencia_origen.importe_divisa.to_d * evidencia_origen.tasa_aplicada.to_d).round(6)
+    assert_equal BigDecimal('2400'), importe_funcional_origen
+    assert_equal importe_funcional_origen, banco_a_credito.valor_credito.to_d
+    assert_operator importe_funcional_origen, :>, BigDecimal('0')
+    assert_equal 'deposito_fx', banco_b_line.evidencia_moneda_detalle_asiento.fuente_tasa
+    assert_equal receipt.id, liquidacion.snapshot_monetario.with_indifferent_access[:recibo_ingreso_id]
+    assert_equal tender.id, liquidacion.snapshot_monetario.with_indifferent_access[:tender_recibo_divisa_id]
+    assert_equal @bank_account.id, liquidacion.snapshot_monetario.with_indifferent_access[:cuenta_bancaria_origen_id]
+    snapshot_liquidacion_guardado = liquidacion.reload.snapshot_monetario.with_indifferent_access
+    assert_equal tender.id, snapshot_liquidacion_guardado[:tender_recibo_divisa_id]
+    assert_equal @bank_account.cuenta_contable_id, snapshot_liquidacion_guardado[:cuenta_contable_origen_id]
+    refute liquidacion.update(snapshot_monetario: {})
+    assert_equal snapshot_liquidacion_guardado, liquidacion.reload.snapshot_monetario.with_indifferent_access
+    assert_equal 1, LiquidacionDeposito.where(tender_recibo_divisa_id: tender.id).count
+    assert_equal tender_snapshot, tender.reload.attributes
+    assert_equal partidas_cxc_antes, PartidaCuentaCobrarDivisa.where(cabecera_factura_id: invoice.id).count
+    assert_equal cxc_divisa_antes, saldo_cxc_divisa(invoice)
+    assert_equal cxc_funcional_antes, saldo_cxc_funcional(invoice)
+    assert_equal saldo_cliente_antes, @cliente.reload.balance.to_d
+    assert_equal BigDecimal('3480'), saldo_gl_cxc_neto(invoice)
+
+    receipt_reversal_args = { recibo_id: receipt.id, tipo: 'by_id', fecha_efectiva: '2026-12-11',
+      motivo: 'Debe esperar reversa del traslado', request_key: SecureRandom.uuid, actor: @actor }
+    bloqueo_reversa_recibo = assert_raises(Contabilidad::AsientosAutomaticos::ReversorRecibo::Error) do
+      with_actor { with_open_period { Contabilidad::AsientosAutomaticos::ReversorRecibo.new.revertir!(**receipt_reversal_args) } }
+    end
+    assert_includes bloqueo_reversa_recibo.message, 'Revierta primero la liquidación bancaria vinculada'
+    assert_equal true, receipt.reload.estado
+
+    reversa_key = SecureRandom.uuid
+    reversion, replay_reversion = with_actor do
+      with_open_period do
+        reversal_args = { deposito: deposito, liquidacion_id: liquidacion.id, motivo: 'Reversa sintética',
+          evidencia_reverso_bancario: 'TRASLADO-REVERSO-1', request_key: reversa_key, actor: @actor }
+        [servicio.revertir!(**reversal_args), servicio.revertir!(**reversal_args)]
+      end
+    end
+    assert_equal reversion.id, replay_reversion.id
+    assert_equal 'TRASLADO-REVERSO-1', reversion.reload.evidencia_reverso_bancario
+    snapshot_reversa_guardado = reversion.reload.snapshot_monetario.with_indifferent_access
+    assert snapshot_reversa_guardado[:reversion_lineas].present?
+    assert_equal 'deposito_fx', snapshot_reversa_guardado.dig(:roles, 'banco_deposito', :fuente_tasa)
+    refute reversion.update(snapshot_monetario: {})
+    assert_equal snapshot_reversa_guardado, reversion.reload.snapshot_monetario.with_indifferent_access
+    asiento_reversa = reversion.cabeza_asiento_contable
+    # La reversa invierte los lados y conserva el importe funcional de cada línea original.
+    banco_destino_reverso = asiento_reversa.detalles_asientos_contables.find_by!(rol_contable: 'banco_deposito')
+    banco_origen_reverso = asiento_reversa.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_contrapartida_deposito')
+    ganancia_reversa = asiento_reversa.detalles_asientos_contables.find_by!(rol_contable: 'ganancia_realizada')
+    assert_equal BigDecimal('0'), banco_destino_reverso.valor_debito.to_d
+    assert_equal BigDecimal('2440'), banco_destino_reverso.valor_credito.to_d
+    assert_equal BigDecimal('2400'), banco_origen_reverso.valor_debito.to_d
+    assert_equal BigDecimal('0'), banco_origen_reverso.valor_credito.to_d
+    assert_equal BigDecimal('40'), ganancia_reversa.valor_debito.to_d
+    assert_equal BigDecimal('0'), ganancia_reversa.valor_credito.to_d
+    assert_equal 'reversa', banco_destino_reverso.evidencia_moneda_detalle_asiento.fuente_tasa
+    assert_equal 'reversa', banco_origen_reverso.evidencia_moneda_detalle_asiento.fuente_tasa
+    assert_nil ganancia_reversa.evidencia_moneda_detalle_asiento
+    assert_equal partidas_cxc_antes, PartidaCuentaCobrarDivisa.where(cabecera_factura_id: invoice.id).count
+    assert_equal tender_snapshot, tender.reload.attributes
+    assert_equal cxc_divisa_antes, saldo_cxc_divisa(invoice)
+
+    recibo_revertido = with_actor do
+      with_open_period { Contabilidad::AsientosAutomaticos::ReversorRecibo.new.revertir!(**receipt_reversal_args.merge(request_key: SecureRandom.uuid)) }
+    end
+    assert recibo_revertido
+    assert_equal false, receipt.reload.estado
+    assert_equal BigDecimal('100'), invoice.reload.balance.to_d
+    assert_equal BigDecimal('5800'), @cliente.reload.balance.to_d
+    assert_equal BigDecimal('100'), saldo_cxc_divisa(invoice)
+    assert_equal BigDecimal('5800'), saldo_cxc_funcional(invoice)
+    assert_equal BigDecimal('5800'), saldo_gl_cxc_neto(invoice)
+  end
+
   private
 
   def preparar_cuentas_y_politica!
@@ -290,10 +469,10 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     @sales_account = insert_test_row(CuentaContable,
       grupo_cuenta_id: nominal_group.id, descripcion: 'Ingreso venta FX', codigo: "VCX-#{SecureRandom.hex(3)}",
       nivel: 3, origen: 'C', tipo: TipoGrupo.nominal, is_control: false, estado: true, cuenta_control_id: nominal_control.id)
-    gain = insert_test_row(CuentaContable,
+    @fx_gain_account = insert_test_row(CuentaContable,
       grupo_cuenta_id: nominal_group.id, descripcion: 'Ganancia realizada CxC FX', codigo: "GCX-#{SecureRandom.hex(3)}",
       nivel: 3, origen: 'C', tipo: TipoGrupo.nominal, is_control: false, estado: true, cuenta_control_id: nominal_control.id)
-    loss = insert_test_row(CuentaContable,
+    @fx_loss_account = insert_test_row(CuentaContable,
       grupo_cuenta_id: nominal_group.id, descripcion: 'Pérdida realizada CxC FX', codigo: "PCX-#{SecureRandom.hex(3)}",
       nivel: 3, origen: 'C', tipo: TipoGrupo.nominal, is_control: false, estado: true, cuenta_control_id: nominal_control.id)
     bank_accounting = insert_test_row(CuentaContable,
@@ -313,7 +492,8 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
       configuracion_moneda_extranjera_id: @fx_configuration.id, evento_key: 'factura_venta', fuente_tasa: 'captura_manual')
     insert_test_row(PoliticaMonedaExtranjera,
       configuracion_moneda_extranjera_id: @fx_configuration.id, evento_key: 'recibo_ingreso',
-      fuente_tasa: 'captura_manual', cuenta_ganancia_realizada_id: gain.id, cuenta_perdida_realizada_id: loss.id)
+      fuente_tasa: 'captura_manual', cuenta_ganancia_realizada_id: @fx_gain_account.id,
+      cuenta_perdida_realizada_id: @fx_loss_account.id)
   end
 
   def preparar_plantillas!
@@ -409,6 +589,85 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     assert_equal @moneda_funcional.id, snapshot[:divisa_funcional_id]
     assert_equal @fx_configuration.id, snapshot[:configuracion_moneda_extranjera_id]
     assert_equal @fx_configuration.version, snapshot[:configuracion_moneda_extranjera_version]
+  end
+
+  def publicar_config_y_plantillas_liquidacion_fx!
+    fecha = Date.new(2026, 12, 11)
+    keys = %w[deposito_cobro_vinculado deposito_fx_cobro_vinculado]
+    siguiente_plantilla = keys.filter_map { |key| PlantillaAsientoAutomatico.where(key: key).maximum(:vigente_desde) }
+      .map { |date| date + 1.day }.max
+    ultima = ConfiguracionLiquidacionDeposito.where.not(publicada_at: nil).order(version: :desc).first
+    vigente_desde = [siguiente_plantilla, (ultima ? ultima.vigente_desde + 1.day : Date.new(2026, 1, 1))].compact.max
+    raise 'No hay una vigencia de configuración anterior al día sintético del depósito.' if vigente_desde > fecha
+    keys.each do |key|
+      PlantillaAsientoAutomatico.where(key: key).where('vigente_desde <= ?', vigente_desde)
+        .where('vigente_hasta IS NULL OR vigente_hasta >= ?', vigente_desde).each do |template|
+          template.update!(vigente_hasta: vigente_desde - 1.day)
+        end
+    end
+    crear_plantilla_deposito!('deposito_cobro_vinculado', fx: false, vigente_desde: vigente_desde)
+    crear_plantilla_deposito!('deposito_fx_cobro_vinculado', fx: true, vigente_desde: vigente_desde)
+
+    config = Contabilidad::ConfiguracionLiquidacionDeposito.new.publicar!(atributos: {
+      vigente_desde: vigente_desde.iso8601, motivo: 'Fixture E2E depósito cobro vinculado FX',
+      politica_fecha_reversa: 'periodo_original',
+      origenes: [
+        { tipo_origen: 'traslado_caja', habilitado: false, modo_contrapartida: 'cuenta_fija' },
+        { tipo_origen: 'cobro_vinculado', habilitado: true, modo_contrapartida: 'cuenta_origen_vinculada',
+          fuente_tasa_fx: 'captura_manual', tratamiento_valor_origen_fx: 'conservar_valor_libros',
+          cuenta_ganancia_realizada_fx_id: @fx_gain_account.id,
+          cuenta_perdida_realizada_fx_id: @fx_loss_account.id },
+        { tipo_origen: 'otro', habilitado: false, modo_contrapartida: 'seleccion_documento' }
+      ]
+    }, actor: @actor)
+
+    source_account = @bank_account.cuenta_contable
+    bank_b_accounting = insert_test_row(CuentaContable,
+      grupo_cuenta_id: source_account.grupo_cuenta_id, descripcion: 'Banco destino depósito FX',
+      codigo: "BDFX-#{SecureRandom.hex(4)}", nivel: 3, origen: 'D', tipo: 'R', is_control: false,
+      estado: true, cuenta_control_id: source_account.cuenta_control_id)
+    bank = insert_test_row(Banco, nombre: "Banco destino depósito FX #{SecureRandom.hex(3)}", estado: true)
+    @bank_b_account = insert_test_row(CuentaBancaria,
+      banco_id: bank.id, tipo_cuenta_bancaria_id: @bank_account.tipo_cuenta_bancaria_id,
+      divisa_id: @divisa.id, cuenta_contable_id: bank_b_accounting.id,
+      numero_cuenta: "BDFX-#{SecureRandom.hex(4)}", descripcion: 'Banco destino sintético FX', estado: true)
+    config
+  end
+
+  def crear_plantilla_deposito!(key, fx:, vigente_desde:)
+    lines = [
+      { orden: 1, concepto: 'Banco destino', lado: 'debito', importe_key: 'total', ambito: 'documento',
+        selector_tipo: 'cuenta_bancaria', selector_key: 'banco_deposito', omitir_si_cero: false },
+      { orden: 2, concepto: 'Banco origen histórico', lado: 'credito',
+        importe_key: (fx ? 'valor_funcional_origen_fx' : 'total'), ambito: 'documento',
+        selector_tipo: 'cuenta_origen', selector_key: 'cuenta_contrapartida_deposito', omitir_si_cero: false }
+    ]
+    if fx
+      lines.concat([
+        { orden: 3, concepto: 'Ganancia FX', lado: 'credito', importe_key: 'ganancia_perdida_realizada',
+          ambito: 'documento', selector_tipo: 'cuenta_politica_fx', selector_key: 'ganancia_realizada', omitir_si_cero: true },
+        { orden: 4, concepto: 'Pérdida FX', lado: 'debito', importe_key: 'ganancia_perdida_realizada',
+          ambito: 'documento', selector_tipo: 'cuenta_politica_fx', selector_key: 'perdida_realizada', omitir_si_cero: true }
+      ])
+    end
+    version = PlantillaAsientoAutomatico.where(key: key).maximum(:version).to_i + 1
+    template = insert_test_row(PlantillaAsientoAutomatico,
+      key: key, nombre: "Fixture #{key}", version: version, vigente_desde: vigente_desde,
+      estado: true, publicada_at: Time.current)
+    lines.each do |line|
+      insert_test_row(LineaPlantillaAsientoAutomatico,
+        plantilla_asiento_automatico_id: template.id, selector_entidad: nil,
+        cuenta_contable_id: nil, configuracion_entidad_cuenta_id: nil, **line)
+    end
+    template.reload.validar_completa!
+  end
+
+  def nuevo_deposito_vinculado!(cuenta_bancaria: @bank_b_account)
+    insert_test_row(Deposito,
+      cuenta_bancaria_id: cuenta_bancaria.id, divisa_id: @divisa.id, user_creador_id: @actor.id,
+      fecha_equivalente: Date.new(2026, 12, 11), monto: 40, tasa: 60, monto_local: 2400,
+      estado: true, tipo_origen: 'cobro_vinculado', es_moneda_funcional_snapshot: false,
+      divisa_codigo_snapshot: @divisa.code)
   end
 
   def create_template!(key, lines)

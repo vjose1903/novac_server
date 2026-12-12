@@ -18,7 +18,6 @@ class OrigenConfiguracionLiquidacionDeposito < ApplicationRecord
   validates :habilitado, inclusion: { in: [true, false] }
   validates :tipo_origen, uniqueness: { scope: :configuracion_liquidacion_deposito_id }
   validate :modo_y_cuenta_coherentes
-  validate :no_habilitar_cobro_sin_fuente_verificada
   validate :politica_fx_valida
   validate :rechazar_creacion_en_configuracion_publicada, on: :create
   before_update :rechazar_mutacion_si_publicada
@@ -49,11 +48,6 @@ class OrigenConfiguracionLiquidacionDeposito < ApplicationRecord
   def validar_activo_grupo_1!(cuenta)
     errors.add(:cuenta_contable, 'para traslado de caja debe ser una cuenta auxiliar de activo del grupo 1.') unless
       cuenta.origen == 'D' && cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 1
-  end
-
-  def no_habilitar_cobro_sin_fuente_verificada
-    return unless tipo_origen == 'cobro_vinculado' && habilitado?
-    errors.add(:habilitado, 'el origen cobro vinculado permanece bloqueado hasta verificar la cuenta de fondos del recibo contabilizado.')
   end
 
   def politica_fx_valida

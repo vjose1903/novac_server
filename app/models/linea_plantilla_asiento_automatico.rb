@@ -385,10 +385,18 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       permitido_reclasificacion = plantilla_asiento_automatico&.key == 'factura_venta_costo_conduce_independiente' && ambito == 'documento' && selector_key == 'mercancia_entregada_no_facturada'
       permitido_regularizacion = plantilla_asiento_automatico&.key == 'regularizacion_faltante_compra' && ambito == 'documento' &&
         %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)
+      permitido_deposito_cobro_vinculado_fx = plantilla_asiento_automatico&.key == 'deposito_fx_cobro_vinculado' &&
+        ambito == 'documento' && lado == 'credito' && importe_key == 'valor_funcional_origen_fx' &&
+        selector_key == 'cuenta_contrapartida_deposito' && rol_contable_semantico == 'cuenta_contrapartida_deposito' &&
+        omitir_si_cero == false && cuenta_contable_id.nil? && configuracion_entidad_cuenta_id.nil?
+      permitido_deposito_cobro_vinculado = plantilla_asiento_automatico&.key == 'deposito_cobro_vinculado' &&
+        ambito == 'documento' && lado == 'credito' && importe_key == 'total' &&
+        selector_key == 'cuenta_contrapartida_deposito' && rol_contable_semantico == 'cuenta_contrapartida_deposito' &&
+        omitir_si_cero == false && cuenta_contable_id.nil? && configuracion_entidad_cuenta_id.nil?
       permitido_reversa_regularizacion = plantilla_asiento_automatico&.key == 'nota_credito_reversion_regularizacion_faltante' &&
         ambito == 'documento' && %w[inventario costo_ventas].include?(selector_key)
       permitido_pago_fx = plantilla_asiento_automatico&.key == 'pago_suplidor_fx' && ambito == 'aplicacion' && selector_key == 'cuenta_por_pagar_fx'
-      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos o pagos FX, notas de crédito, reclasificaciones o regularizaciones explícitas.') unless permitido_nota || permitido_nota_compra || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion || permitido_pago_fx
+      errors.add(:selector_tipo, 'solo se puede usar en aplicaciones de recibos o pagos FX, notas de crédito, reclasificaciones, regularizaciones o contrapartidas históricas de depósitos vinculados.') unless permitido_nota || permitido_nota_compra || permitido_reclasificacion || permitido_regularizacion || permitido_reversa_regularizacion || permitido_pago_fx || permitido_deposito_cobro_vinculado_fx || permitido_deposito_cobro_vinculado
       if permitido_regularizacion
         errors.add(:selector_key, 'debe identificar COGS histórico del faltante o inventario histórico de la compra.') unless
           %w[costo_ventas_faltante inventario_compra_fuente].include?(selector_key)

@@ -500,15 +500,25 @@ module Contabilidad
         when 'cuenta_fija' then origen_config.cuenta_contable_id
         when 'seleccion_documento' then deposito.cuenta_contable_contrapartida_id
         when 'cuenta_origen_vinculada'
-          raise CuentaNoResueltaError, 'El origen de cobro vinculado no está habilitado porque no se puede verificar una cuenta histórica de fondos única.'
+          recibo = contexto[:recibo_ingreso] || contexto['recibo_ingreso']
+          tender = contexto[:tender_recibo_divisa] || contexto['tender_recibo_divisa']
+          banco_destino = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+          unless recibo.is_a?(RecibosIngreso) && recibo.persisted? && recibo.estado == true &&
+              tender.is_a?(TenderReciboDivisa) && tender.persisted? && tender.recibos_ingreso_id == recibo.id &&
+              tender.cuenta_contable_id.present? && banco_destino.is_a?(CuentaBancaria) &&
+              tender.cuenta_contable_id.to_s != banco_destino.cuenta_contable_id.to_s
+            raise CuentaNoResueltaError, 'La línea requiere un recibo FX activo y su cuenta bancaria histórica distinta al banco destino.'
+          end
+          tender.cuenta_contable_id
         else
           raise CuentaNoResueltaError, 'El modo de contrapartida del depósito no es compatible.'
         end
         unless expected_id.present? && expected_id.to_s == cuenta_resuelta.id.to_s
           raise CuentaNoResueltaError, 'La cuenta de contrapartida no coincide con el origen explícito guardado.'
         end
-        if CuentaBancaria.where(cuenta_contable_id: cuenta_resuelta.id)
+        cuenta_bancaria_vinculada = CuentaBancaria.where(cuenta_contable_id: cuenta_resuelta.id)
           .or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta_resuelta.id)).exists?
+        if cuenta_bancaria_vinculada && origen_config.modo_contrapartida != 'cuenta_origen_vinculada'
           raise CuentaNoResueltaError, 'Las contrapartidas que son cuentas bancarias deben procesarse como Transferencia, no como depósito.'
         end
         control = cuenta_resuelta.cuenta_control
