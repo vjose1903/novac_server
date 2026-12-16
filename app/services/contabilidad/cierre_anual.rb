@@ -17,6 +17,7 @@ module Contabilidad
       validar_solicitud!
 
       ActiveRecord::Base.transaction(requires_new: true) do
+        Inventario::Ledger.lock! if @accion == 'close_year'
         AdvisoryLock.acquire!('periodo-fiscal-transicion-mensual')
         periodos = PeriodoFiscal.order(:id).lock.to_a
         periodo = periodos.find { |item| item.id.to_s == periodo_id.to_s }
@@ -59,6 +60,11 @@ module Contabilidad
         raise ErrorCierre, 'El ejercicio anual debe cubrir enero a diciembre del mismo año.'
       end
       validar_meses_cerrados!(detalle)
+      begin
+        Inventario::ControlCierreFaltantes.new.verificar!(fecha_corte: periodo.fecha_cierre)
+      rescue Inventario::ControlCierreFaltantes::Error => error
+        raise ErrorCierre, error.message
+      end
       validar_actividad_pendiente!(periodo)
       validar_configuracion!(configuracion)
 

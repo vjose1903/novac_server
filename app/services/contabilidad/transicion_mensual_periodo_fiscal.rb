@@ -17,6 +17,7 @@ module Contabilidad
       resultado = Response.new
 
       PeriodoFiscal.transaction do
+        Inventario::Ledger.lock! if @accion == 'close_month'
         AdvisoryLock.acquire!('periodo-fiscal-transicion-mensual')
         periodos_bloqueados = PeriodoFiscal.order(:id).lock.to_a
         periodo = periodos_bloqueados.find { |item| item.id.to_s == @periodo_id.to_s }
@@ -143,6 +144,11 @@ module Contabilidad
       raise ErrorTransicion, 'Solo puede existir un mes abierto para cerrar.' unless abiertos == [mes_label]
 
       desde, hasta = rango_mes(periodo)
+      begin
+        Inventario::ControlCierreFaltantes.new.verificar!(fecha_corte: hasta)
+      rescue Inventario::ControlCierreFaltantes::Error => error
+        raise ErrorTransicion, error.message
+      end
       conciliacion_abierta = ::ConciliacionBancaria.where(estado: 'abierta')
         .where('fecha_desde <= ? AND fecha_hasta >= ?', hasta, desde).exists?
       if conciliacion_abierta
