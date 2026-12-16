@@ -31,8 +31,53 @@ class PeriodosFiscalesCierreAnualControllerTest < ActionDispatch::IntegrationTes
     assert_response :forbidden
 
     asignar_permiso('reopen_year')
+    @user.roles.first.roles_permisos_acciones.joins(permiso_accion: :accion)
+      .where(acciones: { descripcion: 'close_year' }).delete_all
     post "/periodos_fiscales/#{@periodo.id}/close_year", params: { motivo: 'Cierre', request_key: 'close-other-permission' }, as: :json
     assert_response :forbidden
+  end
+
+  test 'las rutas mutantes exigen su permiso específico antes de escribir' do
+    sign_in @user
+    asignar_permiso('close_year')
+    operaciones = [
+      [:post, '/periodos_fiscales', { fecha_inicio: '2027-01-01', fecha_cierre: '2027-12-31' }],
+      [:patch, "/periodos_fiscales/#{@periodo.id}", { estado: false }],
+      [:delete, "/periodos_fiscales/#{@periodo.id}", {}],
+      [:post, '/periodos_fiscales/custom/open_new_periodo', {}],
+      [:post, "/periodos_fiscales/#{@periodo.id}/open_month", { mes: 1 }],
+      [:post, "/periodos_fiscales/#{@periodo.id}/close_month", { mes: 1, motivo: 'Cierre' }],
+      [:post, "/periodos_fiscales/#{@periodo.id}/reopen_month", { mes: 1 }],
+      [:post, "/periodos_fiscales/#{@periodo.id}/reopen_year", {}],
+      [:post, "/periodos_fiscales/#{@periodo.id}/reverse_close", {}]
+    ]
+    assert_no_difference(['PeriodoFiscal.count', 'TransicionMensualPeriodoFiscal.count', 'CierreAnual.count']) do
+      operaciones.each do |metodo, ruta, parametros|
+        public_send(metodo, ruta, params: parametros, as: :json)
+        assert_response :forbidden, "#{metodo} #{ruta}"
+      end
+    end
+
+    asignar_permiso('open_new_periodo')
+    PeriodoFiscal.stub(:open_new_periodo, Response.new) do
+      post '/periodos_fiscales/custom/open_new_periodo', as: :json
+    end
+    assert_response :success
+  end
+
+  test 'un período con historial no se elimina ni desactiva y conserva al usuario cerrador' do
+    @periodo.update!(usuario_cerrador: @user)
+    sign_in @user
+    asignar_permiso('destroy')
+
+    assert_no_difference(['PeriodoFiscal.count', 'User.count']) do
+      delete "/periodos_fiscales/#{@periodo.id}", as: :json
+      assert_response :conflict
+    end
+    assert_equal @user.id, @periodo.reload.usuario_cerrador_id
+    refute @periodo.update(estado: false)
+    assert_equal true, @periodo.reload.estado
+    assert User.exists?(@user.id)
   end
 
   test 'rechaza campos extra en el body antes de ejecutar la operación' do
@@ -64,6 +109,7 @@ class PeriodosFiscalesCierreAnualControllerTest < ActionDispatch::IntegrationTes
     end
 
     assert_response :success
+    assert_equal %w[motivo request_key], request.request_parameters.keys.sort
     dto = response.parsed_body.fetch('data')
     assert_equal %w[accion asientos estado fecha_aplicacion generacion id periodo_fiscal_id reversa_de_id], dto.keys.sort
     assert_equal operacion.id, dto.fetch('id')

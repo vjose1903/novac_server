@@ -3,6 +3,8 @@ class PeriodoFiscalSerializer < ActiveModel::Serializer
 
 
   def detalle_periodo_fiscal
+    return nil unless object.detalle_periodo_fiscal
+
     fast_serialize_parser(object.detalle_periodo_fiscal, {all: true})
   end
 

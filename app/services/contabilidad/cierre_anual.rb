@@ -26,13 +26,13 @@ module Contabilidad
         detalle = detalles[periodo.id]
         raise ErrorCierre, 'El período fiscal no tiene su detalle mensual.' unless detalle
 
-        existente = CierreAnual.lock.find_by(periodo_fiscal_id: periodo.id, request_key: @request_key)
+        existente = ::CierreAnual.lock.find_by(periodo_fiscal_id: periodo.id, request_key: @request_key)
         if existente
           validar_reintento!(existente)
           next existente
         end
 
-        configuracion = ConfiguracionCierreAnual.lock.find_by(singleton_key: 'principal')
+        configuracion = ::ConfiguracionCierreAnual.lock.find_by(singleton_key: 'principal')
         if @accion == 'close_year'
           cerrar_ejercicio!(periodo, detalle, configuracion)
         else
@@ -46,7 +46,7 @@ module Contabilidad
     private
 
     def validar_solicitud!
-      raise ErrorCierre, 'La acción anual solicitada no es válida.' unless CierreAnual::ACCIONES.include?(@accion)
+      raise ErrorCierre, 'La acción anual solicitada no es válida.' unless ::CierreAnual::ACCIONES.include?(@accion)
       raise ErrorCierre, 'Debe indicar un motivo para la operación anual.' if @motivo.blank?
       raise ErrorCierre, 'Debe indicar una clave de solicitud para evitar duplicados.' if @request_key.blank? || @request_key.length > 200
       raise ErrorCierre, 'El usuario de auditoría no es válido.' unless @actor&.persisted?
@@ -55,6 +55,9 @@ module Contabilidad
     def cerrar_ejercicio!(periodo, detalle, configuracion)
       validar_ejercicio_activo!(periodo)
       raise ErrorCierre, 'El ejercicio anual ya está cerrado.' unless periodo.is_open == true
+      unless periodo.rango_anual_calendario?
+        raise ErrorCierre, 'El ejercicio anual debe cubrir enero a diciembre del mismo año.'
+      end
       validar_meses_cerrados!(detalle)
       validar_actividad_pendiente!(periodo)
       validar_configuracion!(configuracion)
@@ -70,6 +73,7 @@ module Contabilidad
 
       periodo.update!(is_open: false, fecha_cerrado: Time.current, usuario_cerrador_id: @actor.id)
       operacion.completar!(estado: 'cerrado')
+      operacion
     end
 
     def revertir_cierre!(periodo, detalle, periodos, detalles, configuracion)
@@ -98,6 +102,7 @@ module Contabilidad
       operacion = crear_operacion!(periodo, snapshot, cierre, fecha)
       crear_asiento_inverso!(destino, fecha, cierre, operacion)
       operacion.completar!(estado: @accion == 'reopen_year' ? 'reabierto' : 'ajuste_registrado')
+      operacion
     end
 
     def validar_ejercicio_activo!(periodo, permitir_cerrado: false)
@@ -154,9 +159,9 @@ module Contabilidad
     end
 
     def cierre_vigente!(periodo)
-      cierre = CierreAnual.where(periodo_fiscal_id: periodo.id, accion: 'close_year', estado: 'cerrado').order(generacion: :desc).first
+      cierre = ::CierreAnual.where(periodo_fiscal_id: periodo.id, accion: 'close_year', estado: 'cerrado').order(generacion: :desc).first
       raise ErrorCierre, 'No existe un cierre anual completado que se pueda revertir.' unless cierre
-      if CierreAnual.exists?(reversa_de_id: cierre.id)
+      if ::CierreAnual.exists?(reversa_de_id: cierre.id)
         raise ErrorCierre, 'Este cierre anual ya fue revertido o ajustado.'
       end
       cierre
@@ -222,7 +227,7 @@ module Contabilidad
       return if ids.empty?
 
       hay_asientos = CabezaAsientoContable.where(periodo_fiscal_id: ids).exists?
-      hay_cierres = CierreAnual.where(periodo_fiscal_id: ids).exists?
+      hay_cierres = ::CierreAnual.where(periodo_fiscal_id: ids).exists?
       return unless hay_asientos || hay_cierres
 
       raise ErrorCierre, 'No se puede reabrir este ejercicio: existe actividad contable o un cierre anual en un período posterior. Revierta o regularice primero el período posterior.'
@@ -471,7 +476,6 @@ module Contabilidad
       raise ErrorCierre, asiento.errors.full_messages.join(' ') unless asiento.valid?
 
       asiento.save!
-      detalles.each { |detalle| detalle.save! }
       asiento
     end
 
@@ -494,8 +498,8 @@ module Contabilidad
     end
 
     def crear_operacion!(periodo, snapshot, reversa_de, fecha)
-      generation = CierreAnual.where(periodo_fiscal_id: periodo.id).maximum(:generacion).to_i + 1
-      CierreAnual.create!(
+      generation = ::CierreAnual.where(periodo_fiscal_id: periodo.id).maximum(:generacion).to_i + 1
+      ::CierreAnual.create!(
         periodo_fiscal: periodo,
         actor: @actor,
         reversa_de: reversa_de,

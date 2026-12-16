@@ -48,9 +48,9 @@ module Contabilidad
       alcance = atributos[:alcance_cuentas_nominales]
       ids_nominales = normalizar_ids(atributos[:cuentas_nominales_ids])
 
-      ConfiguracionCierreAnual.transaction do
+      ::ConfiguracionCierreAnual.transaction do
         Contabilidad::AdvisoryLock.acquire!(SINGLETON_LOCK_KEY)
-        configuracion = ConfiguracionCierreAnual.find_or_initialize_by(singleton_key: 'principal')
+        configuracion = ::ConfiguracionCierreAnual.find_or_initialize_by(singleton_key: 'principal')
         if configuracion.new_record?
           missing_policies = POLICY_FIELDS.select { |field| atributos[field].blank? }
           if missing_policies.any?

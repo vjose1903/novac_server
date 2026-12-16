@@ -1,4 +1,6 @@
 class ClasificacionFinancieraCuenta < ApplicationRecord
+  self.table_name = 'clasificaciones_financieras_cuentas'
+
   FECHA_BASE_DEFAULT = Date.new(1, 1, 1).freeze
 
   ESTADO_RESULTADOS_CATEGORIAS = %w[

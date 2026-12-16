@@ -27,6 +27,7 @@ module Contabilidad
 
         estado_anterior = detalle[mes_label]
         validar_ejercicio!(periodo)
+        validar_secuencia!(detalle)
         rango_mes(periodo)
         case @accion
         when 'open_month'
@@ -46,7 +47,7 @@ module Contabilidad
         detalle.save!
         periodo.update!(is_open: true) if @accion == 'open_month' && periodo.is_open != true && @mes == 1
 
-        transicion = TransicionMensualPeriodoFiscal.create!(
+        transicion = ::TransicionMensualPeriodoFiscal.create!(
           periodo_fiscal: periodo,
           detalle_periodo_fiscal: detalle,
           actor: @actor,
@@ -94,12 +95,24 @@ module Contabilidad
 
     def validar_ejercicio!(periodo)
       raise ErrorTransicion, 'El período fiscal no está activo.' unless periodo.estado == true
+      unless periodo.rango_anual_calendario?
+        raise ErrorTransicion, 'El período fiscal debe cubrir enero a diciembre del mismo año.'
+      end
 
       periodos_posteriores_activos = PeriodoFiscal.where(estado: true, is_open: true)
         .where('fecha_inicio > ?', periodo.fecha_inicio).exists?
       if periodos_posteriores_activos
         raise ErrorTransicion, 'No se puede operar sobre un período anterior mientras exista un ejercicio posterior activo.'
       end
+    end
+
+    def validar_secuencia!(detalle)
+      estados = MESES.map { |mes| detalle[mes] }
+      siguiente = estados.index { |estado| estado != false }
+      return unless siguiente
+      return if [true, nil].include?(estados[siguiente]) && estados.drop(siguiente + 1).all?(&:nil?)
+
+      raise ErrorTransicion, 'La secuencia mensual es inconsistente. Los meses cerrados deben preceder al mes abierto y a los pendientes.'
     end
 
     def abrir!(periodo, detalle, estado_actual, periodos_bloqueados)
@@ -140,7 +153,7 @@ module Contabilidad
         periodo_fiscal_id: periodo.id,
         estado: true,
         fecha_equivalente: desde..hasta
-      ).where.not(is_validated: true).exists?
+      ).where('cabezas_asientos_contables.is_validated IS DISTINCT FROM TRUE').exists?
       raise ErrorTransicion, 'No se puede cerrar el mes: hay asientos contables sin validar.' if no_validados
 
       eventos_pendientes = ContabilizacionAutomatica.where(fecha: desde..hasta, estado: EVENTOS_AUTOMATICOS_PENDIENTES).exists?

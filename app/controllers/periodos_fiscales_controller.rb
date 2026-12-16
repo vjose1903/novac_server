@@ -1,7 +1,15 @@
 class PeriodosFiscalesController < ApplicationController
+  wrap_parameters false
+
+  ACCIONES_PROTEGIDAS = {
+    'create' => 'create', 'update' => 'update', 'destroy' => 'destroy',
+    'openNewPeriodo' => 'open_new_periodo', 'openMonth' => 'open_month',
+    'closeMonth' => 'close_month', 'reopenMonth' => 'reopen_month',
+    'closeYear' => 'close_year', 'reopenYear' => 'reopen_year', 'reverseClose' => 'reverse_close'
+  }.freeze
+
+  before_action :authorize_periodo_fiscal!, only: ACCIONES_PROTEGIDAS.keys
   before_action :set_periodo_fiscal, only: [ :show, :destroy ]
-  before_action :authorize_month_transition!, only: %i[openMonth closeMonth reopenMonth]
-  before_action :authorize_annual_transition!, only: %i[closeYear reopenYear reverseClose]
 
   # GET /periodos_fiscales
   def index
@@ -41,7 +49,10 @@ class PeriodosFiscalesController < ApplicationController
 
   # DELETE /periodos_fiscales/1
   def destroy
-    resultado = borrar_entidad(@periodo_fiscal)
+    @periodo_fiscal.destroy
+    resultado = Response.new
+    resultado.set_status(HTTP_STATUS_CODE[:conflict])
+    resultado.add_msg(@periodo_fiscal.errors.full_messages.join(' '))
     resultado.send_response self
   end
 
@@ -83,12 +94,8 @@ class PeriodosFiscalesController < ApplicationController
 
   private
 
-    def authorize_month_transition!
-      accion = {
-        'openMonth' => 'open_month',
-        'closeMonth' => 'close_month',
-        'reopenMonth' => 'reopen_month'
-      }.fetch(action_name)
+    def authorize_periodo_fiscal!
+      accion = ACCIONES_PROTEGIDAS.fetch(action_name)
 
       unless current_user
         render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
@@ -121,27 +128,6 @@ class PeriodosFiscalesController < ApplicationController
       resultado.set_status(HTTP_STATUS_CODE[:bad_request])
       resultado.add_msg(error.message)
       resultado.send_response self
-    end
-
-    def authorize_annual_transition!
-      accion = {
-        'closeYear' => 'close_year',
-        'reopenYear' => 'reopen_year',
-        'reverseClose' => 'reverse_close'
-      }.fetch(action_name)
-
-      unless current_user
-        render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
-        return
-      end
-
-      autorizado = current_user.roles_permisos_acciones
-        .joins(permiso_accion: %i[permiso accion])
-        .where(permisos: { descripcion: 'periodo_fiscal' }, acciones: { descripcion: accion })
-        .exists?
-      return if autorizado
-
-      render json: { data: nil, msg: ['No tiene permiso para realizar esta acción.'] }, status: :forbidden
     end
 
     def transition_annual(accion)
