@@ -331,7 +331,7 @@ module Contabilidad
     end
 
     def cerrar_fx!(conciliacion:, banco:, actor:, tasa_cierre:)
-      validar_cuenta_fx!(banco)
+      validar_cuenta_fx!(banco, conciliacion: conciliacion)
       validar_snapshot_cuenta!(conciliacion, banco)
       configuracion = conciliacion.configuracion_moneda_extranjera
       unless configuracion&.publicada_at.present? && configuracion.id.to_s == conciliacion.configuracion_moneda_extranjera_id.to_s
@@ -414,9 +414,18 @@ module Contabilidad
       serializar(conciliacion.reload)
     end
 
-    def validar_cuenta_fx!(banco)
+    def validar_cuenta_fx!(banco, conciliacion: nil)
       raise ErrorOperacion, 'La cuenta bancaria no está activa.' unless banco.estado?
-      raise ErrorOperacion, 'La conciliación FX requiere una divisa extranjera activa.' unless banco.divisa&.estado? && !banco.divisa.is_principal
+      if conciliacion
+        historica = conciliacion.configuracion_moneda_extranjera_id.present? &&
+          conciliacion.divisa_id == banco.divisa_id && conciliacion.cuenta_contable_id == banco.cuenta_contable_id &&
+          conciliacion.divisa_codigo_snapshot.present? && conciliacion.divisa_codigo_snapshot == codigo_divisa(banco.divisa) &&
+          conciliacion.fecha_tasa_apertura == conciliacion.fecha_desde &&
+          conciliacion.tasa_apertura_snapshot.present? && conciliacion.tasa_apertura_snapshot.to_d.positive?
+        raise ErrorOperacion, 'La conciliación FX no conserva la identidad y tasa históricas de apertura.' unless historica
+      else
+        raise ErrorOperacion, 'La conciliación FX requiere una divisa extranjera activa.' unless banco.divisa&.estado? && !banco.divisa.is_principal
+      end
       raise ErrorOperacion, 'La cuenta bancaria debe tener una cuenta GL auxiliar activa.' unless banco.cuenta_contable&.estado? && !banco.cuenta_contable.is_control
       raise ErrorOperacion, 'La cuenta bancaria no tiene cuenta GL asociada.' if banco.cuenta_contable_id.blank?
     end

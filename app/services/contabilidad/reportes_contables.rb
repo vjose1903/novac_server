@@ -474,7 +474,7 @@ module Contabilidad
         end
 
         politica_fx = politicas['moneda_extranjera']
-        if politica_fx && politica_fx.opcion != 'sin_saldos_en_moneda_extranjera'
+        if politica_fx && !%w[sin_saldos_en_moneda_extranjera presentar_efecto_separado].include?(politica_fx.opcion)
           bloqueos << {
             codigo: 'politica_moneda_extranjera_no_soportada',
             mensaje: 'El tratamiento FX seleccionado aún no se calcula en el EFE; elija la confirmación explícita de ausencia de saldos en moneda extranjera o espere el módulo FX.' ,
@@ -680,7 +680,25 @@ module Contabilidad
         .group_by { |regla| [regla.fuente, regla.evento, regla.rol, regla.plantilla_key, regla.plantilla_version] }
       lineas = cobertura_lineas_efectivo(cuentas_ids, desde, hasta)
       cobertura_moneda_extranjera = nil
-      if politica_fx && politica_fx.opcion != 'sin_saldos_en_moneda_extranjera'
+      fx_efe = nil
+      if politica_fx&.opcion == 'presentar_efecto_separado'
+        fx_efe = Contabilidad::EfectivoFxEfe.new.evaluar(cuentas_ids: cuentas_ids, desde: desde, hasta: hasta)
+        cobertura_moneda_extranjera = fx_efe.except(:efecto_cambiario, :lineas_efecto_ids, :cuentas_resultado_ids, :lineas_resultado_ids)
+        bloqueos.concat(fx_efe[:bloqueos])
+        if configuracion&.metodo == 'indirecto'
+          cuentas_sin_ajuste_fx = fx_efe[:cuentas_resultado_ids].reject do |cuenta_id|
+            reglas_cuenta = reglas.select { |regla| regla.selector_tipo == 'cuenta_contable' && regla.cuenta_contable_id == cuenta_id }
+            reglas_cuenta.one? && reglas_cuenta.first.clase_ajuste == 'partida_no_monetaria' &&
+              reglas_cuenta.first.ajuste_indirecto == 'mantener_signo'
+          end
+          if cuentas_sin_ajuste_fx.any?
+            bloqueos << { codigo: 'resultado_revaluacion_fx_sin_ajuste',
+              mensaje: 'En el método indirecto, configure las cuentas nominales de revaluación como partida no monetaria con mantener_signo para retirar su impacto del resultado.',
+              cuentas_contables_ids: cuentas_sin_ajuste_fx }
+          end
+          bloqueos.concat(diagnosticar_cuentas_resultado_fx_compartidas(fx_efe, desde, hasta))
+        end
+      elsif politica_fx && politica_fx.opcion != 'sin_saldos_en_moneda_extranjera'
         cobertura_moneda_extranjera = diagnosticar_cobertura_moneda_extranjera(
           cuentas_ids: cuentas_ids, desde: desde, hasta: hasta
         )
@@ -715,7 +733,11 @@ module Contabilidad
       movimientos_sin_regla = []
       lineas_cubiertas = []
       por_actividad = Hash.new(0)
+      lineas_efecto = (fx_efe&.fetch(:lineas_efecto_ids, []) || []).to_set
       lineas.each do |linea|
+        # Una revaluación verificada cambia el valor del efectivo, no representa un flujo.
+        next if lineas_efecto.include?(linea[:detalle_id])
+
         if linea[:tipo_asiento] == AsientoContable.manual
           evento_manual = eventos_manuales_por_detalle[linea[:detalle_id]]&.last
           regla_manual = evento_manual&.regla_flujo_efectivo if evento_manual&.clasificacion_activa?
@@ -873,6 +895,7 @@ module Contabilidad
         },
         cobertura: {
           movimientos_efectivo: lineas.length,
+          revaluaciones_fx: lineas_efecto.length,
           cuentas_ajuste_con_movimiento: movimientos_cuentas_ajuste.length,
           cuentas_ajuste_clasificadas: movimientos_cuentas_ajuste.count do |movimiento|
             reglas.count { |regla| regla.selector_tipo == 'cuenta_contable' && regla.cuenta_contable_id == movimiento[:cuenta_contable_id] && ReglaFlujoEfectivo::CLASES_AJUSTE.include?(regla.clase_ajuste) } == 1
@@ -904,6 +927,7 @@ module Contabilidad
           movimientos_cuentas_ajuste: movimientos_cuentas_ajuste,
           reglas: reglas,
           politicas: politicas,
+          efecto_cambiario: fx_efe&.fetch(:efecto_cambiario, nil) || BigDecimal('0'),
           desde: desde,
           hasta: hasta,
           bloqueos: bloqueos,
@@ -998,7 +1022,7 @@ module Contabilidad
           neto: decimal(importes[:entradas] - importes[:salidas]) }
       end
       flujo_neto = movimientos.values.sum(BigDecimal('0')) { |importes| importes[:entradas] - importes[:salidas] }
-      efecto_cambiario = BigDecimal('0')
+      efecto_cambiario = datos[:efecto_cambiario]
       saldo_final_esperado = saldo_inicial + flujo_neto + efecto_cambiario
       diferencia = (saldo_final_esperado - saldo_final_mayor).round(6, BigDecimal::ROUND_HALF_UP)
 
@@ -1042,6 +1066,27 @@ module Contabilidad
     end
 
     private
+
+    def diagnosticar_cuentas_resultado_fx_compartidas(fx, desde, hasta)
+      cuentas = fx[:cuentas_resultado_ids]
+      return [] if cuentas.empty?
+
+      lineas = DetalleAsientoContable.joins(:cabeza_asiento_contable)
+        .where(cuenta_contable_auxiliar_id: cuentas,
+          cabezas_asientos_contables: { estado: true, is_validated: true, fecha_equivalente: desde..hasta })
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'cierre_nominal'")
+        .where("cabezas_asientos_contables.operacion_cierre_anual IS DISTINCT FROM 'reverso_nominal'")
+        .pluck(:id, :cuenta_contable_auxiliar_id)
+      verificadas = fx[:lineas_resultado_ids].to_set
+      compartidas = lineas.reject { |id, _cuenta_id| verificadas.include?(id) }
+      faltantes = verificadas - lineas.map(&:first).to_set
+      return [] if compartidas.empty? && faltantes.empty?
+
+      [{ codigo: 'cuenta_revaluacion_fx_compartida',
+        mensaje: 'El ajuste indirecto por cuenta incluiría otros resultados. Use auxiliares dedicados a revaluación FX o separe sus movimientos antes de publicar.',
+        cuentas_contables_ids: (compartidas.map(&:last) + cuentas.select { |id| faltantes.any? }).uniq.sort,
+        detalles_asiento_contable_ids: (compartidas.map(&:first) + faltantes.to_a).first(100) }]
+    end
 
     def normalizar_filtros_flujo_efectivo!(params)
       params = params.to_h.with_indifferent_access
@@ -1978,7 +2023,7 @@ module Contabilidad
       saldos = saldos_flujo_efectivo(cuentas_ids, desde, hasta)
       saldo_inicial = saldos.values.sum(BigDecimal('0')) { |saldo| saldo[:saldo_inicial] }
       saldo_final_mayor = saldos.values.sum(BigDecimal('0')) { |saldo| saldo[:saldo_final] }
-      efecto_cambiario = BigDecimal('0')
+      efecto_cambiario = datos[:efecto_cambiario]
       saldo_final_esperado = saldo_inicial + flujo_neto + efecto_cambiario
       diferencia = (saldo_final_esperado - saldo_final_mayor).round(6, BigDecimal::ROUND_HALF_UP)
       advertencias = cobertura[:advertencias].reject { |aviso| aviso[:codigo] == 'efe_sin_calculo_financiero' }
@@ -2099,7 +2144,8 @@ module Contabilidad
           eventos: cobertura.dig(:configuracion, :cantidad_reglas_evento) || 0,
           manuales: cobertura.dig(:configuracion, :cantidad_reglas_manuales) || 0,
           ajustes_por_cuenta: cobertura.dig(:configuracion, :cantidad_ajustes_por_cuenta) || 0 },
-        cobertura: cobertura[:cobertura] }
+        cobertura: cobertura[:cobertura],
+        fuentes_fx: cobertura[:cobertura_moneda_extranjera]&.slice(:apertura_efectivo_divisa_id, :conciliaciones_bancarias_ids) }
     end
 
     def bloqueo_efe_oficial(bloqueo, filtros)

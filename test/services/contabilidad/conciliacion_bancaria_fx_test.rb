@@ -116,6 +116,30 @@ class ContabilidadConciliacionBancariaFxTest < ActiveSupport::TestCase
     @service = Contabilidad::ConciliacionBancaria.new
   end
 
+  test 'el cierre FX usa la identidad histórica aunque cambie la moneda principal del catálogo' do
+    moneda = Struct.new(:id, :code, :is_principal) do
+      def estado? = true
+    end.new(5, 'USD', false)
+    cuenta = Struct.new(:is_control) do
+      def estado? = true
+    end.new(false)
+    banco = Struct.new(:divisa, :divisa_id, :cuenta_contable, :cuenta_contable_id) do
+      def estado? = true
+    end.new(moneda, 5, cuenta, 91)
+    conciliacion = Struct.new(:configuracion_moneda_extranjera_id, :divisa_id, :cuenta_contable_id,
+      :divisa_codigo_snapshot, :fecha_tasa_apertura, :fecha_desde, :tasa_apertura_snapshot)
+      .new(8, 5, 91, 'USD', Date.new(2026, 5, 1), Date.new(2026, 5, 1), BigDecimal('60'))
+
+    assert_nothing_raised { @service.send(:validar_cuenta_fx!, banco) }
+    moneda.is_principal = true
+    assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) { @service.send(:validar_cuenta_fx!, banco) }
+    assert_nothing_raised { @service.send(:validar_cuenta_fx!, banco, conciliacion: conciliacion) }
+    conciliacion.divisa_id = 6
+    assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) do
+      @service.send(:validar_cuenta_fx!, banco, conciliacion: conciliacion)
+    end
+  end
+
   test 'FX matcher exige divisa, fecha de tasa e importe firmado exactos' do
     conciliacion = Conciliation.new(8, 5, 'USD', 91, Date.new(2026, 5, 1), Date.new(2026, 5, 31), 31)
     evidencia = Evidence.new(5, 'USD', BigDecimal('25'), BigDecimal('58'), Date.new(2026, 5, 15), false)

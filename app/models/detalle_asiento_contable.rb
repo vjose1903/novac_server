@@ -10,7 +10,7 @@ class DetalleAsientoContable < ApplicationRecord
   belongs_to :origen_detalle, polymorphic: true, optional: true
   belongs_to :entidad, polymorphic: true, optional: true
   has_one :evidencia_moneda_detalle_asiento, dependent: :restrict_with_error, autosave: true
-  has_many :eventos_clasificacion_manual_flujo_efectivo, dependent: :nullify
+  has_many :eventos_clasificacion_manual_flujo_efectivo, class_name: 'EventoClasificacionManualFlujoEfectivo', dependent: :nullify
   has_one :ultimo_evento_clasificacion_manual_efe, -> { order(id: :desc) },
     class_name: 'EventoClasificacionManualFlujoEfectivo', foreign_key: :detalle_asiento_contable_id
 

@@ -35,7 +35,7 @@ module Contabilidad
         apertura: serializar_apertura(apertura),
         apertura_aprobada: apertura&.estado == 'aprobada',
         cobertura_efe_habilitada: false,
-        limitacion_efe: 'Esta captura todavía no demuestra todas las monedas ni todos los movimientos del período; no habilita ni alimenta el EFE FX.'
+        limitacion_efe: 'La apertura alimenta el EFE FX cuando está aprobada; el reporte verifica además los movimientos GL y los cierres históricos de cada auxiliar y divisa.'
       }
     end
 

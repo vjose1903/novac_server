@@ -8,7 +8,7 @@ class ConciliacionBancaria < ApplicationRecord
   belongs_to :usuario_creador, class_name: 'User'
   belongs_to :usuario_cerrador, class_name: 'User', optional: true
   belongs_to :usuario_cancelador, class_name: 'User', optional: true
-  has_many :partidas_extractos_bancarios, dependent: :restrict_with_error
+  has_many :partidas_extractos_bancarios, class_name: 'PartidaExtractoBancario', dependent: :restrict_with_error
   has_one :reversion_conciliacion_bancaria, dependent: :restrict_with_error
   belongs_to :configuracion_moneda_extranjera, optional: true
   belongs_to :tasa_cambio_apertura, class_name: 'TasaCambio', optional: true

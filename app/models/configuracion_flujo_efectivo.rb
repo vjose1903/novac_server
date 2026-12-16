@@ -15,9 +15,10 @@ class ConfiguracionFlujoEfectivo < ApplicationRecord
 
   belongs_to :user_creacion, class_name: 'User'
   has_many :cuentas_efectivo_configuradas, -> { order(:cuenta_contable_id) },
+    class_name: 'CuentaEfectivoConfigurada',
     dependent: :restrict_with_error
-  has_many :politicas_flujo_efectivo, -> { order(:politica) }, dependent: :restrict_with_error
-  has_many :reglas_flujo_efectivo, -> { order(:orden) }, dependent: :restrict_with_error
+  has_many :politicas_flujo_efectivo, -> { order(:politica) }, class_name: 'PoliticaFlujoEfectivo', dependent: :restrict_with_error
+  has_many :reglas_flujo_efectivo, -> { order(:orden) }, class_name: 'ReglaFlujoEfectivo', dependent: :restrict_with_error
 
   validates :version, numericality: { only_integer: true, greater_than: 0 }, uniqueness: true
   validates :vigente_desde, :motivo, :publicada_at, presence: true

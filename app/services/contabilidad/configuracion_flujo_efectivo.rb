@@ -567,6 +567,13 @@ module Contabilidad
         ejemplo: 'Ejemplo: una cuenta bancaria en USD con saldo o movimientos impide publicar el EFE mientras esta opción esté seleccionada.'
       } if politica == 'moneda_extranjera' && valor == 'sin_saldos_en_moneda_extranjera'
 
+      return {
+        value: valor,
+        label: 'Presentar el efecto cambiario por separado',
+        ayuda: 'Reconstruye posiciones desde la apertura aprobada y exige evidencia GL y cierres bancarios FX históricos en los cortes. Sin esa evidencia bloquea el EFE.',
+        ejemplo: 'Ejemplo: si el saldo pasa de 2,400 a 3,100 con entradas de 610, el efecto separado es 90; no se presenta como entrada de efectivo.'
+      } if politica == 'moneda_extranjera' && valor == 'presentar_efecto_separado'
+
       { value: valor, label: valor.humanize }
     end
 

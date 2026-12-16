@@ -4,7 +4,7 @@ class CabezaAsientoContable < ApplicationRecord
   belongs_to :periodo_fiscal
 
   validates :fecha_equivalente, presence: { :message => "Debe de especificar una fecha valida para la entrada de diario." }
-  has_many  :detalles_asientos_contables, dependent: :destroy
+  has_many  :detalles_asientos_contables, class_name: 'DetalleAsientoContable', dependent: :destroy
   has_one   :contabilizacion_automatica, dependent: :restrict_with_error
   belongs_to :cierre_anual, optional: true
 

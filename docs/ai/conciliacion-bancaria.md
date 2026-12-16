@@ -127,3 +127,9 @@ Los FK usan `RESTRICT`, hay índices únicos parciales para una abierta por cuen
 - No hay edición o eliminación directa de partidas ya registradas. Para corregir una captura en una conciliación abierta, se cancela con motivo obligatorio y se crea una nueva; se conserva el historial de la cancelada. Las conciliaciones cerradas no tienen flujo de cancelación o reapertura.
 - La protección de modificaciones GL cubre los callbacks Rails normales; SQL directo o `update_all` no se intercepta.
 - El flujo de conciliación está disponible desde la interfaz de usuario; requiere permisos `conciliacion_bancaria` asignados al rol.
+
+## Cierre FX e historia
+
+Una conciliación FX abierta conserva la identidad de cuenta/divisa, la tasa de apertura y la versión publicada de la política. El cierre valida esos snapshots aunque cambie la marca de moneda principal del catálogo; no reclasifica el registro con la configuración actual. Una conciliación nueva sigue requiriendo una divisa extranjera activa. Los cambios en la identidad bancaria o GL y las tasas históricas ausentes bloquean el cierre.
+
+Los cierres FX conciliados, sin tránsito pendiente, sirven como fuente de tasas y saldos históricos para el [EFE](reportes-contables.md). El reporte verifica nuevamente su correspondencia con el mayor.
