@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_11_160000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -66,6 +66,16 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_160000) do
     t.index ["user_actualizador_id"], name: "index_ajustes_existencia_iniciales_on_user_actualizador_id"
     t.index ["user_aprobador_id"], name: "index_ajustes_existencia_iniciales_on_user_aprobador_id"
     t.index ["user_creador_id"], name: "index_ajustes_existencia_iniciales_on_user_creador_id"
+  end
+
+  create_table "apertura_contable_lineas", force: :cascade do |t|
+    t.bigint "apertura_contable_id", null: false
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.jsonb "snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["apertura_contable_id", "detalle_asiento_contable_id"], name: "idx_apertura_contable_linea_unica", unique: true
+    t.index ["detalle_asiento_contable_id"], name: "idx_apertura_contable_gl"
   end
 
   create_table "apertura_efectivo_divisa_detalles", force: :cascade do |t|
@@ -126,6 +136,29 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_160000) do
     t.index ["user_actualizador_id"], name: "index_apertura_inventarios_on_user_actualizador_id"
     t.index ["user_aprobador_id"], name: "index_apertura_inventarios_on_user_aprobador_id"
     t.index ["user_creador_id"], name: "index_apertura_inventarios_on_user_creador_id"
+  end
+
+  create_table "aperturas_contables", force: :cascade do |t|
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "user_creador_id", null: false
+    t.bigint "user_aprobador_id"
+    t.bigint "user_descartador_id"
+    t.string "estado", default: "borrador", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.string "snapshot_fingerprint", null: false
+    t.string "approval_request_key"
+    t.string "discard_request_key"
+    t.string "motivo_descarte"
+    t.datetime "aprobada_at"
+    t.datetime "descartada_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["request_key"], name: "idx_apertura_contable_request", unique: true
+    t.index ["approval_request_key"], name: "idx_apertura_contable_approval", unique: true
+    t.index ["discard_request_key"], name: "idx_apertura_contable_discard", unique: true
+    t.index ["periodo_fiscal_id"], name: "idx_apertura_contable_activa", unique: true, where: "estado IN ('borrador', 'aprobada')"
+    t.check_constraint "estado IN ('borrador', 'aprobada', 'descartada')", name: "apertura_contable_estado"
   end
 
   create_table "aperturas_efectivo_divisas", force: :cascade do |t|
@@ -3767,6 +3800,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_160000) do
   add_foreign_key "transferencias", "divisas"
   add_foreign_key "transferencias", "users", column: "last_user_update_id"
   add_foreign_key "transferencias", "users", column: "user_anulador_id"
+  add_foreign_key "apertura_contable_lineas", "aperturas_contables", column: "apertura_contable_id"
+  add_foreign_key "apertura_contable_lineas", "detalles_asientos_contables", column: "detalle_asiento_contable_id"
+  add_foreign_key "aperturas_contables", "periodos_fiscales", column: "periodo_fiscal_id"
+  add_foreign_key "aperturas_contables", "users", column: "user_creador_id"
+  add_foreign_key "aperturas_contables", "users", column: "user_aprobador_id"
+  add_foreign_key "aperturas_contables", "users", column: "user_descartador_id"
   add_foreign_key "transferencias", "users", column: "user_creador_id"
   add_foreign_key "transiciones_mensuales_periodos_fiscales", "detalles_periodos_fiscales"
   add_foreign_key "transiciones_mensuales_periodos_fiscales", "periodos_fiscales"

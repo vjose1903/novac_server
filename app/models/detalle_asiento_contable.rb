@@ -28,6 +28,17 @@ class DetalleAsientoContable < ApplicationRecord
   before_destroy :proteger_detalle_cierre_anual
   before_update :proteger_detalle_con_evidencia_moneda
   before_destroy :proteger_borrado_detalle_con_evidencia_moneda
+  before_save :proteger_historia_apertura_contable
+  before_destroy :proteger_historia_apertura_contable
+
+  def proteger_historia_apertura_contable
+    ids = [cabeza_asiento_contable_id, (cabeza_asiento_contable_id_in_database if persisted?)].compact.uniq
+    asientos = CabezaAsientoContable.where(id: ids).to_a
+    return unless Contabilidad::ProteccionAperturaContable.bloqueado?(asientos)
+
+    errors.add(:base, 'La historia GL anterior a una apertura contable aprobada no se puede alterar.')
+    throw(:abort)
+  end
   before_update :proteger_detalle_apertura_efectivo_fx
   before_destroy :proteger_detalle_apertura_efectivo_fx
   before_update :proteger_detalle_legacy_moneda_extranjera

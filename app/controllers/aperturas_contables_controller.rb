@@ -1,0 +1,62 @@
+class AperturasContablesController < ApplicationController
+  wrap_parameters false
+  before_action :authorize_action!
+  rescue_from ActiveRecord::RecordNotFound, with: :not_found
+  rescue_from Contabilidad::AperturaContable::Error, ActiveRecord::RecordInvalid,
+    ActiveRecord::RecordNotUnique, PeriodoFiscal::PeriodoCerradoError, with: :invalid
+  rescue_from ActionController::ParameterMissing, with: :invalid
+
+  def index
+    render json: { data: servicio.mostrar, msg: [] }
+  end
+
+  def candidatos
+    render json: { data: servicio.candidatos(periodo_id: params.require(:periodo_id)), msg: [] }
+  end
+
+  def create
+    datos = params.require(:apertura_contable).permit(:periodo_id, :request_key, asiento_ids: [])
+    apertura = servicio.crear!(periodo_id: datos[:periodo_id], asiento_ids: datos[:asiento_ids],
+      request_key: datos[:request_key], actor: current_user)
+    render json: { data: servicio.serializar(apertura), msg: ['Borrador de apertura capturado.'] }, status: :created
+  end
+
+  def approve
+    datos = params.require(:apertura_contable).permit(:request_key)
+    apertura = servicio.aprobar!(apertura_id: params[:id], request_key: datos[:request_key], actor: current_user)
+    render json: { data: servicio.serializar(apertura), msg: ['Apertura aprobada.'] }
+  end
+
+  def discard
+    datos = params.require(:apertura_contable).permit(:request_key, :motivo)
+    apertura = servicio.descartar!(apertura_id: params[:id], request_key: datos[:request_key], motivo: datos[:motivo], actor: current_user)
+    render json: { data: servicio.serializar(apertura), msg: ['Borrador descartado.'] }
+  end
+
+  private
+
+  def servicio
+    @servicio ||= Contabilidad::AperturaContable.new
+  end
+
+  def authorize_action!
+    accion = { 'index' => 'read_all', 'candidatos' => 'read_candidates', 'create' => 'create',
+      'approve' => 'approve', 'discard' => 'discard' }.fetch(action_name)
+    unless current_user
+      render json: { data: nil, msg: ['Inicie sesión para realizar esta acción.'] }, status: :unauthorized
+      return
+    end
+    autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'apertura_contable' }, acciones: { descripcion: accion }).exists?
+    render json: { data: nil, msg: ['No tiene permiso para administrar aperturas contables.'] }, status: :forbidden unless autorizado
+  end
+
+  def not_found(error)
+    render json: { data: nil, msg: [error.message] }, status: :not_found
+  end
+
+  def invalid(error)
+    mensajes = error.is_a?(ActiveRecord::RecordInvalid) ? error.record.errors.full_messages : [error.message]
+    render json: { data: nil, msg: mensajes }, status: :unprocessable_entity
+  end
+end

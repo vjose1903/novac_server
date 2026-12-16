@@ -19,6 +19,16 @@ class CabezaAsientoContable < ApplicationRecord
   before_update :proteger_desactivacion_detalles_monetarios, if: -> { will_save_change_to_estado? && estado == false }
   before_update :proteger_asiento_apertura_efectivo_fx
   before_destroy :proteger_asiento_apertura_efectivo_fx
+  before_save :proteger_historia_apertura_contable
+  before_destroy :proteger_historia_apertura_contable
+
+  def proteger_historia_apertura_contable
+    anterior = self.class.find_by(id: id) if persisted?
+    return unless Contabilidad::ProteccionAperturaContable.bloqueado?([anterior, self])
+
+    errors.add(:base, 'La historia GL anterior a una apertura contable aprobada no se puede alterar.')
+    throw(:abort)
+  end
 
   # ============================================================================================================================================
   def self.models_includes
