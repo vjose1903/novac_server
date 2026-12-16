@@ -202,11 +202,13 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
   end
 
   test 'el registro físico usa costo WAC fuente y guarda movimiento de existencia vinculado' do
-    articulo = OpenStruct.new(id: 66)
+    articulo = OpenStruct.new(id: 66, existencia: 4)
     fuente = OpenStruct.new(tipo: 'compra', direccion: 'entrada', articulo_id: articulo.id,
-      costo_unitario_funcional: BigDecimal('58'))
+      costo_unitario_funcional: BigDecimal('58'), origen_type: 'CabeceraFactura', origen_id: 23,
+      origen_detalle_type: 'DetalleFactura', origen_detalle_id: 21, cantidad_base: 4)
     detalle = OpenStruct.new(id: 44, articulo_id: articulo.id, cantidad_base: BigDecimal('2'),
       naturaleza: 'devolucion_fisica', detalle_factura_id: 21, unidad_origen_snapshot: 'Unidad',
+      detalle_factura: OpenStruct.new(articulo_id: articulo.id),
       movimiento_wac_devolucion: nil, movimiento_inventario_valorizado: fuente)
     detalle.define_singleton_method(:update!) { |attrs| @wac_id = attrs.fetch(:movimiento_wac_devolucion).id }
     nota = nota(detalles: [detalle])
@@ -221,13 +223,19 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
     service = Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new
     article_relation = Object.new
     article_relation.define_singleton_method(:find) { |*| articulo }
+    saldo_relation = Object.new
+    saldo_relation.define_singleton_method(:find_by) { |**| OpenStruct.new(cantidad_base: 4) }
 
-    ConfiguracionInventarioCosteo.stub(:find_by, configuracion) do
-      User.stub(:find, actor) do
-        Articulo.stub(:lock, article_relation) do
-          Inventario::LedgerValorizado.stub(:registrar!, ->(**attrs) { wac_inputs = attrs; OpenStruct.new(movimiento: wac) }) do
-            Inventario::MovimientoFisico.stub(:aplicar, ->(**attrs) { stock_inputs = attrs; OpenStruct.new(status_valid: true, get_msgs: []) }) do
-              result = service.send(:registrar_devoluciones_fisicas!, nota, actor.id)
+    Inventario::Ledger.stub(:lock!, nil) do
+      Inventario::CompraValorizada.stub(:bloquear_configuracion_para_transaccion!, configuracion) do
+        User.stub(:find, actor) do
+          Articulo.stub(:lock, article_relation) do
+            SaldoInventarioValorizado.stub(:lock, saldo_relation) do
+              Inventario::LedgerValorizado.stub(:registrar!, ->(**attrs) { wac_inputs = attrs; OpenStruct.new(movimiento: wac) }) do
+                Inventario::MovimientoFisico.stub(:aplicar, ->(**attrs) { stock_inputs = attrs; OpenStruct.new(status_valid: true, get_msgs: []) }) do
+                  result = service.send(:registrar_devoluciones_fisicas!, nota, actor.id)
+                end
+              end
             end
           end
         end
@@ -270,16 +278,17 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
       end
     end
 
-    assert_equal [:advisory, :note_lock, :invoice_lock, :advisory], events.map(&:first)
-    assert_equal Contabilidad::RegistrarNotaCreditoCompraCxpFx::LOCK_GLOBAL, events.first.last
+    assert_equal [:inventory, :advisory, :note_lock, :invoice_lock, :advisory], events.map(&:first)
+    assert_equal Contabilidad::RegistrarNotaCreditoCompraCxpFx::LOCK_GLOBAL, events.second.last
   end
 
   test 'la reversa física bloquea si hubo movimiento de existencia posterior' do
-    wac = OpenStruct.new(id: 101, reverso: nil)
+    fecha = Date.new(2026, 12, 10)
+    wac = OpenStruct.new(id: 101, articulo_id: 66, fecha_efectiva: fecha, cantidad_base: 2, reverso: nil)
     wac.define_singleton_method(:persisted?) { true }
-    fisico = OpenStruct.new(id: 201, cantidad_en_unidades: 2, reversa: nil)
+    fisico = OpenStruct.new(id: 201, articulo_id: 66, fecha_efectiva: fecha, cantidad_en_unidades: 2, reversa: nil)
     fisico.define_singleton_method(:persisted?) { true }
-    detalle = OpenStruct.new(id: 44, articulo_id: 66, movimiento_wac_devolucion: wac,
+    detalle = OpenStruct.new(id: 44, detalle_factura: OpenStruct.new(articulo_id: 66), movimiento_wac_devolucion: wac,
       unidad_origen_snapshot: 'Unidad', detalle_factura_id: 21)
     detalles = Object.new
     detalles.define_singleton_method(:where) { |**| self }
@@ -289,13 +298,15 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
     movements_by_origin.define_singleton_method(:find_by) { |**| fisico }
     later_movement = OpenStruct.new(id: 202)
     later_movements = Object.new
-    later_movements.define_singleton_method(:order) { |**| self }
-    later_movements.define_singleton_method(:first) { later_movement }
+    later_movements.define_singleton_method(:where) { |*args, **kwargs| self }
+    later_movements.define_singleton_method(:order) { |*args| self }
+    later_movements.define_singleton_method(:lock) { self }
+    later_movements.define_singleton_method(:to_a) { [fisico, later_movement] }
     service = Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new
 
     MovimientosInventario.stub(:lock, movements_by_origin) do
       MovimientosInventario.stub(:where, later_movements) do
-        Inventario::LedgerValorizado.stub(:revertir!, ->(**) { flunk 'no debe revertir WAC con actividad física posterior' }) do
+        Inventario::LedgerValorizado.stub(:revertir_lote!, ->(**) { flunk 'no debe revertir WAC con actividad física posterior' }) do
           error = assert_raises(Contabilidad::AsientosAutomaticos::ReglaIncompletaError) do
             service.send(:revertir_devoluciones_fisicas!, nota, fecha: Date.new(2026, 12, 11), actor: OpenStruct.new(id: 5))
           end
@@ -303,6 +314,57 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
         end
       end
     end
+  end
+
+  test 'la reversa de dos líneas del mismo artículo compensa en orden inverso al registro' do
+    fecha = Date.new(2026, 12, 10)
+    wacs = [101, 102].map do |id|
+      OpenStruct.new(id: id, articulo_id: 66, fecha_efectiva: fecha, cantidad_base: 2, reverso: nil).tap do |row|
+        row.define_singleton_method(:persisted?) { true }
+        row.define_singleton_method(:reload) { self }
+      end
+    end
+    fisicos = [201, 202].map do |id|
+      OpenStruct.new(id: id, articulo_id: 66, fecha_efectiva: fecha.in_time_zone, cantidad_en_unidades: 2, reversa: nil).tap do |row|
+        row.define_singleton_method(:persisted?) { true }
+      end
+    end
+    detalles = wacs.each_with_index.map do |wac, i|
+      OpenStruct.new(id: 44 + i, detalle_factura: OpenStruct.new(articulo_id: 66),
+        movimiento_wac_devolucion: wac, unidad_origen_snapshot: 'Unidad', detalle_factura_id: 21 + i)
+    end
+    detalles_relation = Object.new
+    detalles_relation.define_singleton_method(:where) { |**| self }
+    detalles_relation.define_singleton_method(:order) { |*| detalles }
+    nota = OpenStruct.new(id: 32, detalles: detalles_relation)
+    por_origen = Object.new
+    por_origen.define_singleton_method(:find_by) { |**attrs| fisicos.fetch(attrs.fetch(:origen_detalle_id) - 44) }
+    sufijo = Object.new
+    [:where, :order, :lock].each { |method| sufijo.define_singleton_method(method) { |*args, **kwargs| self } }
+    sufijo.define_singleton_method(:to_a) { fisicos }
+    eventos = []
+    lote = lambda do |**args, &clave|
+      assert_equal 'devolucion_compra', args.fetch(:tipo_esperado)
+      assert_equal wacs, args.fetch(:movimientos)
+      assert_equal ['nota-compra-wac-reversa:32:44', 'nota-compra-wac-reversa:32:45'], wacs.map(&clave)
+      eventos << :wac
+    end
+    fisico_writer = lambda do |**args|
+      eventos << args.fetch(:reversa_de).id
+      OpenStruct.new(status_valid: true)
+    end
+    MovimientosInventario.stub(:lock, por_origen) do
+      MovimientosInventario.stub(:where, sufijo) do
+        Inventario::LedgerValorizado.stub(:revertir_lote!, lote) do
+          Inventario::MovimientoFisico.stub(:aplicar, fisico_writer) do
+            Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new.send(
+              :revertir_devoluciones_fisicas!, nota, fecha: fecha, actor: OpenStruct.new(id: 5)
+            )
+          end
+        end
+      end
+    end
+    assert_equal [:wac, 202, 201], eventos
   end
 
   private
@@ -329,12 +391,14 @@ class NotaCreditoCompraFxTest < ActiveSupport::TestCase
 
     note_lock = -> { events << [:note_lock] if events; note_relation }
     invoice_lock = -> { events << [:invoice_lock] if events; invoice_relation }
-    advisory_lock = ->(key) { events << [:advisory, key] if events }
-    NotaCreditoCompra.stub(:lock, note_lock) do
-      CabeceraFactura.stub(:lock, invoice_lock) do
-        ContabilizacionAutomatica.stub(:lock, contabilizaciones) do
-          PartidaCuentaPagarDivisa.stub(:find_by, ->(**args) { partida_relation&.find_by(**args) }) do
-            Contabilidad::AdvisoryLock.stub(:acquire!, advisory_lock) { yield }
+    advisory_lock = ->(key, **_options) { events << [:advisory, key] if events }
+    Inventario::Ledger.stub(:lock!, -> { events << [:inventory] if events }) do
+      NotaCreditoCompra.stub(:lock, note_lock) do
+        CabeceraFactura.stub(:lock, invoice_lock) do
+          ContabilizacionAutomatica.stub(:lock, contabilizaciones) do
+            PartidaCuentaPagarDivisa.stub(:find_by, ->(**args) { partida_relation&.find_by(**args) }) do
+              Contabilidad::AdvisoryLock.stub(:acquire!, advisory_lock) { yield }
+            end
           end
         end
       end

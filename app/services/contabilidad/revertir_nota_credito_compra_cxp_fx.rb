@@ -42,6 +42,7 @@ module Contabilidad
           next partida_existente
         end
 
+        Inventario::Ledger.lock!
         AdvisoryLock.acquire!(LOCK_GLOBAL)
         @nota = NotaCreditoCompra.lock.find_by(id: @nota_id)
         raise Error, 'No se encontró la nota de crédito de compra.' unless @nota

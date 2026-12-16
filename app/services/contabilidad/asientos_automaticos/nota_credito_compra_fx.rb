@@ -12,6 +12,7 @@ module Contabilidad
           # Keep the same lock order as the FX CxP payment/reversal writers. In
           # particular, do not hold the note row while waiting for the global
           # CxP lock in RegistrarNotaCreditoCompraCxpFx.
+          Inventario::Ledger.lock!
           AdvisoryLock.acquire!(Contabilidad::RegistrarNotaCreditoCompraCxpFx::LOCK_GLOBAL)
           nota = NotaCreditoCompra.lock.includes(:detalles, :disposicion_local).find(nota.id)
           factura = CabeceraFactura.lock.find(nota.cabecera_factura_id)
@@ -64,6 +65,7 @@ module Contabilidad
 
       def revertir!(nota:, fecha_efectiva:, motivo:, actor:)
         ActiveRecord::Base.transaction do
+          Inventario::Ledger.lock!
           nota = NotaCreditoCompra.lock.find(nota.id)
           raise ReglaIncompletaError, ['La reversa requiere una nota previamente contabilizada.'] unless nota.contabilizada?
           original = ContabilizacionAutomatica.lock.find_by!(evento_key: EVENTO_KEY,
@@ -165,7 +167,10 @@ module Contabilidad
       def registrar_devoluciones_fisicas!(nota, actor_id)
         detalles = nota.detalles.select { |detalle| detalle.naturaleza == 'devolucion_fisica' }
         return {} if detalles.empty?
-        configuracion = ConfiguracionInventarioCosteo.find_by(singleton_key: Inventario::ConfiguracionCosteo::SINGLETON_KEY)
+        # El lock del ledger precede al de configuración, como en la compra.
+        # La política no puede cambiar entre líneas de la misma devolución.
+        Inventario::Ledger.lock!
+        configuracion = Inventario::CompraValorizada.bloquear_configuracion_para_transaccion!
         politica = configuracion&.devoluciones_compra
         unless ConfiguracionInventarioCosteo::DEVOLUCIONES_COMPRA.include?(politica)
           raise ReglaIncompletaError, ['Configure la política de devolución de compra antes de contabilizar una devolución física.']
@@ -179,9 +184,16 @@ module Contabilidad
           end
           articulo_id = detalle.detalle_factura.articulo_id
           articulo = Articulo.lock.find(articulo_id)
+          saldo = SaldoInventarioValorizado.lock.find_by(articulo_id: articulo_id)
+          unless saldo && saldo.cantidad_base.to_d == articulo.existencia.to_d
+            raise ReglaIncompletaError, ['La existencia física y el saldo WAC deben coincidir antes de devolver la compra.']
+          end
           fuente = detalle.movimiento_inventario_valorizado
           raise ReglaIncompletaError, ['La línea física no conserva el movimiento WAC original de compra.'] unless
-            fuente&.tipo == 'compra' && fuente.direccion == 'entrada' && fuente.articulo_id == articulo.id
+            fuente&.tipo == 'compra' && fuente.direccion == 'entrada' && fuente.articulo_id == articulo.id &&
+            fuente.origen_type == 'CabeceraFactura' && fuente.origen_id == nota.cabecera_factura_id &&
+            fuente.origen_detalle_type == 'DetalleFactura' && fuente.origen_detalle_id == detalle.detalle_factura_id &&
+            detalle.cantidad_base.to_d.positive? && detalle.cantidad_base.to_d <= fuente.cantidad_base.to_d
           costo = politica == 'revertir_costo_origen' ? fuente.costo_unitario_funcional : nil
           valor = costo ? (costo.to_d * detalle.cantidad_base.to_d).round(Inventario::LedgerValorizado::DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP) : nil
           wac = Inventario::LedgerValorizado.registrar!(
@@ -209,7 +221,7 @@ module Contabilidad
       end
 
       def revertir_devoluciones_fisicas!(nota, fecha:, actor:)
-        nota.detalles.where(naturaleza: 'devolucion_fisica').order(:id).each do |detalle|
+        pares = nota.detalles.where(naturaleza: 'devolucion_fisica').order(:id).map do |detalle|
           wac = detalle.movimiento_wac_devolucion
           raise ReglaIncompletaError, ['La devolución física no conserva su movimiento WAC para reversar.'] unless wac&.persisted? && wac.reverso.blank?
           fisico = MovimientosInventario.lock.find_by(evento: 'nota_credito_compra_devolucion',
@@ -217,14 +229,42 @@ module Contabilidad
             origen_detalle_id: detalle.id)
           raise ReglaIncompletaError, ['La devolución física no conserva su movimiento de existencia para reversar.'] unless fisico&.persisted? && fisico.reversa.blank?
           articulo_id = detalle.detalle_factura.articulo_id
-          ultimo_fisico = MovimientosInventario.where(articulo_id: articulo_id)
-            .order(fecha_efectiva: :desc, id: :desc).first
-          raise ReglaIncompletaError, ['Hay movimientos físicos posteriores; reviértalos antes de revertir esta devolución.'] unless ultimo_fisico&.id == fisico.id
-          Inventario::LedgerValorizado.revertir!(
-            movimiento: wac, fecha_efectiva: fecha, actor: actor,
-            request_key: "nota-compra-wac-reversa:#{nota.id}:#{detalle.id}"
-          )
-          wac.reload
+          unless fisico.articulo_id == articulo_id && wac.articulo_id == articulo_id &&
+                 fisico.fecha_efectiva.present? && fisico.fecha_efectiva.to_date == wac.fecha_efectiva &&
+                 fisico.cantidad_en_unidades.to_d == wac.cantidad_base.to_d
+            raise ReglaIncompletaError, ['Los movimientos físico y WAC de la devolución no coinciden.']
+          end
+          [detalle, wac, fisico]
+        end
+        return if pares.empty?
+
+        # Validate the entire physical suffix before appending any reversals.
+        # Reversing one line adds a new movement, so checking each original as
+        # the latest after that write would reject another line of the same item.
+        pares.group_by { |_, wac, _| wac.articulo_id }.each do |articulo_id, filas|
+          orden = filas.sort_by { |_, wac, _| [wac.fecha_efectiva, wac.id] }
+          fisicos = orden.map(&:last)
+          unless fisicos.sort_by { |fisico| [fisico.fecha_efectiva, fisico.id] }.map(&:id) == fisicos.map(&:id)
+            raise ReglaIncompletaError, ['El orden físico y WAC de la devolución no coincide.']
+          end
+          primero = fisicos.first
+          sufijo = MovimientosInventario.where(articulo_id: articulo_id)
+            .where('fecha_efectiva > :fecha OR (fecha_efectiva = :fecha AND id >= :id) OR (fecha_efectiva IS NULL AND id >= :id)',
+              fecha: primero.fecha_efectiva, id: primero.id).order(:fecha_efectiva, :id).lock.to_a
+          unless sufijo.map(&:id) == fisicos.map(&:id)
+            raise ReglaIncompletaError, ['Hay movimientos físicos posteriores; reviértalos antes de revertir esta devolución.']
+          end
+        end
+
+        detalles_por_wac = pares.to_h { |detalle, wac, _| [wac.id, detalle] }
+        Inventario::LedgerValorizado.revertir_lote!(movimientos: pares.map { |_, wac, _| wac },
+          fecha_efectiva: fecha, actor: actor, request_key_prefix: 'nota-compra-wac-reversa', tipo_esperado: 'devolucion_compra') do |wac|
+          "nota-compra-wac-reversa:#{nota.id}:#{detalles_por_wac.fetch(wac.id).id}"
+        end
+        pares.each { |_, wac, _| wac.reload }
+
+        pares.sort_by { |_, wac, _| [wac.articulo_id, wac.fecha_efectiva, wac.id] }.reverse_each do |detalle, _, fisico|
+          articulo_id = fisico.articulo_id
           respuesta = Inventario::MovimientoFisico.aplicar(
             movimiento: { 'articulo_id' => articulo_id, 'cantidad' => fisico.cantidad_en_unidades,
               'cantidad_en_unidades' => fisico.cantidad_en_unidades, 'medida' => detalle.unidad_origen_snapshot,

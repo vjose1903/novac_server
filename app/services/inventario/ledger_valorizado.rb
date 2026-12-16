@@ -213,12 +213,14 @@ module Inventario
       raise Error, error.record.errors.full_messages.to_sentence
     end
 
-    def self.revertir_lote!(movimientos:, fecha_efectiva:, actor:, request_key_prefix:)
+    def self.revertir_lote!(movimientos:, fecha_efectiva:, actor:, request_key_prefix:, tipo_esperado: 'devolucion_venta', &clave)
       MovimientoInventarioValorizado.transaction do
         Inventario::Ledger.lock!
         filas = Array(movimientos).compact.uniq { |movimiento| movimiento.id }
         raise Error, 'No hay movimientos valorizados para revertir.' if filas.empty?
-        raise Error, 'El lote solo admite devoluciones de venta.' unless filas.all? { |movimiento| movimiento.tipo == 'devolucion_venta' }
+        unless %w[devolucion_venta devolucion_compra].include?(tipo_esperado) && filas.all? { |movimiento| movimiento.tipo == tipo_esperado }
+          raise Error, 'El lote debe contener únicamente devoluciones del tipo esperado.'
+        end
 
         neutral_reversals_by_article = {}
         filas.group_by(&:articulo_id).each do |articulo_id, movimientos_articulo|
@@ -232,7 +234,7 @@ module Inventario
           filas_por_id = sufijo.index_by(&:id)
           sufijo.each do |fila|
             if ids_lote.include?(fila.id)
-              unless fila.tipo == 'devolucion_venta' && fila.reverso.blank?
+              unless fila.tipo == tipo_esperado && fila.reverso.blank?
                 raise Error, 'La devolución seleccionada ya está reversada o no es un movimiento de devolución.'
               end
               next
@@ -263,7 +265,7 @@ module Inventario
             movimiento: movimiento,
             fecha_efectiva: fecha_efectiva,
             actor: actor,
-            request_key: "#{request_key_prefix}:#{movimiento.id}",
+            request_key: clave ? clave.call(movimiento) : "#{request_key_prefix}:#{movimiento.id}",
             lote_ids: ids_articulo,
             sufijo_neutro_reversa_ids: neutral_reversals_by_article.fetch(movimiento.articulo_id)
           )
@@ -451,6 +453,9 @@ module Inventario
       else
         cantidad_nueva = cantidad_actual - cantidad
         valor_nuevo = valor_actual - valor_movimiento
+        if tipo == 'devolucion_compra' && cantidad_nueva.zero? && !valor_nuevo.zero?
+          raise Error, 'La devolución dejaría valor WAC sin unidades. Concilie el costo de origen con el saldo o use la política de promedio vigente.'
+        end
         raise Error, 'La salida excede el valor funcional del saldo valorizado.' if valor_nuevo.negative?
       end
 

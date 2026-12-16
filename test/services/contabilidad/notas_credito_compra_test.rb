@@ -453,6 +453,46 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     end
   end
 
+  test 'dos líneas físicas de la misma compra y artículo se revierten juntas' do
+    skip 'El piloto integrado requiere NOVAC_PAGOS_SUPLIDOR_FX_HABILITADOS=true al iniciar el proceso de test.' unless
+      Contabilidad::FeatureGateMonedaExtranjera::PAGOS_SUPLIDOR_FX_HABILITADOS
+
+    persist_real_cxp_opening!(dos_lineas: true)
+    prepare_payment_fx_writer! # Publica la plantilla de NC FX del piloto.
+    lineas = @invoice.detalle_facturas.order(:id).to_a
+    assert_equal 2, lineas.length
+    assert_equal 1, lineas.map(&:articulo_id).uniq.length
+    note = register(
+      idempotency_key: SecureRandom.uuid, numero_documento: 'NC-PILOTO-MULTILINEA', importe_divisa: '20',
+      detalles: lineas.map { |linea| { detalle_factura_id: linea.id, naturaleza: 'devolucion_fisica',
+        cantidad_documento: '10', importe_base: '10', importe_descuento: '0', importe_itbis: '0', importe_otros: '0' } }
+    )
+    previous_current_user = Thread.current[:current_user]
+    begin
+      Thread.current[:current_user] = { id: @actor.id }
+      Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new.procesar!(nota: note, usuario_creador_id: @actor.id)
+      articulo = lineas.first.articulo
+      assert_equal 80.to_d, articulo.reload.existencia.to_d
+      assert_equal 4640.to_d, SaldoInventarioValorizado.find_by!(articulo_id: articulo.id).valor_funcional
+      assert_equal 80.to_d, @invoice.reload.balance.to_d
+      originales = note.reload.detalles.map(&:movimiento_wac_devolucion)
+      assert_equal 2, originales.length
+      request = ActionController::Parameters.new(request_key: SecureRandom.uuid, fecha_efectiva: '2026-12-10', motivo: 'Reversa multilínea')
+      reversa = Contabilidad::RevertirNotaCreditoCompraCxpFx.call(nota_id: note.id, params: request, actor: @actor)
+      assert_equal 'reversa_nota_credito_compra', reversa.evento
+      assert_equal 100.to_d, articulo.reload.existencia.to_d
+      assert_equal 5800.to_d, SaldoInventarioValorizado.find_by!(articulo_id: articulo.id).valor_funcional
+      assert_equal 100.to_d, @invoice.reload.balance.to_d
+      assert originales.all? { |movimiento| movimiento.reload.reverso.present? }
+      assert_equal 2, MovimientosInventario.where(origen_type: 'NotaCreditoCompra', origen_id: note.id,
+        evento: 'nota_credito_compra_reversa').count
+      replay = Contabilidad::RevertirNotaCreditoCompraCxpFx.call(nota_id: note.id, params: request, actor: @actor)
+      assert_equal reversa.id, replay.id
+    ensure
+      Thread.current[:current_user] = previous_current_user
+    end
+  end
+
   private
 
   def register(overrides = {})
@@ -497,7 +537,7 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
   # The integrated pilots begin at the same ordinary purchase writer used by
   # POST /cabecera_facturas. Keep this isolated from the synthetic invoice used
   # by the narrower unit tests above.
-  def persist_real_cxp_opening!
+  def persist_real_cxp_opening!(dos_lineas: false)
     group = insert_test_row(GrupoCuenta, descripcion: 'Test CxP FX real', grupo: 2, origen: 'C', tipo: 'R', estado: true)
     control = insert_test_row(CuentaContable,
       grupo_cuenta_id: group.id, descripcion: 'Test CxP control real', codigo: "TRC-#{SecureRandom.hex(3)}",
@@ -579,15 +619,18 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
       mayo: true, junio: true, julio: true, agosto: true, septiembre: true,
       octubre: true, noviembre: true, diciembre: true)
     request_key = SecureRandom.uuid
+    detalle_compra = lambda do |cantidad|
+      { articulo_id: article.id, codigo: article.codigo || 'ITEM-FX', unidad: 'Unidad',
+        cantidad: cantidad, cantidad_en_unidades: cantidad, total: cantidad, precio: '1', costo: '1',
+        itbis: '0', descuento_valor: '0' }
+    end
     params = ActionController::Parameters.new({
       idempotency_key: request_key, FACTURA_DE: purchase_type.id, tipo_factura_id: purchase_type.id,
       numero_comprobante: "TEST-COMPRA-FX-#{SecureRandom.hex(3)}",
       tipo: TiposFacturasDescripcion.compra.downcase, condicion: 'Crédito', fecha_equivalente: '2026-12-10',
       suplidor_id: @suplidor.id, divisa_id: @divisa.id,
       total_factura: '100', itbis: '0', descuento: '0', Bruto: '100', balance: '100',
-      detalle_facturas: [{ articulo_id: article.id, codigo: article.codigo || 'ITEM-FX', unidad: 'Unidad',
-        cantidad: '100', cantidad_en_unidades: '100', total: '100', precio: '1', costo: '1',
-        itbis: '0', descuento_valor: '0' }]
+      detalle_facturas: dos_lineas ? [detalle_compra.call('50'), detalle_compra.call('50')] : [detalle_compra.call('100')]
     })
     previous_current_user = Thread.current[:current_user]
     previous_has_contabilidad = Thread.current[:has_contabilidad]
@@ -611,13 +654,14 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
       entity_type: 'cabecera_factura', action: 'create', idempotency_key: request_key
     )
     @invoice = CabeceraFactura.find(idempotency_request.record_id)
-    @source_detail = @invoice.detalle_facturas.sole
+    @source_detail = @invoice.detalle_facturas.order(:id).first
+    cantidad_linea = dos_lineas ? 50.to_d : 100.to_d
     assert_equal BigDecimal('100'), @invoice.total_divisa_decimal
     assert_equal BigDecimal('5800'), @invoice.total_funcional_decimal
-    assert_equal BigDecimal('100'), @source_detail.total_divisa_decimal
+    assert_equal cantidad_linea, @source_detail.total_divisa_decimal
     assert_equal BigDecimal('0'), @source_detail.itbis_divisa_decimal
     assert_equal BigDecimal('0'), @source_detail.descuento_divisa_decimal
-    assert_equal BigDecimal('5800'), @source_detail.total_funcional_decimal
+    assert_equal cantidad_linea * 58, @source_detail.total_funcional_decimal
     assert_equal BigDecimal('0'), @source_detail.itbis_funcional_decimal
     assert_equal BigDecimal('0'), @source_detail.descuento_funcional_decimal
     source = PartidaCuentaPagarDivisa.find_by!(cabecera_factura_id: @invoice.id, evento: 'factura')
@@ -629,13 +673,13 @@ class NotasCreditoCompraTest < ActiveSupport::TestCase
     )
     assert_equal 'DetalleFactura', physical_entry.origen_detalle_type
     assert_equal @source_detail.id, physical_entry.origen_detalle_id
-    assert_equal BigDecimal('100'), @invoice.reload.detalle_facturas.sole.articulo.reload.existencia.to_d
+    assert_equal BigDecimal('100'), @source_detail.articulo.reload.existencia.to_d
     source_wac = MovimientoInventarioValorizado.find_by!(
       articulo_id: article.id, origen_type: 'CabeceraFactura', origen_id: @invoice.id,
       origen_detalle_type: 'DetalleFactura', origen_detalle_id: @source_detail.id, tipo: 'compra'
     )
-    assert_equal BigDecimal('100'), source_wac.cantidad_base
-    assert_equal BigDecimal('5800'), source_wac.valor_funcional
+    assert_equal cantidad_linea, source_wac.cantidad_base
+    assert_equal cantidad_linea * 58, source_wac.valor_funcional
     assert_equal BigDecimal('100'), @opening_inventory_balance.cantidad_base
     assert_equal BigDecimal('5800'), @opening_inventory_balance.valor_funcional
     assert_equal 1, ContabilizacionAutomatica.where(
