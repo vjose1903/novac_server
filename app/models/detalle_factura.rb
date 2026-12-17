@@ -236,7 +236,7 @@ class DetalleFactura < ApplicationRecord
         evento: %w[factura_entrada factura_salida],
         reversa_de_id: nil
       ).order(id: :desc).to_a
-      movimiento_original = movimientos_originales.detect { |registro| !registro.reversa.exists? }
+      movimiento_original = movimientos_originales.detect { |registro| registro.reversa.nil? }
       operador = if movimiento_original
         OperadoresMovimiento.return_operador(movimiento_original.accion) == '+' ? '-' : '+'
       elsif documento.pre_factura.present?

@@ -1,7 +1,7 @@
 class AsignacionRegularizacionFaltante < ApplicationRecord
   self.table_name = 'asignaciones_regularizacion_faltantes'
   TIPOS = %w[regularizacion reversa].freeze
-  REGULARIZACION_FALTANTES_HABILITADA = false
+  REGULARIZACION_FALTANTES_HABILITADA = Inventario::PoliticaFaltantes::HABILITADA
   CONTEXTO_OPERATIVO_KEY = :regularizacion_faltante_compra_interno
   EVENTO_KEY = 'regularizacion_faltante_compra'.freeze
   EVENTO_REVERSA_KEY = 'regularizacion_faltante_compra_reversion'.freeze
@@ -258,7 +258,7 @@ class AsignacionRegularizacionFaltante < ApplicationRecord
   end
 
   def posting_contable_inverso_verificado?(original)
-    return false unless original.posting_contable_propio_verificado? && posting_contable_propio_verificado?
+    return false unless original.send(:posting_contable_propio_verificado?) && posting_contable_propio_verificado?
 
     posting = contabilizacion_automatica
     posting.evento_key == EVENTO_REVERSA_KEY && posting.origen_type == 'MovimientoInventarioValorizado' &&

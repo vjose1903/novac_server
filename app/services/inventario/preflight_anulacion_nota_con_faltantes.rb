@@ -7,9 +7,9 @@ module Inventario
   class PreflightAnulacionNotaConFaltantes
     class Error < StandardError; end
 
-    ANULACION_HABILITADA = false
+    ANULACION_HABILITADA = PoliticaFaltantes::HABILITADA
     RESULTADO_BLOQUEADO = 'preflight_ok_bloqueado'.freeze
-    MOTIVO_WRITER_PENDIENTE = 'La anulación por lote de notas con faltantes sigue bloqueada hasta integrar compensaciones físicas/WAC exactas para todos los segmentos.'.freeze
+    RESULTADO_HABILITADO = 'preflight_ok'.freeze
 
     def self.prevalidar!(nota:, fecha_efectiva:)
       new.prevalidar!(nota: nota, fecha_efectiva: fecha_efectiva)
@@ -77,9 +77,8 @@ module Inventario
       {
         nota_id: nota.id,
         fecha_efectiva: fecha,
-        resultado: RESULTADO_BLOQUEADO,
-        anulacion_habilitada: false,
-        motivo: MOTIVO_WRITER_PENDIENTE,
+        resultado: ANULACION_HABILITADA ? RESULTADO_HABILITADO : RESULTADO_BLOQUEADO,
+        anulacion_habilitada: ANULACION_HABILITADA,
         lineas: planes,
         grupos_por_articulo: grupos
       }

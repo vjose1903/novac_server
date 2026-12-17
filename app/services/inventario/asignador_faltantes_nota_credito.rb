@@ -6,8 +6,8 @@ module Inventario
     class Error < StandardError; end
 
     PAYLOAD_KEY = :asignaciones_faltantes
-    WRITER_HABILITADO = false
-    WRITER_REGULARIZADO_HABILITADO = false
+    WRITER_HABILITADO = PoliticaFaltantes::HABILITADA
+    WRITER_REGULARIZADO_HABILITADO = PoliticaFaltantes::HABILITADA
     EVENTO_REVERSA_REGULARIZACION_KEY = 'nota_credito_reversion_regularizacion_faltante'.freeze
 
     def self.operativa?

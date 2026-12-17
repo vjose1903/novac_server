@@ -3,7 +3,7 @@ require 'bigdecimal'
 class PartidaCuentaPagarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_pagar_divisas'
 
-  EVENTOS = %w[factura apertura pago reversa nota_credito_compra reversa_nota_credito_compra].freeze
+  EVENTOS = %w[factura apertura pago reversa nota_credito_compra reversa_nota_credito_compra reversa_factura].freeze
   LADOS = %w[credito debito].freeze
   FUENTES_TASA = %w[tasa_cambio_por_fecha valor_en_libros reversa apertura].freeze
 
@@ -40,6 +40,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
   validate :snapshot_nota_credito_compra_coincide, if: -> { evento == 'nota_credito_compra' }
   validate :snapshot_reversa_nota_credito_coincide, if: -> { evento == 'reversa_nota_credito_compra' }
+  validate :snapshot_reversa_factura_coincide, if: -> { evento == 'reversa_factura' }
   validate :bloquear_escritura_pago_fx, if: -> { %w[pago reversa].include?(evento) }
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
@@ -71,7 +72,8 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       'pago' => ['debito', 'valor_en_libros'],
       'reversa' => ['credito', 'reversa'],
       'nota_credito_compra' => ['debito', 'valor_en_libros'],
-      'reversa_nota_credito_compra' => ['credito', 'reversa']
+      'reversa_nota_credito_compra' => ['credito', 'reversa'],
+      'reversa_factura' => ['debito', 'reversa']
     }[evento]
     return unless esperado
 
@@ -102,6 +104,11 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
         partida_origen&.evento == 'nota_credito_compra' && reversion_nota_credito_compra &&
         nota_credito_compra_id.nil? && reversion_pago_factura_divisa_id.nil? && pago_factura_id.nil? &&
         pago_factura_detalle_id.nil? && aplicacion_pago_factura_divisa_id.nil? && tender_pago_factura_divisa_id.nil?
+    elsif evento == 'reversa_factura'
+      errors.add(:base, 'La reversa de factura requiere la partida inicial y no admite pagos ni notas.') unless
+        partida_origen&.evento == 'factura' && pago_factura_id.nil? && pago_factura_detalle_id.nil? &&
+        aplicacion_pago_factura_divisa_id.nil? && tender_pago_factura_divisa_id.nil? &&
+        reversion_pago_factura_divisa_id.nil? && nota_credito_compra_id.nil? && reversion_nota_credito_compra_id.nil?
     end
   end
 
@@ -117,12 +124,34 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       self.class.where(partida_origen_id: partida_origen_id, evento: evento, revision: revision)
     when 'nota_credito_compra'
       self.class.where(nota_credito_compra_id: nota_credito_compra_id, evento: evento, revision: revision)
-    when 'reversa_nota_credito_compra'
+    when 'reversa_nota_credito_compra', 'reversa_factura'
       self.class.where(partida_origen_id: partida_origen_id, evento: evento, revision: revision)
     end
     return unless relation && relation.where.not(id: id).exists?
 
     errors.add(:revision, 'ya existe para esta fuente y evento.')
+  end
+
+  def snapshot_reversa_factura_coincide
+    original = partida_origen
+    detalle = detalle_asiento_contable
+    asiento = detalle&.cabeza_asiento_contable
+    posting = ContabilizacionAutomatica.find_by(evento_key: 'factura_compra_reversa',
+      origen_type: 'CabeceraFactura', origen_id: cabecera_factura_id, estado: 'procesada',
+      cabeza_asiento_contable_id: asiento&.id)
+    valido = Inventario::PoliticaFaltantes::HABILITADA && original&.evento == 'factura' &&
+      original.cabecera_factura_id == cabecera_factura_id && original.suplidor_id == suplidor_id &&
+      original.divisa_id == divisa_id && original.tasa_cambio_id == tasa_cambio_id &&
+      original.divisa_codigo_snapshot == divisa_codigo_snapshot && original.fecha_tasa == fecha_tasa &&
+      original.importe_divisa == importe_divisa && original.tasa_aplicada == tasa_aplicada &&
+      original.importe_funcional == importe_funcional && fecha_operacion >= original.fecha_operacion &&
+      detalle&.rol_contable == 'cuenta_por_pagar' && detalle.origen_type == 'CabeceraFactura' &&
+      detalle.origen_id == cabecera_factura_id && detalle.tercero_type == 'Suplidor' && detalle.tercero_id == suplidor_id &&
+      detalle.cuenta_contable_auxiliar_id == original.detalle_asiento_contable&.cuenta_contable_auxiliar_id &&
+      detalle.cuenta_contable_control_id == original.detalle_asiento_contable&.cuenta_contable_control_id &&
+      detalle.valor_debito.to_d == importe_funcional.to_d && detalle.valor_credito.nil? &&
+      asiento&.estado && asiento.is_validated && posting&.procesada_historicamente?
+    errors.add(:base, 'La reversa CxP debe compensar exactamente la factura y su asiento histórico.') unless valido
   end
 
   def snapshot_nota_credito_compra_coincide

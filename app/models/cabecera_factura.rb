@@ -144,6 +144,9 @@ class CabeceraFactura < ApplicationRecord
   def proteger_partida_cxp_fx
     return unless persisted? && PartidaCuentaPagarDivisa.exists?(cabecera_factura_id: id)
     return if @actualizacion_balance_cxp_fx && cambios_cache_cxp_fx_validos? && balance_coincide_subledger_cxp_fx?
+    return if @reversion_compra_faltantes &&
+      (changes_to_save.keys - %w[estado balance pagada fecha_completada updated_at]).empty? &&
+      balance.to_d.zero? && balance_coincide_subledger_cxp_fx?
 
     errors.add(:base, 'La compra tiene una partida CxP FX histórica; no se puede modificar ni eliminar hasta que exista una reversa contable segura.')
     throw(:abort)
@@ -176,6 +179,21 @@ class CabeceraFactura < ApplicationRecord
   end
 
   public
+
+  def anular_desde_reversa_compra_faltante!(fecha:)
+    raise ArgumentError, 'La reversa requiere compra, transacción y asiento compensatorio.' unless
+      Inventario::PoliticaFaltantes::HABILITADA && self.class.connection.transaction_open? &&
+      tipo.to_s.casecmp('compra').zero? && estado && ContabilizacionAutomatica.exists?(
+        evento_key: 'factura_compra_reversa', origen_type: 'CabeceraFactura', origen_id: id, estado: 'procesada')
+    @reversion_compra_faltantes = true
+    self.estado = false
+    self.balance = 0
+    self.pagada = true
+    self.fecha_completada = fecha
+    save!
+  ensure
+    @reversion_compra_faltantes = false
+  end
 
   # The operational balance is a cache of the immutable CxP FX ledger. Writers
   # may refresh only these three cache fields, inside the ledger transaction,
@@ -481,6 +499,7 @@ class CabeceraFactura < ApplicationRecord
         Contabilidad::AsientosAutomaticos::ReclasificacionConduceFacturado.procesar_asignaciones_factura!(
           factura: cabecera_factura, actor: cabecera_factura.user
         )
+      Inventario::RegularizadorFaltantesPorCompra.new.procesar_compra!(factura: cabecera_factura, actor: cabecera_factura.user)
       if Contabilidad::MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(cabecera_factura) &&
           cabecera_factura.condicion.to_s.casecmp('crédito').zero?
         Contabilidad::MonedaExtranjera::PartidaCuentaCobrar.new.registrar_factura!(factura: cabecera_factura)
@@ -501,6 +520,7 @@ class CabeceraFactura < ApplicationRecord
       Contabilidad::MonedaExtranjera::PartidaCuentaPagar::Error,
       Inventario::SalidaValorizada::Error,
       Inventario::FuenteAsientoInventarioCompra::Error,
+      Inventario::RegularizadorFaltantesPorCompra::Error,
       ActiveRecord::RecordInvalid,
       ArgumentError => error
       return set_error_response(Response.new, "No se pudo crear el asiento automático de la factura; la operación fue revertida. #{error.message}")

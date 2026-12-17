@@ -3,7 +3,7 @@ require 'bigdecimal'
 class ReversionAsignacionRegularizacionFaltante < ApplicationRecord
   self.table_name = 'reversiones_asignaciones_regularizacion_faltantes'
 
-  HABILITADA = false
+  HABILITADA = Inventario::PoliticaFaltantes::HABILITADA
   CONTEXTO_OPERATIVO_KEY = :reversion_asignacion_regularizacion_faltante_interno
   LOCK_GLOBAL_KEY = :reversion_asignacion_regularizacion_faltante_lock
 

@@ -3,7 +3,7 @@ require 'bigdecimal'
 module Inventario
   class SalidaValorizada
     class Error < StandardError; end
-    CAPTURA_FALTANTES_CERO_HABILITADA = false
+    CAPTURA_FALTANTES_CERO_HABILITADA = PoliticaFaltantes::HABILITADA
 
     def self.registrar!(factura:, detalle:, movimiento_fisico:, actor:)
       validar_factura_normal!(factura)
@@ -239,12 +239,7 @@ module Inventario
     end
 
     def self.captura_faltante_permitida?(factura)
-      CAPTURA_FALTANTES_CERO_HABILITADA &&
-        ConfiguracionInventarioCosteo.find_by(singleton_key: 'principal')&.inventario_negativo == 'permitir_costo_provisional_cero' &&
-        factura.is_a?(CabeceraFactura) && !factura.is_adelantada? && !factura.is_nota? && factura.pre_factura.blank? &&
-        factura.is_external != true && factura.serie != SerieFactura.electronica &&
-        factura.tipo_factura&.serie != SerieFactura.electronica && factura.condicion.to_s.casecmp('Crédito').zero? &&
-        factura.metodos_de_pago.empty? && factura.detalle_recibos.empty? && factura.pago_factura_detalles.empty?
+      PoliticaFaltantes.captura_permitida?(factura)
     end
 
     def self.validar_captura_faltante!(factura:, detalle:, movimiento_fisico:)

@@ -33,6 +33,10 @@ module Inventario
           Thread.current[ReversionAsignacionRegularizacionFaltante::LOCK_GLOBAL_KEY] == true)
         raise Error, 'La reversa física parcial de una regularización sigue cerrada.'
       end
+      if evento == 'regularizacion_faltante_reversa' && !(PoliticaFaltantes::HABILITADA &&
+          Thread.current[ReversorFaltantesCompra::CONTEXTO] == true)
+        raise Error, 'La reversa física de regularización requiere el flujo interno de compra.'
+      end
       if evento == AsignacionFaltanteNotaCredito::EVENTO_FISICO_REGULARIZADO &&
           !(AsignacionFaltanteNotaCredito::ASIGNACION_REGULARIZADA_HABILITADA &&
             Thread.current[AsignacionFaltanteNotaCredito::CONTEXTO_OPERATIVO_KEY] == true &&
@@ -190,10 +194,12 @@ module Inventario
     end
     private_class_method :calcular_existencia
 
-    def self.vende_sin_inventario?(movimiento, existencia)
-      existencia < 0 && ActiveModel::Type::Boolean.new.cast(movimiento['vende_sin_inventario'])
+    def self.capturar_faltante_permitido?(origen, detalle, articulo, evento, fecha)
+      evento == 'factura_salida' && origen.is_a?(CabeceraFactura) && detalle.is_a?(DetalleFactura) &&
+        detalle.persisted? && detalle.cabecera_factura_id == origen.id && detalle.articulo_id == articulo.id &&
+        origen.fecha_equivalente&.to_date == fecha.to_date && PoliticaFaltantes.captura_permitida?(origen)
     end
-    private_class_method :vende_sin_inventario?
+    private_class_method :capturar_faltante_permitido?
 
     def self.inventariable?(articulo)
       articulo.nombre != 'Transporte' && articulo.tipo_articulo.tipo != TipoArticuloType.servicio
@@ -206,11 +212,12 @@ module Inventario
 
       if reversa_de.present?
         if origen.is_a?(AjusteInventario) && evento == 'reversa_ajuste_inventario'
+          ajuste = origen
           original_wac = MovimientoInventarioValorizado.find_by(
-            origen: origen, articulo_id: articulo.id, tipo: 'ajuste_inventario'
+            origen: ajuste, articulo_id: articulo.id, tipo: 'ajuste_inventario'
           )
-          consistente = detalle_origen == origen && origen.reversion.present? &&
-            reversa_de.origen == origen && reversa_de.articulo_id == articulo.id &&
+          consistente = detalle_origen == origen && ajuste.reversion.present? &&
+            reversa_de.origen == ajuste && reversa_de.articulo_id == articulo.id &&
             reversa_de.evento == 'ajuste_inventario' &&
             reversa_de.cantidad_en_unidades.to_d == movimiento['cantidad_en_unidades'].to_d &&
             OperadoresMovimiento.return_operador(reversa_de.accion) != operador &&
@@ -233,14 +240,19 @@ module Inventario
             origen_detalle_type: reversa_de.origen_detalle_type, origen_detalle_id: reversa_de.origen_detalle_id
           ).exists?
         reversa_regularizacion_faltante = if reversa_de.evento == 'regularizacion_faltante' &&
+            evento == 'regularizacion_faltante_reversa' && operador == '+' &&
+            Thread.current[ReversorFaltantesCompra::CONTEXTO] == true &&
             OperadoresMovimiento.return_operador(reversa_de.accion) == '-'
           asignaciones = AsignacionRegularizacionFaltante.where(
             tipo: 'regularizacion', movimiento_fisico_id: reversa_de.id
           ).includes(:movimiento_wac, :reversa).lock.to_a
           asignaciones.one? && asignaciones.first.reversa.blank? &&
             asignaciones.first.movimiento_wac&.reverso&.reversa_de_id == asignaciones.first.movimiento_wac_id &&
-            origen.is_a?(Nota) && detalle_origen.is_a?(DetalleFacturaNota) &&
-            detalle_origen.factura_aplicada&.nota_id == origen.id && detalle_origen.articulo_id == articulo.id
+            origen.is_a?(CabeceraFactura) && detalle_origen.is_a?(DetalleFactura) &&
+            reversa_de.origen == origen && reversa_de.origen_detalle == detalle_origen &&
+            detalle_origen.cabecera_factura_id == origen.id && detalle_origen.articulo_id == articulo.id &&
+            reversa_de.cantidad_en_unidades.to_d == movimiento['cantidad_en_unidades'].to_d &&
+            fecha_movimiento.to_date >= reversa_de.fecha_efectiva.to_date
         else
           false
         end
@@ -365,7 +377,14 @@ module Inventario
                                 reversion_asignacion_regularizacion_faltante: nil, asignacion_faltante_nota_credito: nil)
       existencia_anterior = normalizar_cantidad(articulo.existencia || 0)
       nueva_existencia = calcular_existencia(articulo, movimiento, operador)
-      nueva_existencia = BigDecimal('0') if vende_sin_inventario?(movimiento, nueva_existencia)
+      if operador == '-' && nueva_existencia < 0 &&
+          capturar_faltante_permitido?(origen, detalle_origen, articulo, evento, fecha_movimiento)
+        saldo = SaldoInventarioValorizado.lock.find_by(articulo_id: articulo.id)
+        unless saldo && saldo.cantidad_base.to_d == existencia_anterior && existencia_anterior >= 0
+          raise Error, 'La existencia física y el saldo WAC deben coincidir antes de capturar un faltante.'
+        end
+        nueva_existencia = BigDecimal('0')
+      end
       cantidad_aplicada = (nueva_existencia - existencia_anterior).abs
       if operador == '-' && nueva_existencia < 0
         raise Error, "#{ConfiguracionCosteo.mensaje_bloqueo_salida_negativa} Artículo: #{articulo.nombre.titleize}."

@@ -16,6 +16,7 @@ class MovimientosInventario < ApplicationRecord
   validates :request_fingerprint, presence: true, if: -> { request_key.present? }
   validates :evento, :fecha_efectiva, presence: true, if: -> { request_key.present? }
   validate :regularizacion_faltante_solo_por_flujo_interno, if: -> { evento == 'regularizacion_faltante' }
+  validate :reversa_regularizacion_compra_solo_por_flujo_interno, if: -> { evento == 'regularizacion_faltante_reversa' }
   validate :reversa_parcial_regularizacion_solo_por_flujo_interno, if: -> { evento == 'regularizacion_faltante_reversa_parcial' }
   validate :asignacion_regularizada_solo_por_flujo_interno, if: -> { evento == AsignacionFaltanteNotaCredito::EVENTO_FISICO_REGULARIZADO }
   validate :devolucion_compra_nota_credito_verificada, if: -> { evento == 'nota_credito_compra_devolucion' }
@@ -36,6 +37,19 @@ class MovimientosInventario < ApplicationRecord
   end
 
   private
+
+  def reversa_regularizacion_compra_solo_por_flujo_interno
+    original = reversa_de
+    asignacion = AsignacionRegularizacionFaltante.find_by(tipo: 'regularizacion', movimiento_fisico_id: original&.id)
+    autorizado = Inventario::PoliticaFaltantes::HABILITADA && Thread.current[Inventario::ReversorFaltantesCompra::CONTEXTO] == true
+    consistente = original&.evento == 'regularizacion_faltante' && original.reversa.blank? &&
+      asignacion&.movimiento_wac&.reverso&.reversa_de_id == asignacion&.movimiento_wac_id &&
+      origen.is_a?(CabeceraFactura) && origen_detalle.is_a?(DetalleFactura) && original.origen == origen &&
+      original.origen_detalle == origen_detalle && origen_detalle.cabecera_factura_id == origen.id &&
+      original.articulo_id == articulo_id && original.cantidad_en_unidades.to_d == cantidad_en_unidades.to_d &&
+      OperadoresMovimiento.return_operador(accion) == '+' && fecha_efectiva.to_date >= original.fecha_efectiva.to_date
+    errors.add(:base, 'La reversa física debe compensar una regularización de compra exacta.') unless autorizado && consistente
+  end
 
   def regularizacion_faltante_solo_por_flujo_interno
     habilitado = AsignacionRegularizacionFaltante::REGULARIZACION_FALTANTES_HABILITADA &&

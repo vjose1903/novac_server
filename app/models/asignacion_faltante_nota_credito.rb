@@ -5,7 +5,7 @@ class AsignacionFaltanteNotaCredito < ApplicationRecord
 
   TIPOS = %w[asignacion reversa].freeze
   SEGMENTOS = %w[cubierto_wac pendiente_no_entregado regularizado].freeze
-  ASIGNACION_REGULARIZADA_HABILITADA = false
+  ASIGNACION_REGULARIZADA_HABILITADA = Inventario::PoliticaFaltantes::HABILITADA
   CONTEXTO_OPERATIVO_KEY = :asignacion_faltante_nota_credito_regularizada_interno
   LOCK_GLOBAL_KEY = :asignacion_faltante_nota_credito_regularizada_lock
   EVENTO_FISICO_REGULARIZADO = 'asignacion_faltante_regularizada'.freeze

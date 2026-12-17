@@ -1679,8 +1679,8 @@ class Nota < ApplicationRecord
   end
 
   def self.validate_shortfall_cancellation_coverage!(nota, detalles_nota, plan)
-    unless plan[:resultado] == Inventario::PreflightAnulacionNotaConFaltantes::RESULTADO_BLOQUEADO &&
-        plan[:anulacion_habilitada] == false && plan[:lineas].present?
+    unless plan[:resultado] == Inventario::PreflightAnulacionNotaConFaltantes::RESULTADO_HABILITADO &&
+        plan[:anulacion_habilitada] == true && plan[:lineas].present?
       raise Inventario::Idempotency::Conflict, FaltanteInventarioValorizado::NOTA_CREDITO_BLOQUEADA_MESSAGE
     end
 

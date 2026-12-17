@@ -9,6 +9,22 @@ module Inventario
     EVENTO_FISICO = 'regularizacion_faltante'.freeze
     TIPO_WAC = 'regularizacion_faltante'.freeze
 
+    def procesar_compra!(factura:, actor:)
+      return [] unless factura.tipo.to_s.casecmp('compra').zero?
+
+      detalles = factura.detalle_facturas.includes(:articulo).select { |d| d.articulo && MovimientoFisico.inventariable?(d.articulo) }
+      detalles.flat_map do |detalle|
+        next [] unless FaltanteInventarioValorizado.exists?(articulo_id: detalle.articulo_id, tipo: 'faltante')
+        next [] if faltantes_pendientes!(detalle.articulo).empty?
+        raise Error, 'Existen faltantes pendientes y su regularización está deshabilitada.' unless
+          PoliticaFaltantes::HABILITADA && system_has_contabilidad == true
+
+        fuentes = ::FuenteAsientoInventarioCompra.where(cabecera_factura_id: factura.id, detalle_factura_id: detalle.id).to_a
+        raise Error, 'La compra con faltantes requiere una fuente contable de inventario única y conciliada.' unless fuentes.one?
+        procesar!(fuente: fuentes.first, actor: actor)
+      end
+    end
+
     def procesar!(fuente:, actor:)
       unless AsignacionRegularizacionFaltante::REGULARIZACION_FALTANTES_HABILITADA
         raise Error, 'La regularización de faltantes por compras permanece cerrada hasta completar NC y reversas.'
@@ -20,7 +36,7 @@ module Inventario
           raise Error, 'La regularización requiere contabilidad activa.' unless system_has_contabilidad == true
           raise Error, 'El usuario debe estar autenticado.' unless actor&.persisted?
 
-          fuente = FuenteAsientoInventarioCompra.lock.includes(
+          fuente = ::FuenteAsientoInventarioCompra.lock.includes(
             :movimiento_inventario_valorizado, :cabecera_factura, :detalle_factura,
             :cuenta_contable_auxiliar, :cuenta_contable_control, :detalle_asiento_contable
           ).find_by(id: fuente&.id)
@@ -143,15 +159,19 @@ module Inventario
       faltantes = FaltanteInventarioValorizado.where(articulo_id: articulo.id, tipo: 'faltante')
         .order(:fecha_efectiva, :id).lock.to_a
       faltantes.select do |faltante|
-        raise Error, 'No se pueden procesar faltantes que tengan reversas o cancelaciones sin el flujo de reversa aprobado.' if
-          faltante.reversas.exists? || faltante.asignaciones_regularizacion.where(tipo: 'reversa').exists?
         cantidad_pendiente_faltante!(faltante).positive?
       end
     end
 
     def cantidad_pendiente_faltante!(faltante)
-      asignaciones = faltante.asignaciones_regularizacion.where(tipo: 'regularizacion').lock.to_a
-      cantidad_asignada = asignaciones.sum { |fila| fila.cantidad_base.to_d }
+      raise Error, 'La reversa directa del faltante requiere revisión antes de regularizar la compra.' if faltante.reversas.exists?
+
+      asignaciones = faltante.asignaciones_regularizacion.includes(:reversa).lock.to_a
+      cantidad_asignada = asignaciones.sum do |fila|
+        raise Error, 'La regularización histórica no es verificable.' unless fila.send(:reversa_completa_verificada?) ||
+          (fila.tipo == 'regularizacion' && fila.send(:posting_contable_propio_verificado?))
+        fila.tipo == 'reversa' ? -fila.cantidad_base.to_d : fila.cantidad_base.to_d
+      end
       nc_rows = faltante.asignaciones_nota_credito.where(tipo: 'asignacion', segmento: 'pendiente_no_entregado').order(:id).lock.to_a
       cantidad_nc_acreditada = nc_rows.sum do |fila|
         raise Error, 'Una asignación NC pendiente de entrega no está sellada o no conserva su identidad exacta.' unless
@@ -161,7 +181,9 @@ module Inventario
 
         neta
       end
-      faltante.cantidad_faltante_base.to_d - cantidad_asignada - cantidad_nc_acreditada
+      pendiente = faltante.cantidad_faltante_base.to_d - cantidad_asignada - cantidad_nc_acreditada
+      raise Error, 'El faltante presenta cantidades históricas incompatibles.' if pendiente.negative?
+      pendiente
     end
 
     def validar_orden_consistente!(pendientes)
@@ -179,7 +201,7 @@ module Inventario
 
     def asignaciones_netas_de_compra!(movimiento_compra)
       filas = AsignacionRegularizacionFaltante.where(movimiento_compra_valorizado_id: movimiento_compra.id).lock.to_a
-      raise Error, 'La recepción tiene asignaciones reversadas; el flujo de reversa de compra aún no está disponible.' if filas.any? { |fila| fila.tipo == 'reversa' }
+      raise Error, 'La recepción tiene asignaciones reversadas y no puede reutilizarse.' if filas.any? { |fila| fila.tipo == 'reversa' }
 
       filas.sum { |fila| fila.tipo == 'regularizacion' ? fila.cantidad_base.to_d : 0.to_d }
     end
@@ -198,12 +220,28 @@ module Inventario
       detalle_venta = DetalleFactura.find_by(id: faltante.origen_detalle_id) if faltante.origen_detalle_type == 'DetalleFactura'
       unless factura_venta&.estado == true && factura_venta.tipo.to_s.downcase == 'venta' && !factura_venta.is_nota? &&
           factura_venta.pre_factura.blank? && detalle_venta&.cabecera_factura_id == factura_venta.id &&
-          detalle_venta.articulo_id == faltante.articulo_id && !factura_venta.facturas_aplicadas.exists?
-        raise Error, "El faltante ##{faltante.id} proviene de una venta con NC, histórica o ambigua, aún no admitida por este flujo."
+          detalle_venta.articulo_id == faltante.articulo_id
+        raise Error, "El faltante ##{faltante.id} no conserva una venta y línea de origen verificables."
       end
+      validar_notas_venta!(factura_venta, detalle_venta, faltante)
 
       validar_par_cuenta!(faltante.cuenta_contable_costo_ventas, faltante.cuenta_contable_costo_ventas_control,
         grupo: 5, nombre: 'COGS histórico')
+    end
+
+    def validar_notas_venta!(factura, detalle, faltante)
+      factura.facturas_aplicadas.includes(:nota, :detalles_facturas_notas).each do |aplicacion|
+        nota = aplicacion.nota
+        aplicacion.detalles_facturas_notas.select { |d| d.detalle_factura_id == detalle.id }.each do |linea|
+          filas = faltante.asignaciones_nota_credito.where(nota_id: nota.id, detalle_factura_nota_id: linea.id, tipo: 'asignacion').lock.to_a
+          cantidades = filas.map { |fila| ReversionAsignacionRegularizacionFaltante.cantidad_neta_activa_nc(fila) }
+          esperado = nota.estado? ? linea.cantidad_en_unidades.to_d : 0.to_d
+          unless [TiposNotasId.credito].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i) &&
+              cantidades.none?(&:nil?) && cantidades.sum == esperado
+            raise Error, 'La venta tiene notas sin asignaciones de faltantes conciliadas.'
+          end
+        end
+      end
     end
 
     def plantilla_vigente!(fecha)
@@ -234,7 +272,7 @@ module Inventario
           'medida' => articulo.medida || 'Unidad',
           'motivo' => "Regularización de faltante de inventario desde compra ##{factura.id}, línea ##{detalle.id}"
         },
-        operador: '-', fecha_movimiento: fecha.strftime('%d/%m/%Y'), accion: 'movimiento', padre: nil,
+        operador: '-', fecha_movimiento: fecha, accion: 'movimiento', padre: nil,
         origen: factura, detalle_origen: detalle, evento: EVENTO_FISICO,
         request_key: "#{base_key}:fisico", request_fingerprint: Digest::SHA256.hexdigest("#{fingerprint}:fisico")
       )

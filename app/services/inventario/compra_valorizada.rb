@@ -128,11 +128,15 @@ module Inventario
     def self.anular!(factura:, fecha_efectiva:, request_key:)
       raise Error, 'Solo se pueden compensar facturas de compra.' unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
       raise Error, 'La factura de compra ya está anulada.' unless factura.estado == true
-      raise Error, 'La factura tiene un asiento automático procesado; primero necesita un flujo seguro de reversa del asiento.' if factura.tiene_asiento_automatico_procesado?
+      tiene_faltantes = AsignacionRegularizacionFaltante.activas_para_facturas?([factura.id])
+      reversa_faltantes = tiene_faltantes && PoliticaFaltantes::HABILITADA
+      if factura.tiene_asiento_automatico_procesado? && !reversa_faltantes
+        raise Error, 'La factura tiene un asiento automático procesado; requiere una reversa contable segura.'
+      end
       raise Error, 'La factura tiene conduces relacionados; anule primero los conduces antes de compensar la compra.' if factura.tiene_conduces_relacionados?
       raise Error, 'La compra tiene pagos o recibos relacionados; su reversa todavía no está disponible.' if factura.metodos_de_pago.exists? || factura.detalle_recibos.exists? || factura.pago_factura_detalles.exists?
       raise Error, 'La compra tiene aplicaciones en notas; su reversa todavía no está disponible.' if factura.facturas_aplicadas.exists?
-      if AsignacionRegularizacionFaltante.activas_para_facturas?([factura.id])
+      if tiene_faltantes && !reversa_faltantes
         raise Error, 'La compra tiene faltantes regularizados pendientes de reversa exacta; no se puede anular hasta compensar sus movimientos físicos, WAC y contables.'
       end
 
@@ -145,6 +149,17 @@ module Inventario
       actor = User.find_by(id: actor_id)
       raise Error, 'El usuario autenticado no está disponible para registrar las reversas.' unless actor
 
+      reversiones = if reversa_faltantes
+        revertidas = ReversorFaltantesCompra.new.revertir!(factura: factura, fecha: fecha, actor: actor, request_key: request_key)
+        ReversorCompraConFaltantes.new.revertir!(factura: factura, fecha: fecha, actor: actor, request_key: request_key)
+        revertidas
+      else
+        []
+      end
+      originales_regularizacion = reversiones.map(&:reversa_de)
+      wac_neutros = originales_regularizacion.map(&:movimiento_wac_id) + reversiones.map(&:movimiento_wac_id)
+      fisicos_neutros = originales_regularizacion.map(&:movimiento_fisico_id) + reversiones.map(&:movimiento_fisico_id)
+
       detalles = factura.detalle_facturas.includes(:articulo).order(:id).to_a
       raise Error, 'No se puede verificar una línea de compra porque el artículo relacionado ya no existe.' if detalles.any? { |detalle| detalle.articulo.nil? }
       raise Error, 'No se puede verificar la clasificación de uno de los artículos de compra.' if detalles.any? { |detalle| detalle.articulo.tipo_articulo.nil? }
@@ -154,8 +169,8 @@ module Inventario
         raise Error, 'No se puede anular la compra automáticamente: hay más de una línea del mismo artículo y el ledger no permite verificar una única entrada por artículo.'
       end
 
-      ledger_rows = MovimientoInventarioValorizado.where(origen_type: 'CabeceraFactura', origen_id: factura.id).order(:id).to_a
-      fisicos_factura = MovimientosInventario.where(origen_type: 'CabeceraFactura', origen_id: factura.id).order(:id).to_a
+      ledger_rows = MovimientoInventarioValorizado.where(origen_type: 'CabeceraFactura', origen_id: factura.id).where.not(id: wac_neutros).order(:id).to_a
+      fisicos_factura = MovimientosInventario.where(origen_type: 'CabeceraFactura', origen_id: factura.id).where.not(id: fisicos_neutros).order(:id).to_a
       originales_valorizados = {}
 
       inventariables.each do |detalle|
@@ -189,10 +204,10 @@ module Inventario
         raise Error, "No se puede anular la compra: el movimiento valorizado de la línea #{detalle.id} ya tiene una reversa." if valorizado.reverso.present?
         raise Error, "No se puede anular la compra: el movimiento físico de la línea #{detalle.id} ya tiene una reversa." if fisico.reversa.present?
 
-        ultimo_valorizado = MovimientoInventarioValorizado.where(articulo_id: articulo_id).order(fecha_efectiva: :desc, id: :desc).first
+        ultimo_valorizado = MovimientoInventarioValorizado.where(articulo_id: articulo_id).where.not(id: wac_neutros).order(fecha_efectiva: :desc, id: :desc).first
         raise Error, "No se puede anular la compra: la línea #{detalle.id} ya no es el último movimiento valorizado del artículo." unless ultimo_valorizado&.id == valorizado.id
 
-        movimientos_articulo = MovimientosInventario.where(articulo_id: articulo_id).where.not(id: fisico.id)
+        movimientos_articulo = MovimientosInventario.where(articulo_id: articulo_id).where.not(id: [fisico.id] + fisicos_neutros)
         if movimientos_articulo.where(fecha_efectiva: nil).exists?
           raise Error, "No se puede verificar la secuencia física del artículo de la línea #{detalle.id}; hay movimientos sin fecha efectiva."
         end
@@ -224,16 +239,23 @@ module Inventario
           movimiento: originales_valorizados.fetch(detalle.id),
           fecha_efectiva: fecha,
           actor: actor,
-          request_key: "compra-cancel:#{factura.id}:#{detalle.id}:#{request_key}"
+          request_key: "compra-cancel:#{factura.id}:#{detalle.id}:#{request_key}",
+          sufijo_neutro_reversa_ids: reversiones.map(&:movimiento_wac_id)
         )
       end
 
-      factura.estado = false
-      factura.save!
+      if reversa_faltantes
+        factura.anular_desde_reversa_compra_faltante!(fecha: fecha)
+      else
+        factura.estado = false
+        factura.save!
+      end
       factura
     rescue ArgumentError, TypeError, Date::Error
       raise Error, 'La fecha efectiva de anulación no es válida.'
-    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, MovimientoFisico::Error => error
+    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, MovimientoFisico::Error,
+      ReversorFaltantesCompra::Error, ReversorCompraConFaltantes::Error,
+      Contabilidad::AsientosAutomaticos::ReglaIncompletaError, Contabilidad::AsientosAutomaticos::ErrorPersistencia => error
       raise Error, error.message
     end
 

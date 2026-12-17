@@ -2,7 +2,7 @@ module Inventario
   # Read-only net capacity source for normal credit notes. The response never
   # exposes quantities while any part of the shortfall/NC lifecycle is gated.
   class CapacidadesFaltantesNotaCredito
-    CAPACIDADES_HABILITADAS = false
+    CAPACIDADES_HABILITADAS = PoliticaFaltantes::HABILITADA
 
     class Error < StandardError; end
 

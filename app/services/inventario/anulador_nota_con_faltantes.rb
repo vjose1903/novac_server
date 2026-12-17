@@ -6,7 +6,7 @@ module Inventario
   class AnuladorNotaConFaltantes
     class Error < StandardError; end
 
-    HABILITADA = false
+    HABILITADA = PoliticaFaltantes::HABILITADA
     CONTEXTO_OPERATIVO_KEY = :anulacion_nota_con_faltantes_interna
     LOCK_GLOBAL_KEY = :anulacion_nota_con_faltantes_lock
 

@@ -33,8 +33,8 @@ module Inventario
       ],
       inventario_negativo: [
         { value: 'bloquear', label: 'Bloquear el movimiento', example: 'Una venta que supere las existencias disponibles no se registra.' },
-        { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido · pendiente', example: 'Pendiente de implementación. El sistema conserva esta selección, pero rechaza la salida cuando produciría inventario negativo.', disabled: true },
-        { value: 'permitir_costo_provisional_cero', label: 'Permitir con costo provisional cero · pendiente', example: 'Pendiente de implementación. El sistema conserva esta selección, pero rechaza la salida cuando produciría inventario negativo.', disabled: true }
+        { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido · pendiente', example: 'Requiere un flujo de regularización al último costo histórico que aún no está habilitado.', disabled: true },
+        { value: 'permitir_costo_provisional_cero', label: 'Permitir con costo provisional cero', example: 'La venta a crédito registra las unidades disponibles y deja el resto pendiente. Una compra posterior regulariza el costo con el promedio móvil.', disabled: !PoliticaFaltantes::HABILITADA }
       ],
       orden_regularizacion_faltantes: [
         { value: 'mas_antiguo_primero', label: 'Regularizar el faltante más antiguo primero', example: 'La próxima recepción cubre primero la venta que lleva más tiempo pendiente (FIFO).' },
@@ -128,9 +128,10 @@ module Inventario
 
           valor = atributos[campo]
           if campo == :inventario_negativo &&
-              %w[permitir_con_ultimo_costo permitir_costo_provisional_cero].include?(valor) &&
+              (valor == 'permitir_con_ultimo_costo' ||
+               (valor == 'permitir_costo_provisional_cero' && !PoliticaFaltantes::HABILITADA)) &&
               configuracion.public_send(campo) != valor
-            raise Error, 'Esta política de inventario negativo está guardada, pero todavía no está disponible para uso operativo.'
+            raise Error, 'Esta política de inventario negativo todavía no está disponible para uso operativo.'
           end
           if campo == :cogs_conduce_independiente && valor == 'al_facturar'
             raise Error, 'La política al_facturar aún no está habilitada: falta integrar la factura normal, las notas de crédito y sus reversas con snapshots históricos.'
@@ -139,6 +140,10 @@ module Inventario
             raise Error, "La política #{campo} no tiene un valor permitido."
           end
           configuracion.public_send("#{campo}=", valor)
+        end
+        if configuracion.inventario_negativo == 'permitir_costo_provisional_cero' &&
+            (configuracion.orden_regularizacion_faltantes.blank? || configuracion.tratamiento_faltantes_cierre.blank?)
+          raise Error, 'Seleccione el orden de regularización y el tratamiento de cierre para los faltantes.'
         end
         configuracion.user_actualizacion = actor
         configuracion.revision = revision_esperada.zero? ? 1 : revision_esperada + 1
@@ -164,8 +169,10 @@ module Inventario
       end
       faltantes << 'Las facturas de compra nuevas pueden actualizar el saldo valorizado cuando la configuración esté completa, exista una apertura aprobada y los cargos indirectos se registren como gasto.'
       faltantes << 'Las compras con cargos indirectos configurados para capitalización se bloquean porque su prorrateo aún no está implementado.'
-      faltantes << 'La edición, anulación, reproceso retroactivo y devolución de compras valorizadas aún no están habilitados.'
-      faltantes << 'Las facturas normales bloquean la venta si la salida física no cubre toda la cantidad facturada; las opciones de inventario negativo todavía no se aplican.'
+      faltantes << 'La edición, el reproceso retroactivo y la devolución de compras valorizadas aún no están habilitados. La anulación con faltantes solo admite compras a crédito sin pagos, notas ni movimientos posteriores ajenos.'
+      faltantes << (PoliticaFaltantes::HABILITADA ?
+        'El costo provisional cero solo aplica a ventas normales a crédito, sin pagos, conduces ni emisión electrónica, con saldos físico y WAC conciliados.' :
+        'Las facturas normales bloquean la venta si la salida física no cubre toda la cantidad facturada.')
       faltantes << 'Las ventas con artículos inventariables requieren una plantilla factura_venta_costo_ventas publicada y las cuentas de costo de ventas e inventario configuradas.'
       if configuracion&.devoluciones_venta.blank?
         faltantes << 'Debe definir la política de devolución de venta antes de aceptar una devolución inventariable con salida WAC. Esta opción no es necesaria para el costeo de compras.'
@@ -258,7 +265,9 @@ module Inventario
           compra_inicial_articulo: compra_inicial_habilitada,
           ajuste_inicial_aprobado_articulo: true,
           devoluciones: false,
-          control_stock_negativo: false,
+          control_stock_negativo: PoliticaFaltantes::HABILITADA,
+          regularizacion_faltantes_compra: PoliticaFaltantes::HABILITADA,
+          reversa_compra_con_faltantes: PoliticaFaltantes::HABILITADA,
           promedio_ponderado_movil: false
         },
         motivo: 'Los conduces independientes están habilitados parcialmente solo con política al_conducir: registran salida física/WAC y, si el snapshot contable estaba activo, COGS contra inventario. La factura normal puede asignar esos despachos a crédito sin repetir salida/COGS; las notas y reversiones soportan únicamente fuentes verificables y bloquean movimientos posteriores no reversibles. Se excluyen conduces históricos ambiguos y facturas externas, eCF, contado o con pagos/recibos. El modo independiente al_facturar sigue bloqueado. Las facturas normales y las facturas adelantadas con salida al facturar o al conducir valorizan sus cantidades con promedio móvil; con contabilidad activa requieren plantilla COGS publicada. Devoluciones de compra, producción y ajustes posteriores aún requieren sus propios flujos. Las compras siguen sin prorratear cargos indirectos y no permiten edición, anulación ni reproceso; por eso el costeo integral permanece deshabilitado.'
