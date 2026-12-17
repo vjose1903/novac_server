@@ -1,9 +1,9 @@
 class PartidaCuentaCobrarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_cobrar_divisas'
 
-  EVENTOS = %w[factura cobro nota_credito revaluacion reversa].freeze
+  EVENTOS = %w[factura apertura cobro nota_credito revaluacion reversa].freeze
   LADOS = %w[debito credito].freeze
-  FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual valor_en_libros reversa].freeze
+  FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual valor_en_libros reversa apertura].freeze
 
   belongs_to :cabecera_factura
   belongs_to :cliente
@@ -12,6 +12,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   belongs_to :configuracion_moneda_extranjera
   belongs_to :detalle_asiento_contable, optional: true
   belongs_to :partida_origen, class_name: 'PartidaCuentaCobrarDivisa', optional: true
+  belongs_to :apertura_auxiliar_documento, optional: true
   has_one :aplicacion_recibo_divisa, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
   belongs_to :origen, polymorphic: true
   belongs_to :origen_detalle, polymorphic: true, optional: true
@@ -30,6 +31,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
   validate :calculo_funcional_coincide
   validate :snapshot_factura_coincide, if: -> { evento == 'factura' }
+  validate :snapshot_apertura_coincide, if: -> { evento == 'apertura' }
   validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
   validate :version_configuracion_coincide
   validate :escritura_fx_permanence_bloqueada
@@ -44,7 +46,25 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
     false
   end
 
+  def origen_inicial_coincide?
+    evento == 'factura' ? snapshot_factura_coincide? : evento == 'apertura' && apertura_valida?
+  end
+
   private
+
+  def apertura_valida?
+    doc = apertura_auxiliar_documento
+    doc && doc.aprobado? && doc.tipo == 'cxc' && doc.cabecera_factura_id == cabecera_factura_id &&
+      doc.entidad_id == cliente_id && doc.divisa_id == divisa_id && doc.divisa_codigo == divisa_codigo_snapshot &&
+      origen_type == 'AperturaAuxiliarDocumento' && origen_id == doc.id && partida_origen_id.nil? &&
+      origen_detalle_type.nil? && origen_detalle_id.nil? && detalle_asiento_contable_id.nil? &&
+      doc.fecha_corte == fecha_operacion && doc.fecha_tasa == fecha_tasa && fuente_tasa == 'apertura' && lado == 'debito' &&
+      doc.importe_divisa == importe_divisa && doc.tasa_aplicada == tasa_aplicada && doc.importe_funcional == importe_funcional
+  end
+
+  def snapshot_apertura_coincide
+    errors.add(:base, 'La partida no coincide con la apertura aprobada.') unless apertura_valida?
+  end
 
   def calculo_funcional_coincide
     return if importe_divisa.blank? || tasa_aplicada.blank? || importe_funcional.blank?

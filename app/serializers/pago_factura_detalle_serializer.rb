@@ -19,6 +19,6 @@ class PagoFacturaDetalleSerializer
   extend ActiveModelSerializerFastAdapter
 
   def self.default_fields
-    [:id, :pago_factura_id, :cabecera_factura_id, :deposito, :balance_factura, :balance_anterior_factura, :descripcion, :pago_a_tiempo, :is_ultimo, :total_factura, :numero_comprobante, :numero_factura]
+    [:id, :pago_factura_id, :cabecera_factura_id, :apertura_auxiliar_documento_id, :deposito, :balance_factura, :balance_anterior_factura, :descripcion, :pago_a_tiempo, :is_ultimo, :total_factura, :numero_comprobante, :numero_factura]
   end
 end

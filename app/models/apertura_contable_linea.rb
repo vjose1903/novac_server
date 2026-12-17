@@ -3,6 +3,7 @@ class AperturaContableLinea < ApplicationRecord
 
   belongs_to :apertura_contable
   belongs_to :detalle_asiento_contable
+  has_many :apertura_auxiliar_documentos, dependent: :restrict_with_error
   validates :snapshot, presence: true
   validates :detalle_asiento_contable_id, uniqueness: { scope: :apertura_contable_id }
   before_create :solo_borrador

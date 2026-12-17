@@ -1,5 +1,5 @@
 class PagoFacturasController < ApplicationController
-  before_action :authorize_contable_payment!, only: %i[create create_fx revertir_fx estado_fx]
+  before_action :authorize_contable_payment!, only: %i[create create_fx revertir_fx revertir_apertura estado_fx]
   before_action :set_pago_factura, only: [:show, :destroy]
 
 
@@ -60,6 +60,15 @@ class PagoFacturasController < ApplicationController
     resultado.send_response self
   end
 
+  def revertir_apertura
+    return render json: { data: nil, msg: ['La reversa requiere contabilidad activa.'] }, status: :conflict unless system_has_contabilidad == true
+    reversa = Contabilidad::ReversionPagoApertura.new.revertir!(pago_id: params[:id], fecha_efectiva: params[:fecha_efectiva],
+      motivo: params[:motivo], request_key: params[:request_key], actor: current_user)
+    render json: { data: { id: reversa.id }, msg: ['Pago de apertura revertido correctamente.'] }
+  rescue Contabilidad::ReversionPagoApertura::Error => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
   # PATCH/PUT /pago_facturas/1
   def update
     crear_actualizar_pago
@@ -83,7 +92,7 @@ class PagoFacturasController < ApplicationController
         render json: { data: nil, msg: ['Para registrar un pago contable debe iniciar sesión.'] }, status: :unauthorized
         return
       end
-      accion_requerida = action_name == 'revertir_fx' ? 'revertir_pago' : 'create'
+      accion_requerida = %w[revertir_fx revertir_apertura].include?(action_name) ? 'revertir_pago' : 'create'
       autorizado = current_user.roles_permisos_acciones
         .joins(permiso_accion: %i[permiso accion])
         .where(permisos: { descripcion: 'pagos_compras' }, acciones: { descripcion: accion_requerida })

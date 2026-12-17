@@ -367,15 +367,15 @@ module Contabilidad
       datos.map do |raw|
         item = raw.with_indifferent_access
         factura = @facturas.fetch(item[:cabecera_factura_id].to_i)
-        origenes = PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id, evento: 'factura', lado: 'credito').order(:id).lock.to_a
+        origenes = PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id, evento: %w[factura apertura], lado: 'credito').order(:id).lock.to_a
         raise Error, 'La factura no conserva exactamente una partida inicial CxP FX.' unless origenes.one?
         origen = origenes.first
         raise Error, 'La partida inicial no coincide con el snapshot histórico procesado de la compra.' unless
-          origen.detalle_asiento_contable&.rol_contable.to_s == 'cuenta_por_pagar' &&
+          origen.origen_inicial_coincide? && (origen.evento == 'apertura' || (origen.detalle_asiento_contable&.rol_contable.to_s == 'cuenta_por_pagar' &&
           origen.detalle_asiento_contable.cabeza_asiento_contable&.estado? &&
-          origen.detalle_asiento_contable.cabeza_asiento_contable.is_validated
+          origen.detalle_asiento_contable.cabeza_asiento_contable.is_validated))
         partidas = PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id)
-          .where.not(evento: 'factura').order(:fecha_operacion, :id).lock.to_a
+          .where.not(evento: %w[factura apertura]).order(:fecha_operacion, :id).lock.to_a
         raise Error, 'La factura ya tiene movimientos CxP FX posteriores a la fecha del pago.' if
           partidas.any? { |p| p.fecha_operacion.to_date > @fecha }
         saldo = partidas.each_with_object({ divisa: decimal!(origen.importe_divisa, 'Saldo inicial'), funcional: decimal!(origen.importe_funcional, 'Valor inicial') }) do |partida, acc|

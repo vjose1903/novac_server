@@ -88,6 +88,11 @@ class PagoFacturaSerializer < ActiveModel::Serializer
       cabeza_asiento_reverso_id: reversion.cabeza_asiento_reverso_id
     }
   end
+
+  def reversion_pago_apertura
+    reversion = object.reversion_pago_apertura
+    reversion && { id: reversion.id, fecha_efectiva: reversion.fecha_efectiva, motivo: reversion.motivo }
+  end
 end
 
 class PagoFacturaSerializer
@@ -95,6 +100,6 @@ class PagoFacturaSerializer
   extend ActiveModelSerializerFastAdapter
 
   def self.default_fields
-    [:id, :user_id, :suplidor_id, :total, :forma_pago, :tipo_factura_id, :fecha_equivalente, :estado, :numero, :suplidor, :user, :pago_factura_detalles, :cheque, :aplicaciones_pago_factura_divisas, :tenders_pago_factura_divisas, :reversion_pago_factura_divisa]
+    [:id, :user_id, :suplidor_id, :total, :forma_pago, :tipo_factura_id, :fecha_equivalente, :estado, :numero, :suplidor, :user, :pago_factura_detalles, :cheque, :aplicaciones_pago_factura_divisas, :tenders_pago_factura_divisas, :reversion_pago_factura_divisa, :reversion_pago_apertura]
   end
 end

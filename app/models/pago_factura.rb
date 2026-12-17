@@ -10,12 +10,21 @@ class PagoFactura < ApplicationRecord
   has_one :reversion_pago_factura_divisa, class_name: 'ReversionPagoFacturaDivisa', dependent: :restrict_with_error
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_one :cheque, dependent: :restrict_with_error
+  has_one :reversion_pago_apertura, dependent: :restrict_with_error
   has_one :contabilizacion_automatica_procesada,
     -> { where(evento_key: 'pago_suplidor_cheque', origen_type: 'PagoFactura', estado: 'procesada') },
     class_name: 'ContabilizacionAutomatica', foreign_key: :origen_id
   validate :proteger_identidad_contable, on: :update
   before_destroy :proteger_destruccion_contabilizada
   validates :total,    presence: { :message => 'El pago no esta completado.' }, numericality: { greater_than: 0, :message => 'El total del pago debe de ser mayor a 0.' }
+
+  def marcar_revertido_apertura!
+    raise ArgumentError, 'Falta la reversa registrada.' unless ReversionPagoApertura.exists?(pago_factura_id: id)
+    @revirtiendo_apertura = true
+    update!(estado: false)
+  ensure
+    @revirtiendo_apertura = false
+  end
 
 	# =========================================================================================================================================================
 
@@ -29,6 +38,7 @@ class PagoFactura < ApplicationRecord
       :aplicaciones_pago_factura_divisas,
       {tenders_pago_factura_divisas: [:divisa, :tasa_cambio, :configuracion_moneda_extranjera, :cuenta_bancaria, :cuenta_contable, :detalle_asiento_contable]},
       :reversion_pago_factura_divisa,
+      :reversion_pago_apertura,
     ]
     return includes
   end
@@ -240,6 +250,7 @@ class PagoFactura < ApplicationRecord
   private
 
   def proteger_identidad_contable
+    return if @revirtiendo_apertura && (changes_to_save.keys - %w[estado updated_at]).empty? && !estado
     if tiene_snapshot_cxp_fx?
       errors.add(:base, 'El pago tiene snapshots CxP FX inmutables; no se puede editar.')
       throw(:abort)

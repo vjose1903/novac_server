@@ -33,6 +33,8 @@ module Contabilidad
       habilitada = case evento.to_s
       when 'factura'
         PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      when 'apertura'
+        partida&.apertura_auxiliar_documento&.aprobado? == true
       when 'cobro'
         PARTIDAS_CXC_COBROS_FX_HABILITADAS
       when 'reversa'

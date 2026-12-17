@@ -6,6 +6,7 @@ class AperturaContable < ApplicationRecord
   belongs_to :user_aprobador, class_name: 'User', optional: true
   belongs_to :user_descartador, class_name: 'User', optional: true
   has_many :lineas, class_name: 'AperturaContableLinea', dependent: :restrict_with_error
+  has_many :documentos_auxiliares, through: :lineas, source: :apertura_auxiliar_documentos
 
   validates :estado, inclusion: { in: %w[borrador aprobada descartada] }
   validates :request_key, :request_fingerprint, :snapshot_fingerprint, presence: true

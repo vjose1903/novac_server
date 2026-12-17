@@ -430,7 +430,7 @@ module Contabilidad
             PagoFacturaDetalle.includes(:cabecera_factura).find_by(id: detalle.origen_detalle_id, pago_factura_id: pago.id)
           end
           partida = origen_detalle && PartidaCuentaPagarDivisa.find_by(
-            cabecera_factura_id: origen_detalle.cabecera_factura_id, evento: 'factura', lado: 'credito'
+            cabecera_factura_id: origen_detalle.cabecera_factura_id, evento: %w[factura apertura], lado: 'credito'
           )
           carrying = partida && (partida.importe_funcional.to_d / partida.importe_divisa.to_d).round(10, BigDecimal::ROUND_HALF_UP)
           importe_gl = detalle.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP)

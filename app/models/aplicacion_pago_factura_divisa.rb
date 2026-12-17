@@ -64,7 +64,7 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
     return unless partida && pago_factura && cabecera_factura
 
     errors.add(:partida_cuenta_pagar_divisa, 'debe ser la partida inicial de la factura aplicada.') unless
-      partida.evento == 'factura' && partida.lado == 'credito' && partida.cabecera_factura_id == cabecera_factura_id
+      partida.origen_inicial_coincide? && partida.lado == 'credito' && partida.cabecera_factura_id == cabecera_factura_id
     errors.add(:fecha_operacion, 'debe coincidir con la fecha efectiva del pago.') unless
       pago_factura.fecha_equivalente&.to_date == fecha_operacion&.to_date
     carrying = (decimal(partida.importe_funcional, 6) / decimal(partida.importe_divisa, 6)).round(10, BigDecimal::ROUND_HALF_UP)
@@ -95,7 +95,7 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
 
   def saldo_original_suficiente
     origen = partida_cuenta_pagar_divisa
-    return unless origen&.evento == 'factura' && importe_aplicado_divisa.present? && importe_funcional_liberado.present?
+    return unless origen&.origen_inicial_coincide? && importe_aplicado_divisa.present? && importe_funcional_liberado.present?
 
     saldo_divisa, saldo_funcional = saldos_abiertos
     errors.add(:importe_aplicado_divisa, 'no puede exceder el saldo extranjero abierto de la factura.') if
@@ -130,7 +130,7 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
   def saldos_abiertos
     origen = partida_cuenta_pagar_divisa
     movimientos = PartidaCuentaPagarDivisa.where(cabecera_factura_id: origen.cabecera_factura_id)
-      .where.not(evento: 'factura').to_a
+      .where.not(evento: %w[factura apertura]).to_a
     saldo = movimientos.each_with_object({
       divisa: decimal(origen.importe_divisa, 6), funcional: decimal(origen.importe_funcional, 6)
     }) do |partida, acumulado|

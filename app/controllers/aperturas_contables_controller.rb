@@ -2,7 +2,7 @@ class AperturasContablesController < ApplicationController
   wrap_parameters false
   before_action :authorize_action!
   rescue_from ActiveRecord::RecordNotFound, with: :not_found
-  rescue_from Contabilidad::AperturaContable::Error, ActiveRecord::RecordInvalid,
+  rescue_from Contabilidad::AperturaContable::Error, Contabilidad::AperturaAuxiliares::Error, ActiveRecord::RecordInvalid,
     ActiveRecord::RecordNotUnique, PeriodoFiscal::PeriodoCerradoError, with: :invalid
   rescue_from ActionController::ParameterMissing, with: :invalid
 
@@ -11,13 +11,22 @@ class AperturasContablesController < ApplicationController
   end
 
   def candidatos
-    render json: { data: servicio.candidatos(periodo_id: params.require(:periodo_id)), msg: [] }
+    datos = servicio.candidatos(periodo_id: params.require(:periodo_id))
+    datos[:entidades] = {
+      cxc: Cliente.where(estado: true).order(:nombre, :id).map { |e| { id: e.id, label: e.nombre_completo } },
+      cxp: Suplidor.where(estado: true).order(:nombre, :id).map { |e| { id: e.id, label: e.nombre_completo } }
+    }
+    datos[:divisas] = Divisa.where(estado: true).order(:id).map { |d| { id: d.id, label: d.code.presence || d.simbolo || d.nombre, principal: d.is_principal } }
+    render json: { data: datos, msg: [] }
   end
 
   def create
-    datos = params.require(:apertura_contable).permit(:periodo_id, :request_key, asiento_ids: [])
+    datos = params.require(:apertura_contable).permit(:periodo_id, :request_key, asiento_ids: [], documentos: %i[
+      detalle_asiento_contable_id tipo entidad_type entidad_id numero_documento fecha_documento fecha_vencimiento
+      divisa_id divisa_funcional_id fecha_tasa importe_divisa tasa_aplicada importe_funcional
+    ])
     apertura = servicio.crear!(periodo_id: datos[:periodo_id], asiento_ids: datos[:asiento_ids],
-      request_key: datos[:request_key], actor: current_user)
+      request_key: datos[:request_key], actor: current_user, documentos: datos[:documentos] || [])
     render json: { data: servicio.serializar(apertura), msg: ['Borrador de apertura capturado.'] }, status: :created
   end
 

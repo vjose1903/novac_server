@@ -156,6 +156,21 @@ module Contabilidad
           raise CuentaNoResueltaError, "La línea #{linea.orden} requiere una factura de origen persistida."
         end
 
+        if factura.es_apertura_auxiliar?
+          doc = AperturaAuxiliarDocumento.find_by(cabecera_factura_id: factura.id)
+          esperado = case linea.selector_key.to_s
+          when 'cuenta_por_cobrar', 'cuenta_por_cobrar_fx' then 'cxc'
+          when 'cuenta_por_pagar', 'cuenta_por_pagar_fx' then 'cxp'
+          end
+          detalle = doc&.apertura_contable_linea&.detalle_asiento_contable
+          unless doc&.aprobado? && doc.tipo == esperado && detalle &&
+              (contexto[:tercero] || contexto['tercero'])&.id.to_s == doc.entidad_id.to_s &&
+              (contexto[:tercero] || contexto['tercero'])&.class&.name == doc.entidad_type
+            raise CuentaNoResueltaError, 'La apertura no conserva una cuenta histórica verificable para esta entidad.'
+          end
+          return [detalle.cuenta_contable_auxiliar, nil, detalle.cuenta_comun]
+        end
+
         if linea.selector_key == 'cuenta_por_pagar' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
           return resolver_cuenta_por_pagar_historica(linea, contexto, factura)
         end

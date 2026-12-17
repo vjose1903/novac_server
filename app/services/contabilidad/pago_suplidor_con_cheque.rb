@@ -50,9 +50,11 @@ module Contabilidad
 
       @response.set_data(@pago, { all: true }, PagoFactura.models_includes)
       @response.add_msg('Pago a suplidor y cheque registrados correctamente.')
+      @response
     rescue StandardError => error
       @response.set_status(HTTP_STATUS_CODE[:conflict])
       @response.add_msg(error.message.presence || 'No se pudo registrar el pago con cheque.')
+      @response
     end
 
     private
@@ -100,11 +102,19 @@ module Contabilidad
       raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Una o más facturas ya no existen.'] unless facturas.map(&:id).sort == ids.sort
       facturas.each do |factura|
         unless factura.estado? && factura.disponible_para_recibo? && factura.tipo.to_s.downcase == 'compra' &&
-            factura.condicion.to_s.casecmp('credito').zero? && factura.suplidor_id.to_s == @suplidor.id.to_s &&
+            factura.condicion.to_s.unicode_normalize(:nfd).gsub(/\p{Mn}/, '').casecmp('credito').zero? &&
+            factura.suplidor_id.to_s == @suplidor.id.to_s &&
             factura.divisa&.estado? && factura.divisa.is_principal
           raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Solo se permiten facturas locales, activas, a crédito, disponibles y del suplidor seleccionado.']
         end
         raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['El saldo de la factura no es válido para aplicar el pago.'] unless decimal!(factura.balance).positive?
+      end
+      if facturas.any?(&:es_apertura_auxiliar?) && !facturas.all?(&:es_apertura_auxiliar?)
+        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['Liquide las aperturas en un pago separado de las facturas ordinarias.']
+      end
+      facturas.select(&:es_apertura_auxiliar?).each do |factura|
+        doc = AperturaAuxiliarDocumento.find_by!(cabecera_factura_id: factura.id)
+        raise ArgumentError, 'El saldo operativo no coincide con la apertura.' unless doc.aprobado? && doc.saldo[:divisa] == factura.balance.to_d.round(6)
       end
       facturas
     end
@@ -146,7 +156,12 @@ module Contabilidad
           factura.pagada = true
           factura.fecha_completada = @fecha
         end
-        factura.save!
+        if factura.es_apertura_auxiliar?
+          # Se asignaron los mismos campos de saldo antes de guardar.
+          factura.actualizar_saldo_apertura_auxiliar!(balance: nuevo, pagada: nuevo.zero?, fecha_completada: nuevo.zero? ? @fecha : nil)
+        else
+          factura.save!
+        end
         item[:detalle] = detalle
       end
       MetodoDePago.create!(metodo_de_pago_able: @pago, forma_pago: 'Cheque', monto: @total.to_f)
@@ -174,10 +189,16 @@ module Contabilidad
           entidad: @suplidor, tercero: @suplidor, detalles: @pago.pago_factura_detalles.to_a
         }
       )
-      Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
+      asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
         propuesta: propuesta, usuario_creador_id: get_current_user[:id],
         comentario: "Pago a suplidor mediante cheque ##{@cheque.secuencia}"
       )
+      AperturaAuxiliarDocumento.where(cabecera_factura_id: @facturas.select(&:es_apertura_auxiliar?).map(&:id)).each do |doc|
+        detalle = @pago.pago_factura_detalles.find_by!(cabecera_factura_id: doc.cabecera_factura_id)
+        gl = asiento.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_por_pagar', origen_detalle_type: 'PagoFacturaDetalle', origen_detalle_id: detalle.id)
+        doc.apertura_auxiliar_aplicaciones.create!(origen: @pago, detalle_asiento_contable: gl, evento: 'liquidacion',
+          importe_divisa: detalle.deposito, importe_funcional: detalle.deposito, fecha_operacion: @fecha)
+      end
     end
 
     def cargar_plantilla_y_estado_cheque!

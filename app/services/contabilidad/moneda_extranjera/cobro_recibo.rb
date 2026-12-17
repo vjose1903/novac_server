@@ -164,9 +164,9 @@ module Contabilidad
           .where('fecha_operacion <= ?', fecha).order(:fecha_operacion, :id).lock.to_a
         raise Error, 'La factura tiene eventos posteriores al recibo; no se puede registrar un cobro retroactivo.' if
           PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id).where('fecha_operacion > ?', fecha).exists?
-        inicial = partidas.select { |partida| partida.evento == 'factura' }
+        inicial = partidas.select { |partida| %w[factura apertura].include?(partida.evento) }
         raise Error, 'El subledger no tiene una única partida inicial verificable para esta factura.' unless
-          inicial.one? && inicial.first.snapshot_factura_coincide?
+          inicial.one? && inicial.first.origen_inicial_coincide?
         saldos = partidas.each_with_object({ divisa: BigDecimal('0'), funcional: BigDecimal('0') }) do |partida, saldo|
           signo = partida.lado == 'debito' ? BigDecimal('1') : BigDecimal('-1')
           saldo[:divisa] += signo * BigDecimal(partida.importe_divisa.to_s)

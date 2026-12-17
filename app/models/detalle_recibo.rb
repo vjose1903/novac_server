@@ -1,11 +1,31 @@
 class DetalleRecibo < ApplicationRecord
   belongs_to :recibos_ingreso
   belongs_to :cabecera_factura, optional: true
+  belongs_to :apertura_auxiliar_documento, optional: true
+  before_validation :vincular_apertura_auxiliar, on: :create
   has_one :aplicacion_recibo_divisa, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
 
   validate  :has_payment
   before_update :proteger_detalle_con_snapshot_fx
   before_destroy :proteger_detalle_con_snapshot_fx
+  before_update :proteger_detalle_apertura
+  before_destroy :proteger_detalle_apertura
+
+  def proteger_detalle_apertura
+    return unless apertura_auxiliar_documento_id_in_database.present?
+    return if !destroyed_by_association && (changes_to_save.keys - %w[is_ultimo updated_at]).empty? && will_save_change_to_is_ultimo?
+    errors.add(:base, 'El detalle de apertura es histórico; utilice la reversa de la liquidación.')
+    throw(:abort)
+  end
+
+  def vincular_apertura_auxiliar
+    return unless cabecera_factura&.es_apertura_auxiliar?
+    self.apertura_auxiliar_documento = AperturaAuxiliarDocumento.find_by!(cabecera_factura_id: cabecera_factura_id)
+    doc = apertura_auxiliar_documento
+    unless doc.aprobado? && doc.tipo == 'cxc' && doc.saldo[:divisa] == balance_anterior_factura.to_d.round(6)
+      errors.add(:base, 'El saldo de apertura no coincide con el saldo operativo.')
+    end
+  end
 
   def self.crear_actualizar_detalle_recibo(params, padre, is_save=false)
     res = Response.new

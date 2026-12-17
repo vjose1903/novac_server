@@ -230,6 +230,7 @@ Rails.application.routes.draw do
 		end
 		member do
 			post "revertir_fx"                              => "pago_facturas#revertir_fx"
+      post "revertir_apertura"                        => "pago_facturas#revertir_apertura"
 		end
 	end
 

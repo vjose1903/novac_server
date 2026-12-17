@@ -3,15 +3,16 @@ require 'bigdecimal'
 class PartidaCuentaPagarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_pagar_divisas'
 
-  EVENTOS = %w[factura pago reversa nota_credito_compra reversa_nota_credito_compra].freeze
+  EVENTOS = %w[factura apertura pago reversa nota_credito_compra reversa_nota_credito_compra].freeze
   LADOS = %w[credito debito].freeze
-  FUENTES_TASA = %w[tasa_cambio_por_fecha valor_en_libros reversa].freeze
+  FUENTES_TASA = %w[tasa_cambio_por_fecha valor_en_libros reversa apertura].freeze
 
   belongs_to :cabecera_factura
   belongs_to :suplidor
   belongs_to :divisa
-  belongs_to :tasa_cambio
-  belongs_to :detalle_asiento_contable
+  belongs_to :tasa_cambio, optional: true
+  belongs_to :detalle_asiento_contable, optional: true
+  belongs_to :apertura_auxiliar_documento, optional: true
   belongs_to :pago_factura, optional: true
   belongs_to :pago_factura_detalle, optional: true
   belongs_to :aplicacion_pago_factura_divisa, optional: true
@@ -33,6 +34,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   validate :atributos_segun_evento
   validate :revision_unica_para_fuente
   validate :snapshot_compra_coincide, if: -> { evento == 'factura' }
+  validate :snapshot_apertura_coincide, if: -> { evento == 'apertura' }
   validate :linea_cxp_factura_coincide, if: -> { evento == 'factura' }
   validate :snapshot_pago_coincide, if: -> { evento == 'pago' }
   validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
@@ -42,11 +44,30 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
 
+  def origen_inicial_coincide?
+    return true if evento == 'factura'
+    evento == 'apertura' && apertura_valida?
+  end
+
   private
+
+  def apertura_valida?
+    doc = apertura_auxiliar_documento
+    doc && doc.aprobado? && doc.tipo == 'cxp' && doc.cabecera_factura_id == cabecera_factura_id &&
+      doc.entidad_id == suplidor_id && doc.divisa_id == divisa_id && doc.divisa_codigo == divisa_codigo_snapshot &&
+      partida_origen_id.nil? && detalle_asiento_contable_id.nil? && tasa_cambio_id.nil? &&
+      doc.fecha_corte == fecha_operacion && doc.fecha_tasa == fecha_tasa && fuente_tasa == 'apertura' && lado == 'credito' &&
+      doc.importe_divisa == importe_divisa && doc.tasa_aplicada == tasa_aplicada && doc.importe_funcional == importe_funcional
+  end
+
+  def snapshot_apertura_coincide
+    errors.add(:base, 'La partida no coincide con la apertura aprobada.') unless apertura_valida?
+  end
 
   def atributos_segun_evento
     esperado = {
       'factura' => ['credito', 'tasa_cambio_por_fecha'],
+      'apertura' => ['credito', 'apertura'],
       'pago' => ['debito', 'valor_en_libros'],
       'reversa' => ['credito', 'reversa'],
       'nota_credito_compra' => ['debito', 'valor_en_libros'],
@@ -56,7 +77,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
 
     errors.add(:lado, "debe ser #{esperado[0]} para el evento #{evento}.") unless lado == esperado[0]
     errors.add(:fuente_tasa, "debe ser #{esperado[1]} para el evento #{evento}.") unless fuente_tasa == esperado[1]
-    if evento == 'factura'
+    if %w[factura apertura].include?(evento)
       if [pago_factura_id, pago_factura_detalle_id, aplicacion_pago_factura_divisa_id,
           tender_pago_factura_divisa_id, partida_origen_id, reversion_pago_factura_divisa_id,
           nota_credito_compra_id, reversion_nota_credito_compra_id].any?(&:present?)
@@ -65,7 +86,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
     elsif evento == 'pago'
       errors.add(:base, 'El pago FX requiere aplicación, tender y partida de factura origen.') unless
         pago_factura && pago_factura_detalle && aplicacion_pago_factura_divisa && tender_pago_factura_divisa &&
-        partida_origen&.evento == 'factura' && reversion_pago_factura_divisa_id.nil?
+        partida_origen&.origen_inicial_coincide? && reversion_pago_factura_divisa_id.nil?
     elsif evento == 'reversa'
       errors.add(:base, 'La reversa FX requiere una partida de pago origen y su encabezado completo.') unless
         pago_factura && pago_factura_detalle && aplicacion_pago_factura_divisa && tender_pago_factura_divisa &&
@@ -88,7 +109,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
     return unless revision && evento
 
     relation = case evento
-    when 'factura'
+    when 'factura', 'apertura'
       self.class.where(cabecera_factura_id: cabecera_factura_id, evento: evento, revision: revision)
     when 'pago'
       self.class.where(aplicacion_pago_factura_divisa_id: aplicacion_pago_factura_divisa_id, evento: evento, revision: revision)
@@ -239,7 +260,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
       aplicacion.suplidor_id.to_s == suplidor_id.to_s &&
       aplicacion.divisa_id.to_s == divisa_id.to_s &&
       aplicacion.partida_cuenta_pagar_divisa_id.to_s == origen.id.to_s &&
-      origen.evento == 'factura' && origen.cabecera_factura_id.to_s == cabecera_factura_id.to_s &&
+      origen.origen_inicial_coincide? && origen.cabecera_factura_id.to_s == cabecera_factura_id.to_s &&
       tender.pago_factura_id.to_s == pago_factura_id.to_s &&
       tender.divisa_id.to_s == divisa_id.to_s &&
       aplicacion.fecha_operacion&.to_date == fecha_operacion&.to_date &&

@@ -15,6 +15,14 @@ class Cheque < ApplicationRecord
   before_update :proteger_cheque_de_pago
   before_destroy :proteger_destruccion_cheque_de_pago
 
+  def anular_por_reversion_apertura!(actor, fecha)
+    raise ArgumentError, 'Falta la reversa registrada del pago.' unless ReversionPagoApertura.exists?(pago_factura_id: pago_factura_id)
+    @revirtiendo_apertura = true
+    update!(estado: STATUS.delete, user_anulador_id: actor.id, fecha_anulacion: fecha)
+  ensure
+    @revirtiendo_apertura = false
+  end
+
   def self.models_includes
     includes = [
       :user_creador,
@@ -166,6 +174,7 @@ class Cheque < ApplicationRecord
 
   def proteger_cheque_de_pago
     return unless pago_factura_id.present?
+    return if @revirtiendo_apertura && (changes_to_save.keys - %w[estado user_anulador_id fecha_anulacion updated_at]).empty?
     return if (changes.keys - %w[updated_at]).empty?
 
     errors.add(:base, 'El cheque pertenece a un pago contabilizado y no se puede editar.')

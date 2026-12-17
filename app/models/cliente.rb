@@ -205,7 +205,7 @@ class Cliente < ApplicationRecord
     data       = {'balances' => { 'total_facturado' => 0, 'notas_credito' => 0, 'notas_debito' => 0, 'debiendo' => 0, 'abonado' => 0}, 'facturas' => [], 'page' => paginate_class.get_page}
 
     facturas_todas = CabeceraFactura
-                   .where('cabecera_facturas.balance >= ?', 1)
+                   .where('cabecera_facturas.balance >= ? OR (cabecera_facturas.es_apertura_auxiliar = TRUE AND cabecera_facturas.balance > 0)', 1)
                    .where(pagada: false, tipo: %w[venta pre_venta], estado: true, cliente_id: cliente_en_turno.id)
                    .order(Arel.sql(order_by))
                    .includes(CabeceraFactura.models_includes + [:divisa]).to_a

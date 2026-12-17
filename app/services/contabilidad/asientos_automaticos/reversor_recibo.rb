@@ -91,6 +91,17 @@ module Contabilidad
             crear_partida_reversa_fx!(reversion, contexto_fx, asiento_reverso, fecha)
           end
           registrar_evento_reverso!(reversion, asiento_reverso, evento_original, detalles_originales, actor)
+          detalles_recibo.each do |detalle|
+            doc = detalle.apertura_auxiliar_documento
+            next unless doc
+            next if doc.divisa_id != doc.divisa_funcional_id # FX usa su subledger y reversa propios.
+            original = doc.apertura_auxiliar_aplicaciones.find_by!(origen: recibo, evento: 'liquidacion')
+            gl = asiento_reverso.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_por_cobrar',
+              origen_detalle_type: 'DetalleRecibo', origen_detalle_id: detalle.id)
+            doc.apertura_auxiliar_aplicaciones.create!(origen: reversion, detalle_asiento_contable: gl, evento: 'reversa',
+              aplicacion_origen_id: original.id, importe_divisa: original.importe_divisa,
+              importe_funcional: original.importe_funcional, fecha_operacion: fecha)
+          end
           restaurar_aplicaciones!(detalles_recibo)
           deposito_total = detalles_recibo.sum { |detalle| decimal(detalle.deposito) }
           importe_cliente_restaurado = contexto_fx ? contexto_fx.fetch(:aplicacion).importe_funcional_liberado : deposito_total
@@ -537,11 +548,16 @@ module Contabilidad
       def restaurar_aplicaciones!(detalles)
         detalles.each do |detalle|
           factura = detalle.cabecera_factura
-          factura.update!(
+          atributos = {
             balance: detalle.balance_anterior_factura,
             pagada: false,
             fecha_completada: nil
-          )
+          }
+          if factura.es_apertura_auxiliar?
+            factura.actualizar_saldo_apertura_auxiliar!(atributos)
+          else
+            factura.update!(atributos)
+          end
           detalle.update!(is_ultimo: false)
           anterior = DetalleRecibo.joins(:recibos_ingreso)
             .where(cabecera_factura_id: factura.id, recibos_ingresos: { estado: true })

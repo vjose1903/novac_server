@@ -359,6 +359,13 @@ class RecibosIngreso < ApplicationRecord
       usuario_creador_id: recibo.user_id,
       comentario: "Recibo de ingreso ##{recibo.id}"
     )
+    recibo.detalle_recibos.includes(:apertura_auxiliar_documento).each do |detalle|
+      doc = detalle.apertura_auxiliar_documento
+      next unless doc
+      gl = asiento.detalles_asientos_contables.find_by!(rol_contable: 'cuenta_por_cobrar', origen_detalle_type: 'DetalleRecibo', origen_detalle_id: detalle.id)
+      doc.apertura_auxiliar_aplicaciones.create!(origen: recibo, detalle_asiento_contable: gl, evento: 'liquidacion',
+        importe_divisa: detalle.deposito, importe_funcional: detalle.deposito, fecha_operacion: fecha)
+    end
     ["Asiento automático ##{asiento.id} creado para el recibo de ingreso."]
   end
 
@@ -405,6 +412,25 @@ class RecibosIngreso < ApplicationRecord
       end
     end
 
+    if facturas.any?(&:es_apertura_auxiliar?) && !facturas.all?(&:es_apertura_auxiliar?)
+      res.add_msg('Liquide las aperturas en un recibo separado de las facturas ordinarias.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    if facturas.any?(&:es_apertura_auxiliar?) && system_has_contabilidad != true
+      res.add_msg('Active contabilidad antes de liquidar auxiliares de apertura.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    facturas.select(&:es_apertura_auxiliar?).each do |factura|
+      doc = AperturaAuxiliarDocumento.find_by(cabecera_factura_id: factura.id)
+      unless doc&.aprobado? && doc.saldo[:divisa] == factura.balance.to_d.round(6)
+        res.add_msg('El saldo operativo no coincide con la apertura.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+    end
+
     if system_has_contabilidad == true
       selector_origen = Struct.new(
         :selector_tipo, :selector_key, :orden, :plantilla_asiento_automatico, :rol_contable_semantico
@@ -412,7 +438,7 @@ class RecibosIngreso < ApplicationRecord
       resolver = Contabilidad::AsientosAutomaticos::CuentaResolver.new
       facturas.each do |factura|
         begin
-          resolver.resolver(selector_origen, { factura_origen: factura })
+          resolver.resolver(selector_origen, { factura_origen: factura, tercero: factura.cliente })
         rescue Contabilidad::AsientosAutomaticos::CuentaNoResueltaError => error
           res.add_msg("La factura #{factura.id} no tiene una cuenta histórica de CxC identificable; no se puede registrar este recibo contablemente. #{error.message}")
           res.set_status(HTTP_STATUS_CODE[:conflict])

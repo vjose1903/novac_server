@@ -160,6 +160,11 @@ module Contabilidad
       end
 
       def snapshot_completo?(factura)
+        if factura.es_apertura_auxiliar?
+          doc = AperturaAuxiliarDocumento.find_by(cabecera_factura_id: factura.id, tipo: 'cxc')
+          return !!(doc&.aprobado? && doc.entidad_id == factura.cliente_id && doc.divisa_id == factura.divisa_id &&
+            doc.importe_divisa == factura.total_divisa_decimal && doc.importe_funcional == factura.total_funcional_decimal)
+        end
         snapshot = factura.cliente_id.present? && factura.divisa.present? &&
           ImportesFacturaVenta.new.venta_fx_snapshot_completo?(factura) &&
           factura.total_divisa_decimal.present? && factura.total_funcional_decimal.present?
@@ -169,6 +174,12 @@ module Contabilidad
       end
 
       def evento_inicial_valido?(factura, eventos)
+        if factura.es_apertura_auxiliar?
+          iniciales = eventos.select { |p| p.evento == 'apertura' && p.lado == 'debito' }
+          return iniciales.one? && iniciales.first.origen_inicial_coincide? &&
+            iniciales.first.origen_type == 'AperturaAuxiliarDocumento' &&
+            iniciales.first.origen_id == iniciales.first.apertura_auxiliar_documento_id
+        end
         iniciales = eventos.select { |partida| partida.evento == 'factura' && partida.lado == 'debito' }
         return false unless iniciales.one?
 
@@ -203,7 +214,8 @@ module Contabilidad
       def fila_factura(factura, saldos, fecha)
         divisa = factura.divisa
         bucket = bucket_para(factura.fecha_vencimiento, fecha)
-        detalle = PartidaCuentaCobrarDivisa.find_by(cabecera_factura_id: factura.id, evento: 'factura', fecha_operacion: ..fecha)&.detalle_asiento_contable
+        inicial = PartidaCuentaCobrarDivisa.find_by(cabecera_factura_id: factura.id, evento: %w[factura apertura], fecha_operacion: ..fecha)
+        detalle = inicial&.detalle_asiento_contable || inicial&.apertura_auxiliar_documento&.apertura_contable_linea&.detalle_asiento_contable
         {
           id: factura.id,
           cliente_id: factura.cliente_id,

@@ -23,11 +23,11 @@ module Contabilidad
       end }
     end
 
-    def crear!(periodo_id:, asiento_ids:, request_key:, actor:)
+    def crear!(periodo_id:, asiento_ids:, request_key:, actor:, documentos: [])
       ids = Array(asiento_ids).map { |id| Integer(id.to_s, 10) }.sort
       raise Error, 'Seleccione asientos distintos.' if ids.empty? || ids.uniq != ids
       clave = clave!(request_key)
-      huella = Digest::SHA256.hexdigest(JSON.generate([periodo_id.to_s, ids]))
+      huella = Digest::SHA256.hexdigest(JSON.generate([periodo_id.to_s, ids, documentos.map { |d| d.to_h.stringify_keys.sort.to_h }]))
       transaccion do
         existente = ::AperturaContable.find_by(request_key: clave)
         if existente
@@ -36,10 +36,11 @@ module Contabilidad
         end
         periodo = PeriodoFiscal.find(periodo_id)
         raise Error, 'Ya existe una apertura activa para el período.' if ::AperturaContable.where(periodo_fiscal: periodo, estado: %w[borrador aprobada]).exists?
-        snapshots = capturar!(periodo, ids)
+        snapshots = capturar!(periodo, ids, documentos: documentos)
         apertura = ::AperturaContable.create!(periodo_fiscal: periodo, user_creador: actor, estado: 'borrador',
           request_key: clave, request_fingerprint: huella, snapshot_fingerprint: fingerprint(snapshots))
         snapshots.each { |s| apertura.lineas.create!(detalle_asiento_contable_id: s.fetch('id'), snapshot: s) }
+        auxiliares.guardar!(apertura, snapshots.filter_map { |s| s.dig('evidencia', 'documentos') }.flatten)
         apertura
       end
     rescue ArgumentError, TypeError
@@ -57,12 +58,16 @@ module Contabilidad
         raise Error, 'Solo se aprueba un borrador.' unless apertura.estado == 'borrador'
         lineas = apertura.lineas.order(:detalle_asiento_contable_id).to_a
         ids = lineas.map { |l| l.snapshot.fetch('asiento_id') }.uniq.sort
-        actuales = capturar!(apertura.periodo_fiscal, ids)
+        auxiliares.verificar!(apertura)
+        documentos = apertura.documentos_auxiliares.order(:apertura_contable_linea_id, :entidad_id, :numero_documento).map(&:snapshot)
+        actuales = capturar!(apertura.periodo_fiscal, ids, documentos: documentos, apertura_id: apertura.id)
         guardadas = lineas.map(&:snapshot)
         unless fingerprint(actuales) == apertura.snapshot_fingerprint && fingerprint(guardadas) == apertura.snapshot_fingerprint
           raise Error, 'El GL o sus auxiliares cambiaron. Descarte el borrador y capture nuevamente.'
         end
+        auxiliares.crear_documentos_operativos!(apertura, actor)
         apertura.update!(estado: 'aprobada', user_aprobador: actor, aprobada_at: Time.current, approval_request_key: clave)
+        auxiliares.registrar_partidas_fx!(apertura)
         apertura
       end
     end
@@ -87,7 +92,8 @@ module Contabilidad
     def serializar(apertura)
       { id: apertura.id, periodo_id: apertura.periodo_fiscal_id, estado: apertura.estado,
         aprobada_at: apertura.aprobada_at, snapshot_fingerprint: apertura.snapshot_fingerprint,
-        lineas: apertura.lineas.order(:detalle_asiento_contable_id).map(&:snapshot) }
+        lineas: apertura.lineas.order(:detalle_asiento_contable_id).map(&:snapshot),
+        documentos: apertura.documentos_auxiliares.order(:id).map { |d| d.snapshot.merge('id' => d.id, 'cabecera_factura_id' => d.cabecera_factura_id, 'saldo' => d.saldo) } }
     end
 
     # Compartido con los callbacks GL: primero los períodos, después el lock del circuito.
@@ -100,6 +106,7 @@ module Contabilidad
 
     def transaccion
       ActiveRecord::Base.transaction do
+        raise Error, 'La apertura requiere contabilidad activa.' unless system_has_contabilidad == true
         self.class.bloquear!
         yield
       end
@@ -117,7 +124,7 @@ module Contabilidad
         .where('UPPER(TRIM(comentario)) LIKE ? OR UPPER(TRIM(comentario)) LIKE ?', "#{PREFIJO}%", 'APERTURA EFECTIVO FX:%')
     end
 
-    def capturar!(periodo, ids)
+    def capturar!(periodo, ids, documentos: [], apertura_id: nil)
       raise Error, 'El período de corte debe estar activo y abierto.' unless periodo.estado && periodo.is_open
       PeriodoFiscal.with_open_period_for!(periodo.fecha_inicio)
       asientos = candidatos_scope(periodo).where(id: ids).order(:id).to_a
@@ -138,18 +145,28 @@ module Contabilidad
       unless historia.pluck(:id).sort == lineas.map(&:id).sort
         raise Error, 'Existe historia GL previa al corte fuera de los asientos de apertura seleccionados.'
       end
-      snapshots = lineas.map { |linea| snapshot_linea!(linea, periodo) }
+      documentos_capturados = auxiliares.capturar!(periodo: periodo, lineas: lineas, documentos: documentos, apertura_id: apertura_id)
+      snapshots = lineas.map do |linea|
+        propios = documentos_capturados.select { |d| d['detalle_asiento_contable_id'] == linea.id }
+        snapshot_linea!(linea, periodo, documentos: propios)
+      end
       validar_cobertura!(periodo, snapshots)
       snapshots
     end
 
     def diagnostico_linea(linea, periodo)
+      tipo_auxiliar = auxiliares.tipo_linea(linea)
+      if tipo_auxiliar
+        return { id: linea.id, cuenta_id: linea.cuenta_contable_auxiliar_id, cuenta_codigo: linea.cuenta_contable_auxiliar&.codigo,
+          debito: linea.valor_debito.to_d.to_s('F'), credito: linea.valor_credito.to_d.to_s('F'),
+          tipo_auxiliar: tipo_auxiliar, error: nil }
+      end
       snapshot_linea!(linea, periodo).merge('error' => nil)
     rescue Error => error
       { id: linea.id, cuenta_id: linea.cuenta_contable_auxiliar_id, error: error.message }
     end
 
-    def snapshot_linea!(linea, periodo)
+    def snapshot_linea!(linea, periodo, documentos: [])
       cuenta = linea.cuenta_contable_auxiliar
       control = linea.cuenta_contable_control
       unless cuenta && !cuenta.is_control && control&.is_control && cuenta.cuenta_control_id == control.id
@@ -158,7 +175,11 @@ module Contabilidad
       debito = decimal_gl(linea.valor_debito_decimal, linea.valor_debito)
       credito = decimal_gl(linea.valor_credito_decimal, linea.valor_credito)
       raise Error, "Línea #{linea.id}: importe GL inválido." unless (debito.positive? && credito.zero?) || (credito.positive? && debito.zero?)
-      evidencia = evidencia!(linea, cuenta, periodo, debito, credito)
+      evidencia = if documentos.any?
+        { 'tipo' => 'auxiliares', 'documentos' => documentos }
+      else
+        evidencia!(linea, cuenta, periodo, debito, credito)
+      end
       { 'id' => linea.id, 'asiento_id' => linea.cabeza_asiento_contable_id, 'fecha' => linea.cabeza_asiento_contable.fecha_equivalente.to_date.iso8601,
         'cuenta_id' => cuenta.id, 'cuenta_codigo' => cuenta.codigo, 'control_id' => control.id,
         'entidad_type' => linea.entidad_type, 'entidad_id' => linea.entidad_id, 'cuenta_comun' => linea.cuenta_comun,
@@ -226,7 +247,7 @@ module Contabilidad
           PartidaCuentaPagarDivisa.where('fecha_operacion < ?', periodo.fecha_inicio).exists?
         raise Error, 'Hay partidas operativas FX previas sin contrato de saldo inicial conciliado; revise CxC/CxP antes de abrir.'
       end
-      if CabeceraFactura.where(estado: true).where('fecha_equivalente < ?', periodo.fecha_inicio)
+      if CabeceraFactura.where(estado: true, es_apertura_auxiliar: false).where('fecha_equivalente < ?', periodo.fecha_inicio)
           .where("LOWER(condicion) = ? AND LOWER(tipo) IN (?)", 'crédito', %w[venta compra]).exists?
         raise Error, 'Hay facturas a crédito previas al corte sin evidencia de apertura de CxC/CxP.'
       end
@@ -234,6 +255,10 @@ module Contabilidad
 
     def decimal_gl(exacto, legado)
       BigDecimal((exacto.nil? ? legado || 0 : exacto).to_s).round(6, BigDecimal::ROUND_HALF_UP)
+    end
+
+    def auxiliares
+      @auxiliares ||= AperturaAuxiliares.new
     end
 
     def fingerprint(snapshots)

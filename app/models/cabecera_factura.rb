@@ -54,13 +54,48 @@ class CabeceraFactura < ApplicationRecord
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_partida_cxp_fx
   before_destroy :proteger_borrado_partida_cxp_fx
+  before_create :proteger_creacion_apertura_auxiliar
+  before_update :proteger_apertura_auxiliar
+  before_destroy :proteger_apertura_auxiliar
 
   # Callbacks
   after_create :generar_identificador
 
+  # Únicamente la aprobación de apertura crea estas cabeceras técnicas; no emiten
+  # documentos fiscales ni ejecutan el proceso normal de ventas o compras.
+  def registrar_cabecera_apertura_auxiliar!
+    raise ArgumentError, 'Se requiere una cabecera nueva de apertura.' unless new_record? && es_apertura_auxiliar?
+    @creando_apertura_auxiliar = true
+    save!(validate: false)
+  ensure
+    @creando_apertura_auxiliar = false
+  end
+
+  def actualizar_saldo_apertura_auxiliar!(atributos)
+    raise ArgumentError, 'La operación requiere una cabecera de apertura.' unless es_apertura_auxiliar?
+    @actualizando_apertura_auxiliar = true
+    update!(atributos.slice(:balance, :pagada, :fecha_completada))
+  ensure
+    @actualizando_apertura_auxiliar = false
+  end
+
   # ===================================================================================================================================================
 
   private
+
+  def proteger_creacion_apertura_auxiliar
+    return unless es_apertura_auxiliar? && !@creando_apertura_auxiliar
+    errors.add(:base, 'Los documentos de apertura se crean únicamente al aprobar sus auxiliares.')
+    throw(:abort)
+  end
+
+  def proteger_apertura_auxiliar
+    return unless es_apertura_auxiliar_in_database || es_apertura_auxiliar?
+    return if (@actualizando_apertura_auxiliar || @actualizacion_balance_cxp_fx) &&
+      (changes_to_save.keys - %w[balance pagada fecha_completada updated_at]).empty?
+    errors.add(:base, 'El documento de apertura es histórico; utilice el flujo de liquidación o reversa.')
+    throw(:abort)
+  end
 
   def generar_identificador
     update_column(:identificador, make_identificador)
@@ -74,6 +109,8 @@ class CabeceraFactura < ApplicationRecord
   end
 
   def bloquear_venta_en_moneda_extranjera
+    return if es_apertura_auxiliar? && (@actualizando_apertura_auxiliar || @actualizacion_balance_cxp_fx)
+
     mensaje = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(
       params: { tipo: tipo, divisa_id: divisa_id },
       factura_actual: persisted? ? self : nil
@@ -125,7 +162,7 @@ class CabeceraFactura < ApplicationRecord
 
   def balance_coincide_subledger_cxp_fx?(saldo_solicitado = balance)
     partidas = PartidaCuentaPagarDivisa.where(cabecera_factura_id: id).order(:id).lock.to_a
-    iniciales = partidas.select { |partida| partida.evento == 'factura' && partida.lado == 'credito' }
+    iniciales = partidas.select { |partida| %w[factura apertura].include?(partida.evento) && partida.lado == 'credito' }
     return false unless iniciales.one? && tipo.to_s.casecmp('compra').zero? &&
       condicion.to_s.casecmp('crédito').zero? && divisa&.is_principal == false
 
@@ -1423,7 +1460,7 @@ class CabeceraFactura < ApplicationRecord
 
     valor_where = FacturasParams.params_to_parse_int.my_includes_str(FacturasParams.enum[:"#{campo}"]) ? valor_des : "'#{valor_des}' "
 
-    where_ = "cabecera_facturas.tipo = '#{tipo}' "
+    where_ = "cabecera_facturas.tipo = '#{tipo}' AND cabecera_facturas.es_apertura_auxiliar = FALSE "
     where_ += "AND cabecera_facturas.is_adelantada = #{is_adelantada} "                                               if is_adelantada
     where_ += 'AND (detalle_facturas.retirado < detalle_facturas.cantidad_en_unidades and articulos.estado = true) '  if is_adelantada
     where_ += "AND cabecera_facturas.#{campo} = #{valor_where} "                                                      unless campo == FacturasParams.last_50 || campo == FacturasParams.todas
@@ -1680,6 +1717,7 @@ class CabeceraFactura < ApplicationRecord
 
     if factura
       return set_error_response(res, 'La factura ya no está activa.') unless factura.estado
+      return set_error_response(res, 'El documento de apertura es histórico y no se puede editar.') if factura.es_apertura_auxiliar?
 
       if factura.fiscal_document_locked?
         return set_error_response(res, 'La factura tiene un envío fiscal registrado. Use una nota para corregirla.')
@@ -2035,6 +2073,8 @@ class CabeceraFactura < ApplicationRecord
       res.set_status(HTTP_STATUS_CODE[:not_found])
       return res
     end
+
+    return set_error_response(res, 'Un documento de apertura no se puede convertir a viaje.') if factura.es_apertura_auxiliar?
 
     unless factura.estado
       res.add_msg('Solo se pueden convertir facturas activas.')
@@ -2535,14 +2575,28 @@ class CabeceraFactura < ApplicationRecord
         res.set_status(HTTP_STATUS_CODE[:conflict])
         raise ActiveRecord::Rollback
       end
-      newBalance                          = factura_a_pagar['balance'] - recibo['deposito']
-      is_pago_total                       = is_pago_total ? is_pago_total : newBalance < 1 || recibo['deposito'] == factura_a_pagar['balance']
+      if factura_a_pagar.es_apertura_auxiliar?
+        monto = BigDecimal(recibo['deposito'].to_s).round(6)
+        newBalance = factura_a_pagar.balance.to_d.round(6) - monto
+        unless monto.positive? && newBalance >= 0
+          res.add_msg('El cobro supera el saldo de apertura o no es válido.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          raise ActiveRecord::Rollback
+        end
+        is_pago_total = newBalance.zero?
+      else
+        newBalance = factura_a_pagar['balance'] - recibo['deposito']
+        is_pago_total = is_pago_total ? is_pago_total : newBalance < 1 || recibo['deposito'] == factura_a_pagar['balance']
+      end
 
-      factura_a_pagar.balance             = newBalance >= 1 ? newBalance : 0
+      factura_a_pagar.balance             = factura_a_pagar.es_apertura_auxiliar? ? newBalance : (newBalance >= 1 ? newBalance : 0)
       factura_a_pagar.pagada              = true           if is_pago_total
       factura_a_pagar.fecha_completada    = DateTime.now   if is_pago_total
 
-      unless factura_a_pagar.save!
+      if factura_a_pagar.es_apertura_auxiliar?
+        factura_a_pagar.actualizar_saldo_apertura_auxiliar!(balance: [newBalance, 0].max, pagada: !!is_pago_total,
+          fecha_completada: is_pago_total ? DateTime.now : nil)
+      elsif !factura_a_pagar.save!
         res.add_msgs(factura_a_pagar.errors.to_a)
         res.set_status(HTTP_STATUS_CODE[:conflict])
       end
@@ -2668,6 +2722,8 @@ class CabeceraFactura < ApplicationRecord
 
         if !documento.estado
           error_messages << 'El documento ya está anulado.'
+        elsif documento.es_apertura_auxiliar?
+          error_messages << 'Los documentos de apertura no se anulan ni eliminan; revierta su liquidación cuando corresponda.'
         elsif !action_allowed
           error_messages << 'La acción no está permitida para este tipo de documento.'
         elsif fiscal_reference || pending_notes ||
@@ -2784,6 +2840,7 @@ class CabeceraFactura < ApplicationRecord
   def self.agregar_nota_a_cabecera_factura(factura_aplicada, nota)
     res                 = Response.new
     factura             = CabeceraFactura.find_by_id(factura_aplicada[:cabecera_factura_id])
+    return set_error_response(res, 'El documento de apertura no admite notas de factura.') if factura&.es_apertura_auxiliar?
     dias_de_creada      = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
     operador            = nota.tipo_nota == TiposNotas.credito ? '-' : '+'
 
@@ -2874,6 +2931,7 @@ class CabeceraFactura < ApplicationRecord
   # =====================================================================================================================
 
   def self.encf_remplace(current_factura)
+    return Response.new(nil, HTTP_STATUS_CODE[:conflict], nil, ['El documento de apertura no admite reemplazo fiscal.']) if current_factura.es_apertura_auxiliar?
     return Response.new(nil, HTTP_STATUS_CODE[:bad_request], nil, ['Solo se pueden reemplazar facturas de venta']) if current_factura.tipo != 'venta'
 
     res = Response.new
