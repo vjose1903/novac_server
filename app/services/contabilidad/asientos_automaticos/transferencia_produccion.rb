@@ -29,9 +29,17 @@ module Contabilidad
             validar_movimiento!(fila, produccion, ingrediente, direccion: 'salida')
             [ingrediente, fila]
           end
-          montos_credito = distribuir_redondeo_asiento!(movimiento, componentes)
+          if !detalle.costo_conversion_funcional.nil?
+            ([movimiento] + componentes.map(&:last)).each do |fila|
+              unless fila.valor_funcional.to_d == normalizar_monto_asiento(fila.valor_funcional)
+                raise ReglaIncompletaError, ['El WAC de producción no cabe exactamente en la precisión del mayor.']
+              end
+            end
+          end
+          monto_materiales = componentes.sum { |_ingrediente, fila| fila.valor_funcional.to_d }
+          montos_credito = distribuir_redondeo_asiento!(monto_materiales, componentes)
           importes_por_detalle["DetalleProduccion:#{detalle.id}"] = {
-            wac_producto_terminado: normalizar_monto_asiento(movimiento.valor_funcional),
+            wac_producto_terminado: normalizar_monto_asiento(monto_materiales),
             wac_ingrediente: BigDecimal('0')
           }
           componentes.each_with_index do |(ingrediente, _fila), index|
@@ -60,11 +68,18 @@ module Contabilidad
           contexto: { detalles: detalles },
           conversion_factor: BigDecimal('1')
         )
-        Persistidor.new.procesar(
+        resultado = Persistidor.new.procesar(
           propuesta: propuesta,
           usuario_creador_id: actor.id,
           comentario: "Transferencia de inventario por producción ##{produccion.numero}"
         )
+        detalles_productos.each do |detalle|
+          conversion = (detalle.costo_conversion_funcional || 0).to_d
+          desperdicio = detalle.tratamiento_desperdicio == 'gasto' ? detalle.ingredientes_produccion.sum(:valor_desperdicio_funcional).to_d : 0.to_d
+          contabilizar_componente!(detalle, conversion, 'produccion_conversion', fecha, actor) if conversion.positive?
+          contabilizar_componente!(detalle, desperdicio, 'produccion_desperdicio', fecha, actor) if desperdicio.positive?
+        end
+        resultado
       rescue PeriodoFiscal::PeriodoCerradoError, ErrorPersistencia, ActiveRecord::RecordInvalid => error
         mensaje = error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message
         raise ReglaIncompletaError, [mensaje]
@@ -82,7 +97,26 @@ module Contabilidad
         )
 
         evento = eventos.first
+        reversar_evento!(evento, reversion, actor, EVENTO_REVERSA_KEY)
+        reversion.produccion.detalles_produccion.order(:id).each do |detalle|
+          %w[produccion_conversion produccion_desperdicio].each do |key|
+            componentes = ContabilizacionAutomatica.where(evento_key: key, origen_type: detalle.class.name,
+              origen_id: detalle.id, revision: 1, estado: 'procesada').lock.to_a
+            raise ReglaIncompletaError, ['Hay múltiples asientos de un componente de producción.'] if componentes.size > 1
+            esperado = key == 'produccion_conversion' ? (detalle.costo_conversion_funcional || 0).to_d :
+              (detalle.tratamiento_desperdicio == 'gasto' ? detalle.ingredientes_produccion.sum(:valor_desperdicio_funcional).to_d : 0.to_d)
+            raise ReglaIncompletaError, ['Falta el asiento histórico de un componente de producción.'] if esperado.positive? && componentes.empty?
+            reversar_evento!(componentes.first, reversion, actor, "#{key}_reversion") if componentes.one?
+          end
+        end
+      end
+
+      private
+
+      def reversar_evento!(evento, reversion, actor, evento_reversa_key)
         asiento_original = evento.cabeza_asiento_contable
+        origen_type = evento_reversa_key == EVENTO_REVERSA_KEY ? 'ReversionProduccion' : 'DetalleProduccion'
+        origen_id = evento_reversa_key == EVENTO_REVERSA_KEY ? reversion.id : evento.origen_id
         unless evento.procesada_historicamente? && asiento_original&.persisted? && asiento_original.estado && asiento_original.is_validated
           raise ReglaIncompletaError, ['El asiento histórico de producción no está activo y validado; no se puede revertir con seguridad.']
         end
@@ -95,7 +129,7 @@ module Contabilidad
           raise ReglaIncompletaError, ['No se encuentra activa una de las cuentas históricas de producción; la reversa contable queda bloqueada.'] unless cuenta && control
           {
             orden: index + 1,
-            concepto: "Reversa transferencia producción: #{original.concepto}"[0, 255],
+            concepto: "Reversa transferencia producción: #{asiento_original.comentario}"[0, 255],
             cuenta_contable_auxiliar_id: cuenta.id,
             cuenta_contable_control_id: control.id,
             valor_debito: original.valor_credito,
@@ -104,15 +138,15 @@ module Contabilidad
             rol_contable: original.rol_contable,
             tercero_type: original.tercero_type,
             tercero_id: original.tercero_id,
-            origen_type: 'ReversionProduccion',
-            origen_id: reversion.id,
+            origen_type: origen_type,
+            origen_id: origen_id,
             origen_detalle_type: original.origen_detalle_type,
             origen_detalle_id: original.origen_detalle_id,
             entidad_type: original.entidad_type,
             entidad_id: original.entidad_id
           }
         end
-        identidad = { evento_key: EVENTO_REVERSA_KEY, origen_type: 'ReversionProduccion', origen_id: reversion.id, revision: 1 }
+        identidad = { evento_key: evento_reversa_key, origen_type: origen_type, origen_id: origen_id, revision: 1 }
         propuesta = identidad.merge(
           plantilla_key: evento.plantilla_key,
           plantilla_version: evento.plantilla_version,
@@ -133,8 +167,6 @@ module Contabilidad
         raise ReglaIncompletaError, [mensaje]
       end
 
-      private
-
       def validar_movimiento!(movimiento, produccion, detalle, direccion:)
         valido = movimiento&.persisted? && movimiento.origen_type == Produccion.name && movimiento.origen_id == produccion.id &&
           movimiento.origen_detalle_type == detalle.class.name && movimiento.origen_detalle_id == detalle.id &&
@@ -143,12 +175,12 @@ module Contabilidad
         raise ReglaIncompletaError, ['No se pudo demostrar el origen WAC de cada producto e ingrediente de producción.'] unless valido
       end
 
-      def distribuir_redondeo_asiento!(movimiento_terminado, componentes)
+      def distribuir_redondeo_asiento!(total_materiales, componentes)
         raise ReglaIncompletaError, ['El producto terminado no tiene importe WAC suficiente para contabilizar a seis decimales.'] if
-          normalizar_monto_asiento(movimiento_terminado.valor_funcional).zero?
+          normalizar_monto_asiento(total_materiales).zero?
         raise ReglaIncompletaError, ['La producción no tiene componentes WAC para distribuir el importe del asiento.'] if componentes.empty?
 
-        total_debito = normalizar_monto_asiento(movimiento_terminado.valor_funcional)
+        total_debito = normalizar_monto_asiento(total_materiales)
         montos = componentes.map { |_detalle, fila| normalizar_monto_asiento(fila.valor_funcional) }
         residuo = total_debito - montos.sum(BigDecimal('0'))
         tolerancia = UNIDAD_REDONDEO_ASIENTO * BigDecimal((componentes.length + 1).to_s) / 2
@@ -163,6 +195,18 @@ module Contabilidad
           raise ReglaIncompletaError, ['La distribución del redondeo produciría un crédito negativo para un ingrediente.']
         end
         montos
+      end
+
+      def contabilizar_componente!(detalle, importe, evento, fecha, actor)
+        unless importe == normalizar_monto_asiento(importe)
+          raise ReglaIncompletaError, ['El costo de conversión o desperdicio no cabe exactamente en la precisión del mayor.']
+        end
+        plantillas = PlantillaAsientoAutomatico.vigente(evento, fecha).limit(2).to_a
+        raise ReglaIncompletaError, ["Configure una única plantilla publicada y vigente para #{evento}."] unless plantillas.one?
+        propuesta = Generador.new.proponer(plantilla: plantillas.first, fecha: fecha, evento_key: evento,
+          origen_type: detalle.class.name, origen_id: detalle.id, revision: 1,
+          importes: { valor_funcional: importe }, contexto: { entidad: detalle.articulo })
+        Persistidor.new.procesar(propuesta: propuesta, usuario_creador_id: actor.id, comentario: "#{evento} producción ##{detalle.produccion_id}")
       end
 
       def normalizar_monto_asiento(valor)

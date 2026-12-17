@@ -23,13 +23,26 @@ module Inventario
           actor: actor,
           request_key: "produccion:#{produccion.id}:detalle:#{detalle.id}:ingrediente:#{ingrediente.id}"
         ).movimiento
+        desperdicio = (ingrediente.cantidad_desperdicio || 0).to_d
+        valor_desperdicio = if desperdicio == movimiento.cantidad_base.to_d
+          movimiento.valor_funcional.to_d
+        else
+          (movimiento.valor_funcional.to_d * desperdicio / movimiento.cantidad_base.to_d).round(8, BigDecimal::ROUND_HALF_UP)
+        end
+        ingrediente.registrar_valor_desperdicio!(valor_desperdicio) unless ingrediente.cantidad_desperdicio.nil?
         total_componentes += movimiento.valor_funcional.to_d
         movimiento
       end
       raise Error, 'La producción no conserva ingredientes valorizables.' if movimientos_ingredientes.empty? || !total_componentes.positive?
 
+      desperdicio = detalle.ingredientes_produccion.sum { |i| (i.valor_desperdicio_funcional || 0).to_d }
+      costo_conversion = (detalle.costo_conversion_funcional || 0).to_d
+      total_terminado = total_componentes + costo_conversion
+      total_terminado -= desperdicio if detalle.tratamiento_desperdicio == 'gasto'
+      raise Error, 'El producto terminado debe conservar un costo valorizable positivo.' unless total_terminado.positive?
+
       cantidad_terminada = BigDecimal(detalle.cantidad_en_unidades.to_s)
-      costo_unitario = (total_componentes / cantidad_terminada).round(LedgerValorizado::DECIMALES_COSTO_MOVIMIENTO, BigDecimal::ROUND_HALF_UP)
+      costo_unitario = (total_terminado / cantidad_terminada).round(LedgerValorizado::DECIMALES_COSTO_MOVIMIENTO, BigDecimal::ROUND_HALF_UP)
       movimiento_terminado = LedgerValorizado.registrar!(
         articulo: detalle.articulo,
         origen: produccion,
@@ -39,6 +52,7 @@ module Inventario
         fecha_efectiva: fecha,
         cantidad_base: cantidad_terminada,
         costo_unitario_funcional: costo_unitario,
+        valor_funcional_snapshot: Inventario::CapacidadesProduccion.habilitada? ? total_terminado : nil,
         actor: actor,
         request_key: "produccion:#{produccion.id}:detalle:#{detalle.id}:terminado"
       ).movimiento

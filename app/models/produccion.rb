@@ -85,6 +85,9 @@ class Produccion < ApplicationRecord
         movimientos_por_detalle = {}
         detalles_payload.each do |payload|
           detalle = DetalleProduccion.build_with_ingredients!(payload, produccion)
+          if Inventario::CapacidadesProduccion.habilitada? && (detalle.costo_conversion_funcional.nil? || detalle.tratamiento_desperdicio.blank?)
+            raise ProductionStockError, 'Indique el costo de conversión y el tratamiento del desperdicio para cada producto.'
+          end
           movimientos_por_detalle["DetalleProduccion:#{detalle.id}"] = detalle.apply_inventory_movements!
         end
         Contabilidad::AsientosAutomaticos::TransferenciaProduccion.new.procesar!(
@@ -410,10 +413,10 @@ class Produccion < ApplicationRecord
 
   def self.articulos_de_payload(payloads)
     payloads.flat_map do |payload|
-      payload = payload.with_indifferent_access
+      payload = (payload.respond_to?(:to_unsafe_h) ? payload.to_unsafe_h : payload).with_indifferent_access
       ingredientes = payload[:ingredientes].is_a?(Array) ? payload[:ingredientes] : []
       [payload[:articulo_id], *ingredientes.map do |item|
-        item = item.with_indifferent_access
+        item = (item.respond_to?(:to_unsafe_h) ? item.to_unsafe_h : item).with_indifferent_access
         nested = item[:articulo_combo]
         item[:articulo_combo_id] || (nested.respond_to?(:key?) ? nested[:id] || nested['id'] : nil)
       end]

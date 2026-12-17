@@ -55,6 +55,18 @@ module Inventario
             asignacion.cantidad_base.to_d == cantidad && asignacion.costo_unitario_wac_snapshot.to_d == costo &&
             asignacion.valor_wac_snapshot.to_d == valor_funcional_snapshot.to_d && valor_funcional_snapshot.to_d.positive?
           validar_precision!(valor_funcional_snapshot, DECIMALES_VALOR, DIGITOS_ENTEROS_VALOR, 'El valor WAC asignado')
+        elsif tipo == 'transferencia_produccion' && direccion == 'entrada' && valor_funcional_snapshot.present?
+          detalle = origen_detalle
+          ingredientes = detalle.is_a?(DetalleProduccion) ? detalle.ingredientes_produccion.to_a : []
+          movimientos = ingredientes.map do |i|
+            MovimientoInventarioValorizado.find_by(origen_type: 'Produccion', origen_id: origen.id,
+              origen_detalle_type: i.class.name, origen_detalle_id: i.id, tipo: 'transferencia_produccion', direccion: 'salida')
+          end
+          esperado = movimientos.compact.sum { |m| m.valor_funcional.to_d } + (detalle.costo_conversion_funcional || 0).to_d
+          esperado -= ingredientes.sum { |i| (i.valor_desperdicio_funcional || 0).to_d } if detalle.tratamiento_desperdicio == 'gasto'
+          raise Error, 'El valor de producción no coincide con los componentes históricos.' unless
+            ingredientes.any? && movimientos.all? && esperado == valor_funcional_snapshot
+          validar_precision!(valor_funcional_snapshot, DECIMALES_VALOR, DIGITOS_ENTEROS_VALOR, 'El valor terminado')
         end
         if reversa_de && (reversa_de.cantidad_base.to_d != cantidad || reversa_de.costo_unitario_funcional.to_d != costo)
           raise Error, 'Cantidad y costo de la reversa deben coincidir exactamente con el movimiento original.'
@@ -416,6 +428,12 @@ module Inventario
         end
         valor_movimiento = BigDecimal(reversa_de.valor_funcional.to_s)
         costo_movimiento = BigDecimal(reversa_de.costo_unitario_funcional.to_s)
+      elsif tipo == 'transferencia_produccion' && direccion == 'entrada' && valor_funcional_snapshot.present?
+        raise Error, 'La entrada de producción requiere cantidad, costo y valor explícitos.' unless
+          cantidad.positive? && costo&.positive? && valor_funcional_snapshot.positive? &&
+          (cantidad * costo).round(DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP) == valor_funcional_snapshot
+        costo_movimiento = costo
+        valor_movimiento = valor_funcional_snapshot
       elsif %w[reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) ||
           (tipo == 'devolucion_compra' && costo.present? && valor_funcional_snapshot.present?)
         direccion_esperada = %w[reversa_parcial_regularizacion devolucion_compra].include?(tipo) ? 'salida' : 'entrada'
@@ -649,8 +667,8 @@ module Inventario
         tipo != 'reversa_parcial_regularizacion' && reversion_parcial.present?
       raise Error, 'La reversa parcial debe tener un vínculo explícito.' if
         tipo == 'reversa_parcial_regularizacion' && reversion_parcial.blank?
-      raise Error, 'El snapshot de valor solo se admite para reversas parciales, devolución de compra al costo origen o asignaciones regularizadas de NC.' if
-        !%w[reversa_parcial_regularizacion devolucion_compra asignacion_faltante_regularizada].include?(tipo) && valor_snapshot.present?
+      raise Error, 'El snapshot de valor no está permitido para este movimiento.' if
+        !%w[reversa_parcial_regularizacion devolucion_compra asignacion_faltante_regularizada transferencia_produccion].include?(tipo) && valor_snapshot.present?
       raise Error, 'La asignación NC directa solo se permite con el tipo asignacion_faltante_regularizada.' if
         tipo != 'asignacion_faltante_regularizada' && asignacion_nc.present?
       raise Error, 'El tipo asignacion_faltante_regularizada requiere un vínculo explícito a la asignación NC.' if

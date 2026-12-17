@@ -8,6 +8,12 @@ class ProduccionesController < ApplicationController
     return Response.new(params, nil, producciones, nil, {all: true}).send_response self
   end
 
+  def capacidades
+    return render json: { data: nil, msg: ['Inicie sesión.'] }, status: :unauthorized unless current_user
+
+    render json: { data: { costos_habilitados: Inventario::CapacidadesProduccion.habilitada? }, msg: [] }
+  end
+
   # GET /producciones/1
   def show
     return Response.new(params, nil, @produccion, nil, {all: true}).send_response self
@@ -20,7 +26,7 @@ class ProduccionesController < ApplicationController
   end
 
   def revertir
-    Produccion.revertir!(params[:id], params, actor: get_current_user).send_response self
+    Produccion.revertir!(params[:id], params, actor: current_user).send_response self
   end
 
 

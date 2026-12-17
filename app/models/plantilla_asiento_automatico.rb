@@ -303,7 +303,7 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         contrapartida.first.cuenta_contable_id.nil? && diferencias_validas
       errores << 'La plantilla FX requiere banco, contrapartida por valor de origen y líneas opcionales para diferencias realizadas.' unless forma_fx
     end
-    if %w[inventario_ajuste_entrada inventario_ajuste_salida].include?(key)
+    if %w[inventario_ajuste_entrada inventario_ajuste_salida produccion_conversion produccion_desperdicio].include?(key)
       roles_ajuste = lineas.map(&:rol_contable_semantico)
       errores << 'El ajuste requiere exactamente inventario por artículo y una contrapartida fija, por valor funcional.' unless
         roles_ajuste.sort_by(&:to_s) == %w[contrapartida_ajuste inventario] &&

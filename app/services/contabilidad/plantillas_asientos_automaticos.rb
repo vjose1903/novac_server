@@ -108,6 +108,14 @@ module Contabilidad
         descripcion: 'Configure débito a la contrapartida aprobada para mermas o faltantes y crédito al inventario por artículo.'
       },
       {
+        key: 'produccion_conversion', version: 1, nombre: 'Costo de conversión de producción',
+        descripcion: 'Configure débito al inventario terminado y crédito a la cuenta de absorción de costos de conversión.'
+      },
+      {
+        key: 'produccion_desperdicio', version: 1, nombre: 'Desperdicio de producción a gasto',
+        descripcion: 'Configure débito a la cuenta de gasto de desperdicio y crédito al inventario terminado.'
+      },
+      {
         key: 'transferencia_inventario_produccion',
         version: 1,
         nombre: 'Transferencia de inventario por producción',

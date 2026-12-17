@@ -12,6 +12,8 @@ class DetalleProduccionSerializer < ActiveModel::Serializer
             articulo_combo_id: ingrediente.articulo_id,
             articulo_combo: { id: ingrediente.articulo_id },
             cantidad_en_unidades: ingrediente.cantidad_en_unidades,
+            cantidad_desperdicio: ingrediente.cantidad_desperdicio,
+            valor_desperdicio_funcional: ingrediente.valor_desperdicio_funcional,
             medida: ingrediente.medida
           }
         end
@@ -24,7 +26,8 @@ class DetalleProduccionSerializer < ActiveModel::Serializer
   end
 
   def self.default_fields
-    [:id, :produccion_id, :articulo_id, :cantidad, :cantidad_en_unidades, :medida, :articulo, :ingredientes]
+    [:id, :produccion_id, :articulo_id, :cantidad, :cantidad_en_unidades, :medida, :articulo, :ingredientes,
+      :costo_conversion_funcional, :tratamiento_desperdicio]
   end
 
 	

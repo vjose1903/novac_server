@@ -179,6 +179,7 @@ Rails.application.routes.draw do
       post :revertir
     end
     collection do
+      get "capacidades" => "producciones#capacidades"
       get "filtro/:arg"        => "producciones#getProduccionesFiltradas"
     end
   end
