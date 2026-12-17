@@ -149,7 +149,10 @@ module Contabilidad
       desde, hasta = rango_mes(periodo)
       begin
         Inventario::ControlCierreFaltantes.new.verificar!(fecha_corte: hasta)
+        RevaluacionAuxiliaresFx.new.verificar_cierre!(fecha: hasta)
       rescue Inventario::ControlCierreFaltantes::Error => error
+        raise ErrorTransicion, error.message
+      rescue RevaluacionAuxiliaresFx::Error => error
         raise ErrorTransicion, error.message
       end
       conciliacion_abierta = ::ConciliacionBancaria.where(estado: 'abierta')

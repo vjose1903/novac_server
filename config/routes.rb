@@ -426,6 +426,10 @@ Rails.application.routes.draw do
   resources :declaraciones_fiscales, only: [:index, :show, :create] do
     get :exportar, on: :member
   end
+  resources :configuraciones_revaluacion_auxiliares_fx, only: [:index, :create]
+  resources :revaluaciones_auxiliares_fx, only: [:index, :show, :create] do
+    post :revertir, on: :member
+  end
   get "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#index"
   put "clasificaciones_financieras_cuentas" => "clasificaciones_financieras_cuentas#update"
 

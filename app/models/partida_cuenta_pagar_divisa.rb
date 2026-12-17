@@ -3,9 +3,9 @@ require 'bigdecimal'
 class PartidaCuentaPagarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_pagar_divisas'
 
-  EVENTOS = %w[factura apertura pago reversa nota_credito_compra reversa_nota_credito_compra reversa_factura].freeze
+  EVENTOS = %w[factura apertura pago reversa nota_credito_compra reversa_nota_credito_compra reversa_factura revaluacion reversa_revaluacion].freeze
   LADOS = %w[credito debito].freeze
-  FUENTES_TASA = %w[tasa_cambio_por_fecha valor_en_libros reversa apertura].freeze
+  FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual valor_en_libros reversa apertura].freeze
 
   belongs_to :cabecera_factura
   belongs_to :suplidor
@@ -13,6 +13,7 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   belongs_to :tasa_cambio, optional: true
   belongs_to :detalle_asiento_contable, optional: true
   belongs_to :apertura_auxiliar_documento, optional: true
+  belongs_to :linea_revaluacion_auxiliar_fx, optional: true
   belongs_to :pago_factura, optional: true
   belongs_to :pago_factura_detalle, optional: true
   belongs_to :aplicacion_pago_factura_divisa, optional: true
@@ -28,8 +29,9 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   validates :divisa_codigo_snapshot, :idempotency_key, :fecha_operacion, :fecha_tasa, presence: true
   validates :idempotency_key, uniqueness: true
   validates :revision, numericality: { only_integer: true, greater_than: 0 }
-  validates :importe_divisa, :tasa_aplicada, :importe_funcional,
-    numericality: { greater_than: 0 }
+  validates :tasa_aplicada, :importe_funcional, numericality: { greater_than: 0 }
+  validates :importe_divisa, numericality: { greater_than: 0 }, unless: :revaluacion_fx?
+  validates :importe_divisa, numericality: { equal_to: 0 }, if: :revaluacion_fx?
 
   validate :atributos_segun_evento
   validate :revision_unica_para_fuente
@@ -41,6 +43,8 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   validate :snapshot_nota_credito_compra_coincide, if: -> { evento == 'nota_credito_compra' }
   validate :snapshot_reversa_nota_credito_coincide, if: -> { evento == 'reversa_nota_credito_compra' }
   validate :snapshot_reversa_factura_coincide, if: -> { evento == 'reversa_factura' }
+  validate :snapshot_revaluacion_coincide, if: :revaluacion_fx?
+  validate :proteger_revaluacion_pendiente, unless: :revaluacion_fx?
   validate :bloquear_escritura_pago_fx, if: -> { %w[pago reversa].include?(evento) }
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
@@ -51,6 +55,24 @@ class PartidaCuentaPagarDivisa < ApplicationRecord
   end
 
   private
+
+  def revaluacion_fx?
+    %w[revaluacion reversa_revaluacion].include?(evento)
+  end
+
+  def snapshot_revaluacion_coincide
+    Contabilidad::RevaluacionAuxiliaresFx.validar_partida!(self, 'cxp')
+  rescue Contabilidad::RevaluacionAuxiliaresFx::Error => error
+    errors.add(:base, error.message)
+  end
+
+  def proteger_revaluacion_pendiente
+    return unless new_record? && cabecera_factura_id && fecha_operacion
+
+    Contabilidad::RevaluacionAuxiliaresFx.verificar_reversa_pendiente!('cxp', cabecera_factura_id, fecha_operacion)
+  rescue Contabilidad::RevaluacionAuxiliaresFx::Error => error
+    errors.add(:base, error.message)
+  end
 
   def apertura_valida?
     doc = apertura_auxiliar_documento

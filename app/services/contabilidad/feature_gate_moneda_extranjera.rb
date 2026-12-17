@@ -39,6 +39,8 @@ module Contabilidad
         PARTIDAS_CXC_COBROS_FX_HABILITADAS
       when 'reversa'
         reversa_recibo_fx_valida?(partida)
+      when 'revaluacion', 'reversa_revaluacion'
+        Contabilidad::RevaluacionAuxiliaresFx.habilitada?
       else
         PARTIDAS_CXC_FX_HABILITADAS
       end

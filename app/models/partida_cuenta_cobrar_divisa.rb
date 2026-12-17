@@ -1,7 +1,7 @@
 class PartidaCuentaCobrarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_cobrar_divisas'
 
-  EVENTOS = %w[factura apertura cobro nota_credito revaluacion reversa].freeze
+  EVENTOS = %w[factura apertura cobro nota_credito revaluacion reversa_revaluacion reversa].freeze
   LADOS = %w[debito credito].freeze
   FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual valor_en_libros reversa apertura].freeze
 
@@ -13,6 +13,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   belongs_to :detalle_asiento_contable, optional: true
   belongs_to :partida_origen, class_name: 'PartidaCuentaCobrarDivisa', optional: true
   belongs_to :apertura_auxiliar_documento, optional: true
+  belongs_to :linea_revaluacion_auxiliar_fx, optional: true
   has_one :aplicacion_recibo_divisa, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
   belongs_to :origen, polymorphic: true
   belongs_to :origen_detalle, polymorphic: true, optional: true
@@ -26,13 +27,16 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
     numericality: { only_integer: true, greater_than: 0 }
   validates :revision, numericality: { only_integer: true, greater_than: 0 }, uniqueness: { scope: %i[cabecera_factura_id evento] }
   validates :fecha_operacion, :fecha_tasa, presence: true
-  validates :importe_divisa, :tasa_aplicada, :importe_funcional,
-    numericality: { greater_than: 0 }
+  validates :tasa_aplicada, :importe_funcional, numericality: { greater_than: 0 }
+  validates :importe_divisa, numericality: { greater_than: 0 }, unless: :revaluacion_fx?
+  validates :importe_divisa, numericality: { equal_to: 0 }, if: :revaluacion_fx?
 
   validate :calculo_funcional_coincide
   validate :snapshot_factura_coincide, if: -> { evento == 'factura' }
   validate :snapshot_apertura_coincide, if: -> { evento == 'apertura' }
   validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
+  validate :snapshot_revaluacion_coincide, if: :revaluacion_fx?
+  validate :proteger_revaluacion_pendiente, unless: :revaluacion_fx?
   validate :version_configuracion_coincide
   validate :escritura_fx_permanence_bloqueada
   before_update :rechazar_mutacion
@@ -51,6 +55,24 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   end
 
   private
+
+  def revaluacion_fx?
+    %w[revaluacion reversa_revaluacion].include?(evento)
+  end
+
+  def snapshot_revaluacion_coincide
+    Contabilidad::RevaluacionAuxiliaresFx.validar_partida!(self, 'cxc')
+  rescue Contabilidad::RevaluacionAuxiliaresFx::Error => error
+    errors.add(:base, error.message)
+  end
+
+  def proteger_revaluacion_pendiente
+    return unless new_record? && cabecera_factura_id && fecha_operacion
+
+    Contabilidad::RevaluacionAuxiliaresFx.verificar_reversa_pendiente!('cxc', cabecera_factura_id, fecha_operacion)
+  rescue Contabilidad::RevaluacionAuxiliaresFx::Error => error
+    errors.add(:base, error.message)
+  end
 
   def apertura_valida?
     doc = apertura_auxiliar_documento
@@ -71,7 +93,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
 
     # A reversal copies the exact historical book-value snapshot. Its rounded
     # carrying rate is not a new conversion rate and may not multiply back exactly.
-    return if evento == 'reversa' && fuente_tasa == 'reversa'
+    return if revaluacion_fx? || (evento == 'reversa' && fuente_tasa == 'reversa')
 
     if evento == 'cobro' && fuente_tasa == 'valor_en_libros'
       carrying = (BigDecimal(importe_funcional.to_s) / BigDecimal(importe_divisa.to_s)).round(10, BigDecimal::ROUND_HALF_UP)
