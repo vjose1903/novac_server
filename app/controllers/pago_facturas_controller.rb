@@ -1,5 +1,5 @@
 class PagoFacturasController < ApplicationController
-  before_action :authorize_contable_payment!, only: %i[create create_fx revertir_fx revertir_apertura estado_fx]
+  before_action :authorize_contable_payment!, only: %i[create create_fx update crear_actualizar_pago revertir_fx revertir_apertura revertir_contable estado_fx]
   before_action :set_pago_factura, only: [:show, :destroy]
 
 
@@ -20,6 +20,10 @@ class PagoFacturasController < ApplicationController
   end
 
   def crear_actualizar_pago
+    if system_has_contabilidad == true
+      return render json: { data: nil, msg: ['Los pagos contables se corrigen mediante una reversa autorizada y un nuevo pago.'] }, status: :conflict
+    end
+
     parametros = params
     parametros["id"] = params["id"] if params["id"]
 
@@ -69,18 +73,34 @@ class PagoFacturasController < ApplicationController
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 
+  def revertir_contable
+    return render json: { data: nil, msg: ['La reversa requiere contabilidad activa.'] }, status: :conflict unless system_has_contabilidad == true
+    reversa = Contabilidad::ReversionPagoContable.new.revertir!(pago_id: params[:id], fecha_efectiva: params[:fecha_efectiva],
+      motivo: params[:motivo], request_key: params[:request_key], actor: current_user)
+    render json: { data: { id: reversa.id }, msg: ['Pago revertido correctamente.'] }
+  rescue Contabilidad::ReversionPagoContable::Error => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
   # PATCH/PUT /pago_facturas/1
   def update
     crear_actualizar_pago
   end
 
 	def revertirPagos
+    if system_has_contabilidad == true
+      return render json: { data: nil, msg: ['Los pagos contables se revierten mediante el flujo autorizado de compensación.'] }, status: :conflict
+    end
     resultado = PagoFactura.revertirPago(params)
     resultado.send_response self
   end
 
   # DELETE /pago_facturas/1
   def destroy
+    if system_has_contabilidad == true
+      return render json: { data: nil, msg: ['Los pagos contables no se eliminan; utilice el flujo de reversa autorizado.'] }, status: :conflict
+    end
+
     resultado = borrar_entidad(@pago_factura)
     resultado.send_response self
   end
@@ -92,7 +112,7 @@ class PagoFacturasController < ApplicationController
         render json: { data: nil, msg: ['Para registrar un pago contable debe iniciar sesión.'] }, status: :unauthorized
         return
       end
-      accion_requerida = %w[revertir_fx revertir_apertura].include?(action_name) ? 'revertir_pago' : 'create'
+      accion_requerida = %w[revertir_fx revertir_apertura revertir_contable].include?(action_name) ? 'revertir_pago' : 'create'
       autorizado = current_user.roles_permisos_acciones
         .joins(permiso_accion: %i[permiso accion])
         .where(permisos: { descripcion: 'pagos_compras' }, acciones: { descripcion: accion_requerida })

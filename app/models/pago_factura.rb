@@ -11,6 +11,7 @@ class PagoFactura < ApplicationRecord
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_one :cheque, dependent: :restrict_with_error
   has_one :reversion_pago_apertura, dependent: :restrict_with_error
+  has_one :reversion_pago_contable, dependent: :restrict_with_error
   has_one :contabilizacion_automatica_procesada,
     -> { where(evento_key: 'pago_suplidor_cheque', origen_type: 'PagoFactura', estado: 'procesada') },
     class_name: 'ContabilizacionAutomatica', foreign_key: :origen_id
@@ -20,6 +21,14 @@ class PagoFactura < ApplicationRecord
 
   def marcar_revertido_apertura!
     raise ArgumentError, 'Falta la reversa registrada.' unless ReversionPagoApertura.exists?(pago_factura_id: id)
+    @revirtiendo_apertura = true
+    update!(estado: false)
+  ensure
+    @revirtiendo_apertura = false
+  end
+
+  def marcar_revertido_contable!
+    raise ArgumentError, 'Falta la reversa registrada.' unless ReversionPagoContable.exists?(pago_factura_id: id)
     @revirtiendo_apertura = true
     update!(estado: false)
   ensure
@@ -39,6 +48,8 @@ class PagoFactura < ApplicationRecord
       {tenders_pago_factura_divisas: [:divisa, :tasa_cambio, :configuracion_moneda_extranjera, :cuenta_bancaria, :cuenta_contable, :detalle_asiento_contable]},
       :reversion_pago_factura_divisa,
       :reversion_pago_apertura,
+      :reversion_pago_contable,
+      :contabilizacion_automatica_procesada,
     ]
     return includes
   end

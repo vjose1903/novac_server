@@ -23,6 +23,14 @@ class Cheque < ApplicationRecord
     @revirtiendo_apertura = false
   end
 
+  def anular_por_reversion_contable!(actor, fecha)
+    raise ArgumentError, 'Falta la reversa registrada del pago.' unless ReversionPagoContable.exists?(pago_factura_id: pago_factura_id)
+    @revirtiendo_apertura = true
+    update!(estado: STATUS.delete, user_anulador_id: actor.id, fecha_anulacion: fecha)
+  ensure
+    @revirtiendo_apertura = false
+  end
+
   def self.models_includes
     includes = [
       :user_creador,
