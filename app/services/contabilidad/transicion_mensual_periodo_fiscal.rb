@@ -52,6 +52,7 @@ module Contabilidad
           periodo_fiscal: periodo,
           detalle_periodo_fiscal: detalle,
           actor: @actor,
+          mes: @mes,
           accion: @accion,
           estado_anterior: estado_anterior,
           estado_nuevo: estado_nuevo,
@@ -66,7 +67,9 @@ module Contabilidad
           estado_anterior: estado_anterior,
           estado_nuevo: estado_nuevo,
           is_open: periodo.is_open,
-          transicion_id: transicion.id
+          transicion_id: transicion.id,
+          declaraciones_fiscales_a_revisar: @accion == 'reopen_month' ?
+            DeclaracionFiscal.where(periodo_fiscal_id: periodo.id, mes: @mes).pluck(:id) : []
         })
         resultado.add_msg('La transición mensual se realizó correctamente.')
       end
@@ -166,6 +169,15 @@ module Contabilidad
       if eventos_pendientes
         raise ErrorTransicion, 'No se puede cerrar el mes: hay contabilizaciones automáticas pendientes, en proceso o fallidas.'
       end
+
+      if ConfiguracionFiscal.vigente(desde)
+        fiscal = Fiscal::Conciliacion.new.call(periodo_fiscal_id: periodo.id, mes: @mes)
+        if fiscal['errores'].any?
+          raise ErrorTransicion, "No se puede cerrar el mes: #{fiscal['errores'].join(' ')}"
+        end
+      end
+    rescue Fiscal::Error => error
+      raise ErrorTransicion, error.message
     end
 
     def reabrir!(periodo, detalle, estado_actual)
