@@ -53,6 +53,11 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
 
   def rol_contable_semantico(evento_key = plantilla_asiento_automatico&.key)
     evento = evento_key.to_s
+    if %w[inventario_ajuste_entrada inventario_ajuste_salida].include?(evento) &&
+        ambito == 'documento' && importe_key == 'valor_funcional'
+      return 'inventario' if selector_tipo == 'entidad_configurada' && selector_entidad == 'articulo' && selector_key == 'inventario'
+      return 'contrapartida_ajuste' if selector_tipo == 'cuenta_fija'
+    end
     if evento == 'revaluacion_bancaria_fx' && selector_tipo == 'cuenta_bancaria' && selector_key.to_s == 'banco_revaluacion_fx'
       return importe_key == 'ganancia_revaluacion_fx' ? 'banco_ganancia_revaluacion_fx' : 'banco_perdida_revaluacion_fx'
     end
@@ -189,7 +194,10 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     rol = rol_contable_semantico
     return nil unless rol
 
-    lado_esperado = if plantilla_asiento_automatico&.key == 'transferencia_inventario_produccion'
+    lado_esperado = if %w[inventario_ajuste_entrada inventario_ajuste_salida].include?(plantilla_asiento_automatico&.key)
+      inventario_entrada = plantilla_asiento_automatico.key == 'inventario_ajuste_entrada'
+      rol == 'inventario' ? (inventario_entrada ? 'debito' : 'credito') : (inventario_entrada ? 'credito' : 'debito')
+    elsif plantilla_asiento_automatico&.key == 'transferencia_inventario_produccion'
       { 'inventario_terminado' => 'debito', 'inventario_ingrediente' => 'credito' }.fetch(rol)
     elsif plantilla_asiento_automatico&.key == 'nota_credito_venta'
       {

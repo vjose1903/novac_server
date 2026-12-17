@@ -58,7 +58,7 @@ module Inventario
         next if cantidad.zero? && request_key.blank? && reversa_de.nil?
         validar_entrada_post_apertura!(
           articulo: articulo, movimiento: movimiento, operador: operador, origen: origen,
-          detalle_origen: detalle_origen, evento: evento, reversa_de: reversa_de,
+          detalle_origen: detalle_origen, evento: evento, reversa_de: reversa_de, fecha_movimiento: fecha_movimiento,
           reversion_parcial: reversion_asignacion_regularizacion_faltante,
           asignacion_nc: asignacion_faltante_nota_credito
         )
@@ -116,7 +116,7 @@ module Inventario
         cantidad = delta.abs
         validar_entrada_post_apertura!(
           articulo: articulo_bloqueado, movimiento: {}, operador: operador, origen: origen,
-          detalle_origen: detalle_origen, evento: evento, reversa_de: nil
+          detalle_origen: detalle_origen, evento: evento, reversa_de: nil, fecha_movimiento: fecha_movimiento
         )
         movimiento = {
           'articulo_id' => articulo_bloqueado.id,
@@ -199,12 +199,25 @@ module Inventario
       articulo.nombre != 'Transporte' && articulo.tipo_articulo.tipo != TipoArticuloType.servicio
     end
 
-    def self.validar_entrada_post_apertura!(articulo:, movimiento:, operador:, origen:, detalle_origen:, evento:, reversa_de:,
+    def self.validar_entrada_post_apertura!(articulo:, movimiento:, operador:, origen:, detalle_origen:, evento:, reversa_de:, fecha_movimiento:,
       reversion_parcial: nil, asignacion_nc: nil)
       apertura = AperturaInventario.find_by(estado: 'aprobada')
       return unless apertura&.aprobada_at && articulo.created_at && articulo.created_at > apertura.aprobada_at
 
       if reversa_de.present?
+        if origen.is_a?(AjusteInventario) && evento == 'reversa_ajuste_inventario'
+          original_wac = MovimientoInventarioValorizado.find_by(
+            origen: origen, articulo_id: articulo.id, tipo: 'ajuste_inventario'
+          )
+          consistente = detalle_origen == origen && origen.reversion.present? &&
+            reversa_de.origen == origen && reversa_de.articulo_id == articulo.id &&
+            reversa_de.evento == 'ajuste_inventario' &&
+            reversa_de.cantidad_en_unidades.to_d == movimiento['cantidad_en_unidades'].to_d &&
+            OperadoresMovimiento.return_operador(reversa_de.accion) != operador &&
+            original_wac&.reverso&.tipo == 'reversa' && fecha_movimiento.to_date >= reversa_de.fecha_efectiva.to_date
+          raise Error, 'La reversa física no coincide con el ajuste valorizado.' unless consistente
+          return
+        end
         reversa_de_compra_valorizada = reversa_de.evento == 'factura_entrada' &&
           OperadoresMovimiento.return_operador(reversa_de.accion) == '+' &&
           MovimientoInventarioValorizado.where(
@@ -269,6 +282,12 @@ module Inventario
       end
 
       detalle = detalle_origen || (movimiento if movimiento.respond_to?(:persisted?))
+      ajuste_ordinario = evento == 'ajuste_inventario' && origen.is_a?(AjusteInventario) &&
+        origen.estado == 'aprobada' && origen.articulo_id == articulo.id && detalle == origen &&
+        operador == (origen.diferencia.positive? ? '+' : '-') &&
+        movimiento['cantidad_en_unidades'].to_d == origen.diferencia.abs &&
+        MovimientoInventarioValorizado.exists?(origen: origen, articulo_id: articulo.id, tipo: 'ajuste_inventario')
+      return if ajuste_ordinario
       compra_inicial = operador == '+' && evento == 'factura_entrada' && origen.is_a?(CabeceraFactura) &&
         origen.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
         detalle.is_a?(DetalleFactura) && detalle.cabecera_factura_id == origen.id && detalle.articulo_id == articulo.id
@@ -277,7 +296,7 @@ module Inventario
         Thread.current[AsignacionRegularizacionFaltante::CONTEXTO_OPERATIVO_KEY] == true &&
         origen.is_a?(CabeceraFactura) && origen.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
         detalle.is_a?(DetalleFactura) && detalle.cabecera_factura_id == origen.id && detalle.articulo_id == articulo.id &&
-        FuenteAsientoInventarioCompra.exists?(cabecera_factura_id: origen.id, detalle_factura_id: detalle.id, articulo_id: articulo.id)
+        ::FuenteAsientoInventarioCompra.exists?(cabecera_factura_id: origen.id, detalle_factura_id: detalle.id, articulo_id: articulo.id)
       ajuste_inicial = operador == '+' && evento == 'ajuste_existencia_inicial' &&
         origen.is_a?(AjusteExistenciaInicial) && origen.estado == 'aprobada' &&
         origen.articulo_id == articulo.id && detalle.is_a?(AjusteExistenciaInicial) && detalle.id == origen.id

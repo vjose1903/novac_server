@@ -122,6 +122,12 @@ Rails.application.routes.draw do
   delete '/ajustes_existencia_iniciales/:id' => 'ajustes_existencia_iniciales#destroy'
   post '/ajustes_existencia_iniciales/:id/approve' => 'ajustes_existencia_iniciales#approve'
   post '/ajustes_existencia_iniciales/:id/reverse' => 'ajustes_existencia_iniciales#reverse'
+  resources :ajustes_inventario, only: %i[index create] do
+    member do
+      post :approve
+      post :reverse
+    end
+  end
 
 
 

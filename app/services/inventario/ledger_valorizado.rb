@@ -10,7 +10,7 @@ module Inventario
     DIGITOS_ENTEROS_CANTIDAD = 18
     DIGITOS_ENTEROS_COSTO = 14
     DIGITOS_ENTEROS_VALOR = 16
-    TIPOS = %w[apertura compra venta ajuste_inicial devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
+    TIPOS = %w[apertura compra venta ajuste_inicial ajuste_inventario devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
 
     class Error < StandardError; end
     Resultado = Struct.new(:movimiento, :saldo, keyword_init: true)
@@ -39,7 +39,7 @@ module Inventario
         else
           decimal_no_negativo(valor_funcional_snapshot, 'El valor WAC snapshot no es válido.')
         end
-        decimales_costo = %w[compra venta devolucion_venta devolucion_compra transferencia_produccion reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) ? DECIMALES_COSTO_MOVIMIENTO : DECIMALES_COSTO
+        decimales_costo = %w[compra venta ajuste_inventario devolucion_venta devolucion_compra transferencia_produccion reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].include?(tipo) ? DECIMALES_COSTO_MOVIMIENTO : DECIMALES_COSTO
         validar_precision!(costo, decimales_costo, DIGITOS_ENTEROS_COSTO, 'El costo unitario funcional') if costo
         if tipo == 'reversa_parcial_regularizacion'
           reversion = reversion_asignacion_regularizacion_faltante
@@ -530,6 +530,11 @@ module Inventario
         consistente = direccion == 'salida' && (factura_normal_o_al_facturar || factura_adelantada_al_conducir) &&
           apertura_detalle.nil? && reversa_de.nil?
         raise Error, 'La identidad del movimiento valorizado de venta no coincide con una línea de factura elegible o conduce al conducir verificable.' unless consistente
+      elsif tipo == 'ajuste_inventario'
+        consistente = origen.is_a?(AjusteInventario) && origen.estado == 'aprobada' &&
+          origen.articulo_id == articulo.id && origen_detalle == origen && apertura_detalle.nil? && reversa_de.nil? &&
+          !origen.diferencia.zero? && direccion == (origen.diferencia.positive? ? 'entrada' : 'salida')
+        raise Error, 'La identidad y dirección del movimiento deben coincidir con el ajuste aprobado.' unless consistente
       elsif tipo == 'ajuste_inicial'
         consistente = direccion == 'entrada' && origen.is_a?(AjusteExistenciaInicial) &&
           origen.estado == 'aprobada' && origen.articulo_id == articulo.id &&
@@ -587,7 +592,7 @@ module Inventario
       elsif tipo == 'regularizacion_faltante'
         fuente = origen.is_a?(CabeceraFactura) && origen.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
           origen_detalle.is_a?(DetalleFactura) && origen_detalle.cabecera_factura_id == origen.id &&
-          origen_detalle.articulo_id == articulo.id && FuenteAsientoInventarioCompra.exists?(
+          origen_detalle.articulo_id == articulo.id && ::FuenteAsientoInventarioCompra.exists?(
             cabecera_factura_id: origen.id, detalle_factura_id: origen_detalle.id,
             articulo_id: articulo.id
           )

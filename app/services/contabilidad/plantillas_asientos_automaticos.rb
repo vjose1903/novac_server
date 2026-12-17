@@ -100,6 +100,14 @@ module Contabilidad
         descripcion: 'Borrador inicial para reconocer la existencia física posterior a la apertura. Configure débito de inventario por artículo y crédito a la cuenta de contrapartida antes de publicar.'
       },
       {
+        key: 'inventario_ajuste_entrada', version: 1, nombre: 'Ajuste de inventario por entrada',
+        descripcion: 'Configure débito al inventario por artículo y crédito a la contrapartida aprobada para sobrantes.'
+      },
+      {
+        key: 'inventario_ajuste_salida', version: 1, nombre: 'Ajuste de inventario por salida',
+        descripcion: 'Configure débito a la contrapartida aprobada para mermas o faltantes y crédito al inventario por artículo.'
+      },
+      {
         key: 'transferencia_inventario_produccion',
         version: 1,
         nombre: 'Transferencia de inventario por producción',

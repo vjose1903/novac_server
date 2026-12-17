@@ -2,7 +2,7 @@ require 'bigdecimal'
 
 class MovimientoInventarioValorizado < ApplicationRecord
   self.table_name = 'movimientos_inventario_valorizados'
-  TIPOS = %w[apertura compra venta ajuste_inicial devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
+  TIPOS = %w[apertura compra venta ajuste_inicial ajuste_inventario devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
 
   belongs_to :articulo
   belongs_to :apertura_inventario_detalle, inverse_of: :movimiento_inventario_valorizado, optional: true
@@ -31,6 +31,7 @@ class MovimientoInventarioValorizado < ApplicationRecord
   validate :validar_identidad_compra, if: -> { tipo == 'compra' }
   validate :validar_identidad_venta, if: -> { tipo == 'venta' }
   validate :validar_identidad_ajuste_inicial, if: -> { tipo == 'ajuste_inicial' }
+  validate :validar_identidad_ajuste_inventario, if: -> { tipo == 'ajuste_inventario' }
   validate :validar_identidad_devolucion_venta, if: -> { tipo == 'devolucion_venta' }
   validate :validar_identidad_devolucion_compra, if: -> { tipo == 'devolucion_compra' }
   validate :validar_identidad_transferencia_produccion, if: -> { tipo == 'transferencia_produccion' }
@@ -48,6 +49,15 @@ class MovimientoInventarioValorizado < ApplicationRecord
   before_destroy :bloquear_mutacion
 
   private
+
+  def validar_identidad_ajuste_inventario
+    ajuste = origen
+    consistente = ajuste.is_a?(AjusteInventario) && ajuste.estado == 'aprobada' &&
+      origen_detalle == ajuste && ajuste.articulo_id == articulo_id && reversa_de_id.nil? &&
+      !ajuste.diferencia.zero? && cantidad_base.to_d == ajuste.diferencia.abs &&
+      direccion == (ajuste.diferencia.positive? ? 'entrada' : 'salida')
+    errors.add(:base, 'El movimiento debe coincidir con el ajuste aprobado.') unless consistente
+  end
 
   def no_revertirse_a_si_mismo
     return unless reversa_de_id.present? && reversa_de_id == id
