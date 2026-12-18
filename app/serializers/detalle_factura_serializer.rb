@@ -19,6 +19,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   attribute :calcular_saco,                              if: Proc.new { self.get_param('all') || self.get_param('calcular_saco') }
   attribute :detalle_factura_nota,                       if: Proc.new { self.get_param('all') || self.get_param('detalle_factura_nota') }
   attribute :asignaciones_conduces,                      if: Proc.new { self.get_param('all') || self.get_param('asignaciones_conduces') }
+  attribute :recepcion_compra_detalle_id,                if: Proc.new { self.get_param('all') || self.get_param('recepcion_compra_detalle_id') }
   attribute :is_devuelto,                                if: Proc.new { self.get_param('all') || self.get_param('is_devuelto') }
   attribute :is_defectuoso,                              if: Proc.new { self.get_param('all') || self.get_param('is_defectuoso') }
 
@@ -51,6 +52,10 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
 
   def codigo_origen_snapshot
     object.codigo
+  end
+
+  def recepcion_compra_detalle_id
+    object.asignacion_recepcion_compra&.recepcion_compra_detalle_id
   end
 
   ALL_OR_FIELD_FIELDS = [:id, :articulo_id, :total, :descuento_valor, :itbis, :cantidad, :cantidad_en_unidades, :total_divisa_decimal, :itbis_divisa_decimal, :descuento_divisa_decimal, :total_funcional_decimal, :itbis_funcional_decimal, :descuento_funcional_decimal, :retirado, :retirado_en_venta, :calcular_saco, :detalle_factura_nota, :asignaciones_conduces, :is_devuelto, :is_defectuoso, :articulo, :calcular_itbis, :calcular_itbis_snapshot, :es_cargo_indirecto, :cargo_indirecto_asignado_divisa, :precio, :costo, :tipo, :codigo, :codigo_origen_snapshot, :descripcion, :unidad, :peso_saco, :contenidos, :articulo_estado].freeze
@@ -204,6 +209,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
 
   def self.to_hash(object, params={})
     fields = default_fields.select { |field| show_field?(field, params) }
+    fields << :recepcion_compra_detalle_id if params[:all] || params[:recepcion_compra_detalle_id]
     serialize_record(object, fields, readers: readers(params))
   end
 
@@ -216,6 +222,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   end
 
   def self.show_field?(field, params)
+    return params[:all] || params[field] if field == :recepcion_compra_detalle_id
     return params[:all] || params[field] || params[:calcular_itbis] if field == :calcular_itbis_snapshot
 
     ALL_OR_FIELD_FIELDS.include?(field) ? (params[:all] || params[field]) : params[field]
@@ -223,6 +230,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
 
   def self.readers(params)
     {
+      recepcion_compra_detalle_id: ->(record) { record.asignacion_recepcion_compra&.recepcion_compra_detalle_id },
       articulo: ->(record) { params[:articulo_in_detalle] ? ArticuloSerializer.to_hash(record.articulo, {all: true}) : record.articulo['nombre'] },
       calcular_itbis: ->(record) { record.calcular_itbis_snapshot.nil? ? record.articulo.calcular_itbis : record.calcular_itbis_snapshot },
       calcular_itbis_snapshot: ->(record) { record.calcular_itbis_snapshot },

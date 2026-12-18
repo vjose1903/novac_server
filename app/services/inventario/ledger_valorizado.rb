@@ -606,9 +606,7 @@ module Inventario
           detalle.nota_credito_compra_id == origen.id && detalle.naturaleza == 'devolucion_fisica' &&
           detalle.detalle_factura&.cabecera_factura_id == origen.cabecera_factura_id &&
           detalle.articulo_id == articulo.id && detalle.cantidad_base.to_d.positive? &&
-          detalle.movimiento_inventario_valorizado&.tipo == 'compra' &&
-          detalle.movimiento_inventario_valorizado.direccion == 'entrada' &&
-          detalle.movimiento_inventario_valorizado.articulo_id == articulo.id
+          Inventario::FuenteDevolucionCompra.valida?(detalle.detalle_factura, detalle.movimiento_inventario_valorizado)
         costo_origen = costo.present? && valor_snapshot.present? &&
           costo.to_d == detalle.costo_unitario_wac_funcional_snapshot.to_d &&
           valor_snapshot.to_d == (costo.to_d * detalle.cantidad_base.to_d).round(DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)

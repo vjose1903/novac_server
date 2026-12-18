@@ -1,10 +1,11 @@
 module Contabilidad
   module FeatureGateMonedaExtranjera
-    VENTAS_FX_HABILITADAS = false
-    PARTIDAS_CXC_FX_HABILITADAS = false
-    PARTIDAS_CXC_FACTURAS_FX_HABILITADAS = false
-    PARTIDAS_CXC_COBROS_FX_HABILITADAS = false
-    RECIBOS_FX_HABILITADOS = false
+    # Una sola activación mantiene unidos factura, subledger y recibos.
+    VENTAS_FX_HABILITADAS = ENV.fetch('NOVAC_VENTAS_FX_HABILITADAS', 'false') == 'true'
+    PARTIDAS_CXC_FX_HABILITADAS = VENTAS_FX_HABILITADAS
+    PARTIDAS_CXC_FACTURAS_FX_HABILITADAS = VENTAS_FX_HABILITADAS
+    PARTIDAS_CXC_COBROS_FX_HABILITADAS = VENTAS_FX_HABILITADAS
+    RECIBOS_FX_HABILITADOS = VENTAS_FX_HABILITADAS
     PAGOS_SUPLIDOR_FX_HABILITADOS = ENV.fetch('NOVAC_PAGOS_SUPLIDOR_FX_HABILITADOS', 'false') == 'true'
 
     MENSAJE_VENTA_BLOQUEADA = 'Las facturas de venta en moneda extranjera todavía no están habilitadas. Configure el subledger de clientes y los medios de pago en moneda extranjera antes de emitirlas.'.freeze
@@ -22,11 +23,26 @@ module Contabilidad
       return nil unless tipo.to_s.casecmp('venta').zero?
 
       tiene_divisa = params.respond_to?(:key?) && (params.key?(:divisa_id) || params.key?('divisa_id'))
-      divisa_solicitada = obtener_parametro(params, :divisa_id) if tiene_divisa
+      divisa_solicitada = tiene_divisa ? obtener_parametro(params, :divisa_id) : factura_actual&.divisa_id
       return nil if divisa_solicitada.blank?
       return nil if divisa_principal_activa?(divisa_solicitada)
 
-      VENTAS_FX_HABILITADAS ? nil : MENSAJE_VENTA_BLOQUEADA
+      return MENSAJE_VENTA_BLOQUEADA unless VENTAS_FX_HABILITADAS
+      return 'Active contabilidad antes de registrar ventas en moneda extranjera.' unless system_has_contabilidad == true
+
+      condicion = obtener_parametro(params, :condicion).presence || factura_actual&.condicion
+      serie = obtener_parametro(params, :serie).presence || factura_actual&.serie
+      externo = obtener_parametro(params, :is_external)
+      externo = factura_actual&.is_external if externo.nil?
+      booleano = ActiveModel::Type::Boolean.new
+      adelantada = factura_actual&.is_adelantada? || booleano.cast(obtener_parametro(params, :is_adelantada))
+      nota = factura_actual&.is_nota? || booleano.cast(obtener_parametro(params, :is_nota))
+      if !condicion.to_s.casecmp('crédito').zero? || serie == SerieFactura.electronica ||
+          booleano.cast(externo) || adelantada || nota ||
+          obtener_parametro(params, :pre_factura).present? || obtener_parametro(params, :cotizacion).present?
+        return 'La venta FX habilitada solo admite facturas normales a crédito, no electrónicas ni externas.'
+      end
+      nil
     end
 
     def asegurar_partida_cxc_fx_habilitada!(evento: nil, partida: nil)

@@ -198,9 +198,7 @@ class MovimientoInventarioValorizado < ApplicationRecord
       detalle.is_a?(DetalleNotaCreditoCompra) && detalle.nota_credito_compra_id == origen.id &&
       detalle.naturaleza == 'devolucion_fisica' && detalle.articulo_id == articulo_id &&
       detalle.cantidad_base.to_d == cantidad_base.to_d &&
-      detalle.movimiento_inventario_valorizado&.tipo == 'compra' &&
-      detalle.movimiento_inventario_valorizado.direccion == 'entrada' &&
-      detalle.movimiento_inventario_valorizado.articulo_id == articulo_id &&
+      Inventario::FuenteDevolucionCompra.valida?(detalle.detalle_factura, detalle.movimiento_inventario_valorizado) &&
       ((costo_unitario_funcional.to_d == detalle.costo_unitario_wac_funcional_snapshot.to_d &&
         valor_funcional.to_d == (costo_unitario_funcional.to_d * cantidad_base.to_d).round(Inventario::LedgerValorizado::DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)) ||
         (valor_funcional.to_d.positive? && costo_unitario_funcional.to_d.positive?))

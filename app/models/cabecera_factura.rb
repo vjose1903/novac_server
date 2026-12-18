@@ -143,7 +143,7 @@ class CabeceraFactura < ApplicationRecord
 
   def proteger_factura_recepcion_compra(destruyendo = false)
     return unless persisted? && AsignacionRecepcionCompra.exists?(detalle_factura_id: detalle_facturas.select(:id))
-    return if @revirtiendo_factura_recepcion &&
+    return if (@revirtiendo_factura_recepcion || @actualizando_saldo_nc_compra_local) &&
       (changes_to_save.keys - %w[estado balance pagada fecha_completada updated_at]).empty?
     return if !destruyendo && changes_to_save.empty?
 
@@ -205,7 +205,7 @@ class CabeceraFactura < ApplicationRecord
 
     mensaje = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(
       params: { tipo: tipo, divisa_id: divisa_id },
-      factura_actual: persisted? ? self : nil
+      factura_actual: self
     )
     errors.add(:base, mensaje) if mensaje
   end
@@ -285,9 +285,11 @@ class CabeceraFactura < ApplicationRecord
 
   def actualizar_saldo_nc_compra_local!(balance:, pagada:, fecha_completada:)
     raise ArgumentError, 'El saldo requiere una transacción de nota de crédito local.' unless self.class.connection.transaction_open?
-    aplicacion = AplicacionNotaCreditoCompraLocal.where(cabecera_factura_id: id).order(id: :desc).first!
-    revertida = ReversionNotaCreditoCompra.exists?(nota_credito_compra_id: aplicacion.nota_credito_compra_id)
-    esperado = revertida ? aplicacion.saldo_anterior : aplicacion.saldo_posterior
+    aplicaciones = AplicacionNotaCreditoCompraLocal.where(cabecera_factura_id: id)
+    raise ArgumentError, 'Falta la aplicación contable de la nota.' unless aplicaciones.exists?
+    esperado = total_funcional_decimal.to_d - aplicaciones.where.not(
+      nota_credito_compra_id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id)).sum(:monto).to_d
+    raise ArgumentError, 'El saldo solicitado no coincide con las notas históricas.' if esperado.negative?
     raise ArgumentError, 'El saldo solicitado no coincide con la aplicación histórica.' unless balance.to_d.round(6) == esperado
     @actualizando_saldo_nc_compra_local = true
     update!(balance: balance, pagada: pagada, fecha_completada: fecha_completada)

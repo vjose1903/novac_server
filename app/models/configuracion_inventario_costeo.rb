@@ -13,9 +13,9 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
   EVENTO_SALIDA_FACTURA_ADELANTADA = %w[al_facturar al_conducir].freeze
   EXISTENCIA_INICIAL_ARTICULO = %w[ajuste_aprobado_con_costo compra_inicial].freeze
   COGS_CONDUCE_INDEPENDIENTE = %w[al_conducir al_facturar].freeze
-  AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO = false
+  AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO = ENV.fetch('NOVAC_CONDUCE_INDEPENDIENTE_AL_FACTURAR_HABILITADO', 'false') == 'true'
 
-  # El opt-in solo existe para el piloto aislado en Rails test.
+  # El piloto aislado puede habilitar el circuito en Rails test.
   def self.al_facturar_conduce_independiente_habilitado?
     AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO ||
       (Rails.env.test? && ENV['NOVAC_TEST_AL_FACTURAR_CONDUCE_INDEPENDIENTE'] == '1')

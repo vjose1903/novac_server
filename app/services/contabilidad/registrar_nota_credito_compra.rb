@@ -74,7 +74,12 @@ module Contabilidad
             decimal!(@params[:importe_divisa], 'El importe de la nota').round(6, BigDecimal::ROUND_HALF_UP) != detail_amount
           raise Error, 'El importe indicado no coincide con el total derivado del desglose.'
         end
-        available_fx, available_functional = local ? [invoice.balance.to_d, invoice.balance.to_d] : saldo_disponible(invoice, source)
+        if local && invoice.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+          disponible = NotaCreditoCompraLocal.saldo_disponible_recepcion!(invoice)
+          available_fx, available_functional = [disponible, disponible]
+        else
+          available_fx, available_functional = local ? [invoice.balance.to_d, invoice.balance.to_d] : saldo_disponible(invoice, source)
+        end
         raise Error, 'El importe debe ser mayor que cero.' unless amount.positive?
         raise Error, 'El importe de la nota excede el saldo FX disponible de la factura.' if amount > available_fx
         tasa = local ? 1.to_d : source.tasa_aplicada
@@ -183,6 +188,9 @@ module Contabilidad
 
     def prepare_detail_rows(invoice:)
       inputs = detalle_fingerprint_payload
+      if inputs.empty? && invoice.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+        raise Error, 'La nota desde recepción requiere el desglose completo por línea.'
+      end
       return [[], nil] if inputs.empty? # Compatibilidad con clientes previos; queda sin detalle y no será posteable.
 
       notas_sin_detalle = NotaCreditoCompra.no_dispuestas
@@ -206,6 +214,9 @@ module Contabilidad
 
         nature = input[:naturaleza]
         raise Error, 'Selecciona si el crédito corresponde a devolución física o ajuste no físico.' unless DetalleNotaCreditoCompra::NATURALEZAS.include?(nature)
+        if source.asignacion_recepcion_compra && nature != 'devolucion_fisica'
+          raise Error, 'La compra desde recepción solo admite devolución física con inventario histórico.'
+        end
 
         original_total = decimal_snapshot!(source.total_divisa_decimal, 'total FX histórico de la línea')
         original_tax = decimal_snapshot!(source.itbis_divisa_decimal, 'ITBIS FX histórico de la línea')
@@ -235,6 +246,10 @@ module Contabilidad
         raise Error, 'No se puede acreditar más base, descuento o ITBIS que los registrados en la línea original.' if
           base > original_base || discount > original_discount || tax > original_tax
         total = base - discount + tax + other
+        if source.asignacion_recepcion_compra && (!original_tax.zero? || !original_discount.zero? ||
+            !source.cargo_indirecto_asignado_divisa.to_d.zero? || !discount.zero? || !tax.zero? || !other.zero?)
+          raise Error, 'La devolución desde recepción no admite impuestos, descuentos ni cargos.'
+        end
         raise Error, "La línea #{line_id} debe tener un importe neto positivo." unless total.positive?
         raise Error, "El crédito acumulado excede el importe disponible de la línea #{line_id}." if
           total + used.fetch(:total, 0.to_d) > original_total + used.fetch(:cargo_asignado, 0.to_d) + cargo.to_d
@@ -249,6 +264,10 @@ module Contabilidad
           original_quantity_base = decimal_snapshot!(source.cantidad_en_unidades, 'cantidad base original')
           returned_quantity_before = used.fetch(:quantity_base, 0.to_d)
           returned_quantity_after = returned_quantity_before + base_quantity
+          if source.asignacion_recepcion_compra
+            esperado = prorated_amount(original_base, returned_quantity_after, original_quantity_base) - used.fetch(:return_base, 0.to_d)
+            raise Error, 'La devolución desde recepción debe acreditar el importe proporcional histórico exacto.' unless base == esperado
+          end
           if cargo
             { base: [base, original_base, :return_base], discount: [discount, original_discount, :return_discount],
               tax: [tax, original_tax, :return_tax] }.each_value do |actual, original, clave|
@@ -403,6 +422,22 @@ module Contabilidad
     end
 
     def source_wac_movements(invoice, ids)
+      asignaciones = AsignacionRecepcionCompra.where(detalle_factura_id: ids).includes(:recepcion_compra_detalle).to_a
+      if asignaciones.any?
+        raise Error, 'La factura desde recepción debe conservar todas sus asignaciones.' unless
+          asignaciones.length == ids.length && invoice.detalle_facturas.joins(:asignacion_recepcion_compra).count == invoice.detalle_facturas.count
+        fuentes = MovimientoInventarioValorizado.where(tipo: 'recepcion_compra', direccion: 'entrada', reversa_de_id: nil,
+          origen_type: 'RecepcionCompra', origen_detalle_type: 'RecepcionCompraDetalle',
+          origen_detalle_id: asignaciones.map(&:recepcion_compra_detalle_id)).order(:id).lock.to_a.group_by(&:origen_detalle_id)
+        return asignaciones.to_h do |asignacion|
+          filas = fuentes.fetch(asignacion.recepcion_compra_detalle_id, [])
+          fuente = filas.one? ? filas.first : nil
+          detalle = asignacion.detalle_factura
+          raise Error, 'La recepción no conserva su WAC histórico exacto.' unless Inventario::FuenteDevolucionCompra.valida?(detalle, fuente)
+          [detalle.id, fuente]
+        end
+      end
+
       MovimientoInventarioValorizado.where(
         origen_type: 'CabeceraFactura', origen_id: invoice.id,
         origen_detalle_type: 'DetalleFactura', origen_detalle_id: ids,

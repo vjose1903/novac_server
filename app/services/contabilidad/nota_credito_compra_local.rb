@@ -19,6 +19,12 @@ module Contabilidad
         raise Error, 'Seleccione una compra local a crédito en DOP con snapshots históricos válidos.'
       end
 
+      if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+        linea, disponible = saldo_recepcion!(factura, nota_id: nota_id)
+        raise Error, 'La compra desde recepción no tiene saldo disponible para otra nota.' unless disponible.positive?
+        return linea
+      end
+
       otras = NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: factura.id)
         .where.not(id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id))
       otras = otras.where.not(id: nota_id) if nota_id
@@ -44,6 +50,66 @@ module Contabilidad
       linea
     end
 
+    def self.saldo_disponible_recepcion!(factura, nota_id: nil)
+      saldo_recepcion!(factura, nota_id: nota_id).last
+    end
+
+    # Reconstruye la CxP publicada y las notas activas; las capturas pendientes
+    # reservan saldo hasta que se contabilicen o se dispongan.
+    def self.saldo_recepcion!(factura, nota_id: nil)
+      detalles = factura.detalle_facturas.to_a
+      unless RecepcionCompra.habilitada? && detalles.any? && detalles.all?(&:asignacion_recepcion_compra) &&
+          !ReversionFacturaRecepcionCompra.exists?(cabecera_factura_id: factura.id)
+        raise Error, 'La factura requiere asignaciones de recepción activas y completas.'
+      end
+      if PagoFacturaDetalle.where(cabecera_factura_id: factura.id).exists? || factura.detalle_recibos.exists? ||
+          factura.metodos_de_pago.exists? || factura.facturas_aplicadas.exists? ||
+          RetencionAplicadaContable.activas.exists?(cabecera_factura_id: factura.id) ||
+          AplicacionAnticipoContable.where(cabecera_factura_id: factura.id)
+            .where.not(id: ReversionAnticipoContable.where.not(aplicacion_anticipo_contable_id: nil).select(:aplicacion_anticipo_contable_id)).exists?
+        raise Error, 'La nota desde recepción requiere una compra sin pagos ni otras aplicaciones.'
+      end
+      posting = ContabilizacionAutomatica.find_by(evento_key: 'factura_compra_desde_recepcion', origen_type: 'CabeceraFactura',
+        origen_id: factura.id, revision: 1, estado: 'procesada')
+      asiento = posting&.cabeza_asiento_contable
+      lineas = asiento&.detalles_asientos_contables&.where(rol_contable: 'cuenta_por_pagar')&.to_a || []
+      linea = lineas.first
+      total = factura.total_funcional_decimal.to_d
+      unless posting&.procesada_historicamente? && asiento&.estado? && asiento.is_validated? && lineas.one? &&
+          linea.tercero_type == 'Suplidor' && linea.tercero_id == factura.suplidor_id &&
+          linea.valor_debito.to_d.zero? && total.positive? && linea.valor_credito.to_d == total &&
+          factura.total_divisa_decimal.to_d == total && detalles.sum { |d| d.asignacion_recepcion_compra.valor_funcional.to_d } == total
+        raise Error, 'No existe una CxP histórica de recepción única y conciliada.'
+      end
+      activas = AplicacionNotaCreditoCompraLocal.where(cabecera_factura_id: factura.id)
+        .where.not(nota_credito_compra_id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id)).order(:id).to_a
+      activas.each do |aplicacion|
+        p = aplicacion.contabilizacion_automatica
+        gl = aplicacion.detalle_asiento_cxp
+        unless p&.procesada_historicamente? && p.evento_key == EVENTO && p.origen_type == 'NotaCreditoCompra' &&
+            p.origen_id.to_s == aplicacion.nota_credito_compra_id.to_s && p.cabeza_asiento_contable&.estado? &&
+            p.cabeza_asiento_contable.is_validated? && gl.cabeza_asiento_contable_id == p.cabeza_asiento_contable_id &&
+            gl.rol_contable == 'cuenta_por_pagar' && gl.cuenta_contable_auxiliar_id == linea.cuenta_contable_auxiliar_id &&
+            gl.tercero_type == linea.tercero_type && gl.tercero_id == linea.tercero_id &&
+            gl.valor_debito.to_d == aplicacion.monto.to_d && gl.valor_credito.to_d.zero?
+          raise Error, 'Una nota activa no conserva su aplicación contable histórica.'
+        end
+      end
+      saldo = total - activas.sum(&:monto).to_d
+      raise Error, 'El saldo operativo no coincide con las notas activas de recepción.' unless
+        saldo >= 0 && factura.balance.to_d.round(6) == saldo
+
+      contabilizadas = AplicacionNotaCreditoCompraLocal.select(:nota_credito_compra_id)
+      pendientes = NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: factura.id)
+        .where.not(id: contabilizadas).where.not(id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id))
+      pendientes = pendientes.where.not(id: nota_id) if nota_id
+      raise Error, 'Resuelva la captura pendiente antes de crear o contabilizar otra nota de recepción.' if pendientes.exists?
+      disponible = saldo - pendientes.sum(:importe_funcional_estimado).to_d
+      raise Error, 'Las capturas pendientes exceden el saldo de recepción.' if disponible.negative?
+
+      [linea, disponible]
+    end
+
     def procesar!(nota:, actor:)
       raise Error, 'Se requiere un usuario autorizado.' unless actor&.persisted?
 
@@ -55,6 +121,7 @@ module Contabilidad
         AdvisoryLock.acquire!("cxp-fx-factura:#{factura.id}")
         existente = AplicacionNotaCreditoCompraLocal.find_by(nota_credito_compra_id: nota.id)
         if existente
+          raise Error, 'La nota ya fue revertida.' if nota.revertida?
           posting = existente.contabilizacion_automatica
           raise Error, 'La aplicación histórica no conserva un asiento válido.' unless posting&.procesada_historicamente?
           next posting.cabeza_asiento_contable
@@ -64,6 +131,10 @@ module Contabilidad
         PeriodoFiscal.with_open_period_for!(nota.fecha_equivalente)
         monto = nota.importe_divisa.to_d
         saldo = factura.balance.to_d.round(6)
+        if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists? &&
+            monto > self.class.saldo_disponible_recepcion!(factura, nota_id: nota.id)
+          raise Error, 'La nota supera el saldo disponible de la recepción.'
+        end
         unless monto.positive? && monto <= saldo && nota.importe_funcional_estimado.to_d == monto &&
             nota.detalles.sum(:importe_total).to_d == monto
           raise Error, 'El importe de la nota no coincide con el desglose o supera la CxP histórica.'
@@ -133,6 +204,12 @@ module Contabilidad
         factura = CabeceraFactura.lock.find(nota.cabecera_factura_id)
         AdvisoryLock.acquire!("cxp-fx-factura:#{factura.id}")
         aplicacion = AplicacionNotaCreditoCompraLocal.find_by!(nota_credito_compra_id: nota.id)
+        if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+          self.class.saldo_recepcion!(factura)
+          ultima = AplicacionNotaCreditoCompraLocal.where(cabecera_factura_id: factura.id)
+            .where.not(nota_credito_compra_id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id)).order(:id).last
+          raise Error, 'Revierta primero las notas posteriores de esta recepción.' unless ultima == aplicacion
+        end
         raise Error, 'La nota ya fue revertida o existen movimientos posteriores en la factura.' if
           nota.revertida? || factura.balance.to_d.round(6) != aplicacion.saldo_posterior || fecha < aplicacion.fecha_efectiva
         PeriodoFiscal.with_open_period_for!(fecha)
@@ -173,10 +250,15 @@ module Contabilidad
         origen_id: nota.cabecera_factura_id, revision: 1, estado: 'procesada')
       movimientos.sum(0.to_d) do |id, wac|
         detalle = nota.detalles.find { |d| d.id == id }
-        lineas = posting&.cabeza_asiento_contable&.detalles_asientos_contables&.where(
-          origen_detalle_type: 'DetalleFactura', origen_detalle_id: detalle.detalle_factura_id, rol_contable: 'inventario')&.to_a || []
+        asignacion = detalle.detalle_factura.asignacion_recepcion_compra
+        lineas = if asignacion
+          Array(asignacion.linea_inventario_historica)
+        else
+          posting&.cabeza_asiento_contable&.detalles_asientos_contables&.where(
+            origen_detalle_type: 'DetalleFactura', origen_detalle_id: detalle.detalle_factura_id, rol_contable: 'inventario')&.to_a || []
+        end
         lineas.select! { |l| l.valor_debito.to_d.positive? && l.valor_credito.to_d.zero? }
-        unless posting&.procesada_historicamente? && lineas.one? && detalle.cantidad_base.to_d.positive? &&
+        unless (asignacion || posting&.procesada_historicamente?) && lineas.one? && detalle.cantidad_base.to_d.positive? &&
             detalle.cantidad_base_origen_snapshot.to_d >= detalle.cantidad_base.to_d
           raise Error, 'No existe inventario histórico único para valorar la devolución.'
         end

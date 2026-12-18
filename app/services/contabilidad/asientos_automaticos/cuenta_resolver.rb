@@ -442,7 +442,8 @@ module Contabilidad
 
         local = linea.plantilla_asiento_automatico&.key == 'nota_credito_compra_local'
         if local && linea.selector_key == 'cuenta_por_pagar' && linea.ambito == 'documento'
-          contabilizacion = ContabilizacionAutomatica.find_by(evento_key: 'factura_compra', origen_type: 'CabeceraFactura',
+          desde_recepcion = factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+          contabilizacion = ContabilizacionAutomatica.find_by(evento_key: desde_recepcion ? 'factura_compra_desde_recepcion' : 'factura_compra', origen_type: 'CabeceraFactura',
             origen_id: factura.id, revision: 1, estado: 'procesada')
           asiento = contabilizacion&.cabeza_asiento_contable
           lineas = asiento&.detalles_asientos_contables&.where(rol_contable: 'cuenta_por_pagar')&.to_a || []
@@ -501,13 +502,19 @@ module Contabilidad
         end
         cuenta_origen = linea.selector_key.to_s
         roles_factura = [cuenta_origen]
-        detalles = ContabilizacionAutomatica.joins(:cabeza_asiento_contable)
+        asignacion = detalle_nota.detalle_factura.asignacion_recepcion_compra if local
+        detalles = if asignacion
+          historica = asignacion.linea_inventario_historica if cuenta_origen == 'inventario'
+          Array(historica)
+        else
+          ContabilizacionAutomatica.joins(:cabeza_asiento_contable)
           .where(evento_key: local ? 'factura_compra' : 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura', origen_id: factura.id,
             revision: 1, estado: 'procesada')
           .first&.cabeza_asiento_contable&.detalles_asientos_contables&.where(
             origen_detalle_type: 'DetalleFactura', origen_detalle_id: detalle_nota.detalle_factura_id,
             rol_contable: roles_factura
           )&.to_a || []
+        end
         detalles.select! do |detalle|
           (detalle.valor_debito.to_d.positive? && detalle.valor_credito.to_d.zero?) ||
             (detalle.valor_credito.to_d.positive? && detalle.valor_debito.to_d.zero?)

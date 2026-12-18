@@ -8,6 +8,10 @@ module Inventario
     end
 
     def validar!
+      @desde_recepcion = @evento == 'nota_credito_compra_local' &&
+        @factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+      return validar_recepcion! if @desde_recepcion
+
       evento_origen = @evento == 'nota_credito_compra_local' ? 'factura_compra' : 'factura_compra_credito_extranjera'
       posting = ContabilizacionAutomatica.find_by(evento_key: evento_origen, origen_type: 'CabeceraFactura',
         origen_id: @factura.id, revision: 1, estado: 'procesada')
@@ -106,6 +110,21 @@ module Inventario
     end
 
     private
+
+    def validar_recepcion!
+      @fiscal_documento = []
+      @por_detalle = {}
+      @detalles.each do |detalle|
+        asignacion = detalle.detalle_factura.asignacion_recepcion_compra
+        historica = asignacion&.linea_inventario_historica
+        bloquear!('La devolución requiere inventario histórico de recepción y una devolución física vinculada.') unless
+          historica && detalle.naturaleza == 'devolucion_fisica' && detalle.movimiento_wac_devolucion.present? &&
+            detalle.importe_itbis.to_d.zero? && detalle.importe_descuento.to_d.zero? && detalle.importe_otros.to_d.zero?
+        bloquear!('Configure el rol inventario para devolver la recepción.') unless @roles.key?('inventario')
+        @por_detalle[[detalle.detalle_factura_id, 'inventario']] = [historica]
+      end
+      true
+    end
 
     def filas(id, rol)
       @por_detalle.fetch([id, rol], [])

@@ -73,8 +73,9 @@ class NotaCreditoCompra < ApplicationRecord
   def validar_origen_compra
     return unless cabecera_factura && suplidor
 
-    if cabecera_factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
-      errors.add(:cabecera_factura, 'proviene de recepción; revierta primero la factura por su flujo contable.')
+    if cabecera_factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists? &&
+        (!RecepcionCompra.habilitada? || tipo_documento != 'regular' || !local_contable?)
+      errors.add(:cabecera_factura, 'solo admite notas locales regulares con el flujo de recepción habilitado.')
     end
 
     errors.add(:cabecera_factura, 'debe ser una factura de compra activa del suplidor seleccionado.') unless

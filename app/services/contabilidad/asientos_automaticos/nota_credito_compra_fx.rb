@@ -201,9 +201,7 @@ module Contabilidad
           end
           fuente = detalle.movimiento_inventario_valorizado
           raise ReglaIncompletaError, ['La línea física no conserva el movimiento WAC original de compra.'] unless
-            fuente&.tipo == 'compra' && fuente.direccion == 'entrada' && fuente.articulo_id == articulo.id &&
-            fuente.origen_type == 'CabeceraFactura' && fuente.origen_id == nota.cabecera_factura_id &&
-            fuente.origen_detalle_type == 'DetalleFactura' && fuente.origen_detalle_id == detalle.detalle_factura_id &&
+            Inventario::FuenteDevolucionCompra.valida?(detalle.detalle_factura, fuente) &&
             detalle.cantidad_base.to_d.positive? && detalle.cantidad_base.to_d <= fuente.cantidad_base.to_d
           costo = politica == 'revertir_costo_origen' ? fuente.costo_unitario_funcional : nil
           valor = costo ? (costo.to_d * detalle.cantidad_base.to_d).round(Inventario::LedgerValorizado::DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP) : nil
