@@ -63,12 +63,21 @@ module Contabilidad
         raise ReglaIncompletaError, [error.message]
       end
 
-      def revertir!(nota:, fecha_efectiva:, motivo:, actor:)
+      # La devolución física utiliza el mismo ledger para compras locales y FX.
+      def registrar_devoluciones!(nota, actor_id)
+        registrar_devoluciones_fisicas!(nota, actor_id)
+      end
+
+      def revertir_devoluciones!(nota, fecha:, actor:)
+        revertir_devoluciones_fisicas!(nota, fecha: fecha, actor: actor)
+      end
+
+      def revertir!(nota:, fecha_efectiva:, motivo:, actor:, evento_key: EVENTO_KEY)
         ActiveRecord::Base.transaction do
           Inventario::Ledger.lock!
           nota = NotaCreditoCompra.lock.find(nota.id)
           raise ReglaIncompletaError, ['La reversa requiere una nota previamente contabilizada.'] unless nota.contabilizada?
-          original = ContabilizacionAutomatica.lock.find_by!(evento_key: EVENTO_KEY,
+          original = ContabilizacionAutomatica.lock.find_by!(evento_key: evento_key,
             origen_type: nota.class.name, origen_id: nota.id, revision: 1, estado: 'procesada')
           asiento_original = original.cabeza_asiento_contable
           raise ReglaIncompletaError, ['El asiento original debe estar procesado y validado para revertir.'] unless
@@ -86,7 +95,7 @@ module Contabilidad
               entidad_id: linea.entidad_id, origen_type: nota.class.name, origen_id: nota.id,
               origen_detalle_type: linea.origen_detalle_type, origen_detalle_id: linea.origen_detalle_id }
           end
-          identidad = { evento_key: 'nota_credito_compra_fx_reversa', origen_type: nota.class.name, origen_id: nota.id, revision: 1 }
+          identidad = { evento_key: "#{evento_key}_reversa", origen_type: nota.class.name, origen_id: nota.id, revision: 1 }
           propuesta = identidad.merge(plantilla_key: original.plantilla_key, plantilla_version: original.plantilla_version,
             fecha: fecha, lineas: lineas,
             total_debito: lineas.sum { |linea| BigDecimal((linea[:valor_debito] || 0).to_s) },
@@ -106,6 +115,9 @@ module Contabilidad
         raise ReglaIncompletaError, ['La nota ya fue dispuesta localmente y no puede contabilizarse.'] if nota.dispuesta?
         raise ReglaIncompletaError, ['La nota debe conservar detalles completos para poder contabilizarse.'] if nota.detalles.empty?
         factura = nota.cabecera_factura
+        if factura&.cargos_indirectos_politica_snapshot == 'capitalizar_prorrateados' && factura.cargo_indirecto_total_divisa.to_d.positive?
+          raise ReglaIncompletaError, ['La compra capitalizó cargos indirectos; la nota requiere compensar su distribución histórica.']
+        end
         unless factura&.estado? && factura.tipo.to_s.casecmp('compra').zero? && factura.divisa&.estado? && !factura.divisa.is_principal
           raise ReglaIncompletaError, ['La nota requiere una factura FX activa como origen.']
         end

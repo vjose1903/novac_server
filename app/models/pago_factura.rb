@@ -10,10 +10,11 @@ class PagoFactura < ApplicationRecord
   has_one :reversion_pago_factura_divisa, class_name: 'ReversionPagoFacturaDivisa', dependent: :restrict_with_error
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_one :cheque, dependent: :restrict_with_error
+  has_one :pago_suplidor_local_mixto, dependent: :restrict_with_error
   has_one :reversion_pago_apertura, dependent: :restrict_with_error
   has_one :reversion_pago_contable, dependent: :restrict_with_error
   has_one :contabilizacion_automatica_procesada,
-    -> { where(evento_key: 'pago_suplidor_cheque', origen_type: 'PagoFactura', estado: 'procesada') },
+    -> { where(evento_key: %w[pago_suplidor_cheque pago_suplidor_local_mixto], origen_type: 'PagoFactura', estado: 'procesada') },
     class_name: 'ContabilizacionAutomatica', foreign_key: :origen_id
   validate :proteger_identidad_contable, on: :update
   before_destroy :proteger_destruccion_contabilizada
@@ -49,6 +50,7 @@ class PagoFactura < ApplicationRecord
       :reversion_pago_factura_divisa,
       :reversion_pago_apertura,
       :reversion_pago_contable,
+      :pago_suplidor_local_mixto,
       :contabilizacion_automatica_procesada,
     ]
     return includes
@@ -70,7 +72,7 @@ class PagoFactura < ApplicationRecord
 
       today_cuadre               = CuadreCaja.where({ fecha_equivalente: DateTime.now.beginning_of_day..DateTime.now.end_of_day})
 
-      fecha_equivalente          = params[:fecha_equivalente] ? params[:fecha_equivalente] : today_cuadre.empty? ? DateTime.now : CabeceraFactura.calculateNextDay
+      fecha_equivalente          = params[:fecha_equivalente].present? ? FechaOperativa.en_zona(params[:fecha_equivalente]) : today_cuadre.empty? ? Time.current : CabeceraFactura.calculateNextDay
 
 
       pago.user_id               = get_current_user[:id]
@@ -250,7 +252,7 @@ class PagoFactura < ApplicationRecord
   end
 
   def contabilizado_con_cheque?
-    cheque&.persisted? || contabilizacion_automatica_procesada&.persisted?
+    cheque&.persisted? || pago_suplidor_local_mixto&.persisted? || contabilizacion_automatica_procesada&.persisted?
   end
 
   def tiene_snapshot_cxp_fx?

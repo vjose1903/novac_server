@@ -3,6 +3,7 @@ class FuenteAsientoInventarioCompra < ApplicationRecord
 
   EVENTOS_COMPRA = %w[
     factura_compra
+    factura_compra_contado
     factura_compra_contado_efectivo
     factura_compra_credito_extranjera
   ].freeze

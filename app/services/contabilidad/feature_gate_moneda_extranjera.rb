@@ -37,8 +37,10 @@ module Contabilidad
         partida&.apertura_auxiliar_documento&.aprobado? == true
       when 'cobro'
         PARTIDAS_CXC_COBROS_FX_HABILITADAS
+      when 'nota_credito'
+        nota_credito_fx_valida?(partida)
       when 'reversa'
-        reversa_recibo_fx_valida?(partida)
+        reversa_recibo_fx_valida?(partida) || reversa_nota_credito_fx_valida?(partida)
       when 'revaluacion', 'reversa_revaluacion'
         Contabilidad::RevaluacionAuxiliaresFx.habilitada?
       else
@@ -47,6 +49,35 @@ module Contabilidad
       return true if habilitada
 
       raise Error, "La escritura del subledger de cuentas por cobrar FX para #{evento.presence || 'este evento'} todavía no está habilitada."
+    end
+
+    def nota_credito_fx_valida?(partida)
+      return false unless partida&.evento == 'nota_credito' && partida.lado == 'credito' && partida.fuente_tasa == 'valor_en_libros'
+      nota = partida.origen
+      gl = partida.detalle_asiento_contable
+      posting = gl && ContabilizacionAutomatica.find_by(cabeza_asiento_contable_id: gl.cabeza_asiento_contable_id,
+        evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: nota&.id, estado: 'procesada')
+      nota.is_a?(Nota) && posting&.procesada_historicamente? && gl.rol_contable == 'cuenta_por_cobrar' &&
+        gl.origen_type == 'Nota' && gl.origen_id == nota.id && gl.valor_credito.to_d == partida.importe_funcional.to_d &&
+        partida.partida_origen&.evento == 'factura' && partida.origen_detalle.is_a?(DetalleFacturaNota) &&
+        partida.origen_detalle.cantidad_en_unidades.to_d.zero?
+    rescue ActiveRecord::RecordNotFound, NoMethodError
+      false
+    end
+
+    def reversa_nota_credito_fx_valida?(partida)
+      return false unless partida&.evento == 'reversa' && partida.lado == 'debito' && partida.fuente_tasa == 'reversa'
+      original = partida.partida_origen
+      nota = partida.origen
+      gl = partida.detalle_asiento_contable
+      posting = gl && ContabilizacionAutomatica.find_by(cabeza_asiento_contable_id: gl.cabeza_asiento_contable_id,
+        evento_key: 'nota_credito_venta_reversion', origen_type: 'Nota', origen_id: nota&.id, estado: 'procesada')
+      original&.evento == 'nota_credito' && nota.is_a?(Nota) && original.origen_type == 'Nota' &&
+        original.origen_id == nota.id && posting&.procesada_historicamente? &&
+        gl.rol_contable == 'cuenta_por_cobrar' && gl.valor_debito.to_d == original.importe_funcional.to_d &&
+        gl.cuenta_contable_auxiliar_id == original.detalle_asiento_contable&.cuenta_contable_auxiliar_id
+    rescue ActiveRecord::RecordNotFound, NoMethodError
+      false
     end
 
     def reversa_recibo_fx_valida?(partida)

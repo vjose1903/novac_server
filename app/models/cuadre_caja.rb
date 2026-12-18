@@ -13,6 +13,7 @@ class CuadreCaja < ApplicationRecord
   has_many :denominaciones, class_name: 'CuadreCajaDenominacion', dependent: :destroy
   has_many :movimientos, class_name: 'CuadreCajaMovimiento', dependent: :destroy
   has_many :eventos, class_name: 'CuadreCajaEvento', dependent: :destroy
+  has_many :diferencias_contables_caja, class_name: 'DiferenciaCuadreCaja', dependent: :restrict_with_error
 
   validates :closing_date, presence: true
   validates :status, inclusion: { in: STATUSES }, allow_nil: true
@@ -233,20 +234,19 @@ class CuadreCaja < ApplicationRecord
     res
   end
 
-  def transition_to!(target_status, user, reason=nil)
+  def transition_to!(target_status, user, reason=nil, fecha_efectiva: nil)
     res = Response.new
-    from_status = status
-    transition_time = Time.zone.now
-
-    invalid_message = transition_error(target_status)
-    if invalid_message
-      res.set_status(HTTP_STATUS_CODE[:conflict])
-      res.add_msg(invalid_message)
-      return res
-    end
-
     transaction do
-      assign_transition_attributes(target_status, user, reason, transition_time)
+      lock!
+      invalid_message = transition_error(target_status)
+      raise Contabilidad::DiferenciasCuadreCaja::Error, invalid_message if invalid_message
+      from_status = status
+      if target_status == 'approved'
+        Contabilidad::DiferenciasCuadreCaja.new.aprobar!(cuadre: self, actor: user)
+      elsif target_status == 'reopened' && approved?
+        Contabilidad::DiferenciasCuadreCaja.new.revertir!(cuadre: self, actor: user, fecha: fecha_efectiva, motivo: reason)
+      end
+      assign_transition_attributes(target_status, user, reason, Time.zone.now)
       save!
       refresh_system_income_snapshot! if target_status == 'reopened' && detailed?
       eventos.create!(user: user, event_type: target_status, from_status: from_status, to_status: status, reason: reason)
@@ -254,6 +254,13 @@ class CuadreCaja < ApplicationRecord
 
     res.set_data(self, { all: true })
     res.add_msg('Estado del cuadre actualizado correctamente')
+    res
+  rescue Contabilidad::DiferenciasCuadreCaja::Error, PeriodoFiscal::PeriodoCerradoError,
+      Contabilidad::AsientosAutomaticos::ReglaIncompletaError, Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
+      Contabilidad::AsientosAutomaticos::ErrorPersistencia, Contabilidad::AsientosAutomaticos::PeriodoCerradoError,
+      ActiveRecord::RecordInvalid => error
+    res.set_status(HTTP_STATUS_CODE[:conflict])
+    res.add_msg(error.message)
     res
   end
 
@@ -466,6 +473,11 @@ class CuadreCaja < ApplicationRecord
   end
 
   def self.save_detailed_closing(cuadre_caja, attrs, current_user, res, event_type)
+    if attrs[:status].present? && attrs[:status] != 'submitted'
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.add_msg('El estado del cuadre se cambia mediante sus acciones de aprobación o reapertura.')
+      return res
+    end
     from_status = cuadre_caja.status
     closing_date = Date.parse((attrs[:closing_date] || attrs[:fecha]).to_s)
     tolerance = attrs[:reconciliation_tolerance] || attrs[:tolerancia] || 0

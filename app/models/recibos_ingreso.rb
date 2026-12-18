@@ -18,6 +18,15 @@ class RecibosIngreso < ApplicationRecord
 
   before_destroy :proteger_recibo_contabilizado
   before_update :proteger_snapshot_fx_recibo
+  before_update :proteger_liquidacion_tarjeta
+  before_destroy :proteger_liquidacion_tarjeta
+
+  def proteger_liquidacion_tarjeta
+    LiquidacionTarjeta.bloquear_origen!('RecibosIngreso', id)
+  rescue ArgumentError => error
+    errors.add(:base, error.message)
+    throw(:abort)
+  end
 
   validates :total,    presence: { :message => 'El recibo no esta completado.' }, numericality: { greater_than: 0, :message => 'El total del recibo debe de ser mayor a 0.' }
 
@@ -115,7 +124,7 @@ class RecibosIngreso < ApplicationRecord
 
           contabilizacion_exitosa = true
           mensajes_contabilidad = begin
-          res_valid.status_valid ? contabilizar_recibo_si_aplica!(recibo, pagos_fx: pagos) : []
+          res_valid.status_valid ? contabilizar_recibo_si_aplica!(recibo, pagos_fx: pagos, distribuciones_fx: params[:distribuciones_fx]) : []
           rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
             Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
             Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
@@ -160,7 +169,7 @@ class RecibosIngreso < ApplicationRecord
 
   def self.fecha_efectiva_para(params, today_cuadre: CuadreCaja.blocks_documents_today?)
     fecha = params[:fecha_equivalente] || params['fecha_equivalente']
-    return fecha.to_datetime if fecha.present?
+    return FechaOperativa.en_zona(fecha) if fecha.present?
 
     today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now
   end
@@ -302,7 +311,7 @@ class RecibosIngreso < ApplicationRecord
     return res
   end
 
-  private_class_method def self.contabilizar_recibo_si_aplica!(recibo, pagos_fx: [])
+  private_class_method def self.contabilizar_recibo_si_aplica!(recibo, pagos_fx: [], distribuciones_fx: nil)
     return [] unless system_has_contabilidad == true
 
     fecha = recibo.fecha_equivalente&.to_date
@@ -313,11 +322,11 @@ class RecibosIngreso < ApplicationRecord
       factura if factura_fx_en_recibo?(factura)
     end
     if facturas_fx.any?
-      if facturas_fx.length != 1 || recibo.detalle_recibos.size != 1
-        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['El primer flujo de cobros FX admite una sola factura por recibo.']
+      if facturas_fx.length != recibo.detalle_recibos.size
+        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['No mezcle facturas locales y extranjeras en un recibo FX.']
       end
       begin
-        asiento = Contabilidad::MonedaExtranjera::CobroRecibo.new.procesar!(recibo: recibo, pagos_fx: pagos_fx)
+        asiento = Contabilidad::MonedaExtranjera::CobroRecibo.new.procesar!(recibo: recibo, pagos_fx: pagos_fx, distribuciones_fx: distribuciones_fx)
       rescue Contabilidad::MonedaExtranjera::CobroRecibo::Error => error
         raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, [error.message]
       end
@@ -397,8 +406,9 @@ class RecibosIngreso < ApplicationRecord
     end
 
     if facturas.any? { |factura| factura_fx_en_recibo?(factura) }
-      if facturas.length != 1 || aplicaciones.length != 1
-        res.add_msg('El primer flujo de cobros FX admite una sola factura por recibo.')
+      unless facturas.all? { |f| factura_fx_en_recibo?(f) && f.divisa_id == facturas.first.divisa_id &&
+          f.divisa_funcional_id == facturas.first.divisa_funcional_id }
+        res.add_msg('Las facturas del recibo FX deben compartir la divisa original y funcional.')
         res.set_status(HTTP_STATUS_CODE[:conflict])
         return res
       end

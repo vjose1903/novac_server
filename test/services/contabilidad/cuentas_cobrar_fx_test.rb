@@ -5,6 +5,7 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
   self.fixture_table_names = []
 
   setup do
+    qa_assert_database_contable! if name.include?('QA')
     uid = SecureRandom.uuid
     @actor = User.create!(
       uid: uid, provider: 'email', email: "cxc-fx-#{uid}@example.test", usuario: "cxc-fx-#{uid}",
@@ -80,6 +81,235 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     assert_equal postings_recibo_antes, ContabilizacionAutomatica.where(evento_key: 'recibo_ingreso').count
     assert_equal BigDecimal('100'), invoice.reload.balance.to_d
     assert_equal BigDecimal('0'), @cliente.reload.balance.to_d
+  end
+
+  test 'QA nota de crédito FX libera el valor histórico y revierte el auxiliar' do
+    qa_assert_database_contable!
+    gates = Contabilidad::FeatureGateMonedaExtranjera
+    keys = %i[VENTAS_FX_HABILITADAS PARTIDAS_CXC_FX_HABILITADAS PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      PARTIDAS_CXC_COBROS_FX_HABILITADAS RECIBOS_FX_HABILITADOS]
+    anteriores = keys.to_h { |key| [key, gates.const_get(key)] }
+    begin
+      keys.each { |key| gates.send(:remove_const, key); gates.const_set(key, true) }
+      tipo = tipo_factura!('nota_de_credito', 'Nota crédito QA')
+      tipo.update_columns(serie: 'normal', referencia: '04')
+      insert_test_row(SecuenciaComprobante, tipo_factura_id: tipo.id, secuencia: 90_000_000, referencia: '04',
+        desde: 90_000_000, hasta: 90_000_010, fecha_compra: Date.new(2026, 1, 1),
+        fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
+      create_template!('nota_credito_venta', [
+        { orden: 1, concepto: 'Ingreso', lado: 'debito', importe_key: 'valor_funcional', ambito: 'detalle',
+          selector_tipo: 'cuenta_origen', selector_key: 'ingreso_ventas', omitir_si_cero: false },
+        { orden: 2, concepto: 'CxC', lado: 'credito', importe_key: 'valor_funcional', ambito: 'detalle',
+          selector_tipo: 'cuenta_origen', selector_key: 'cuenta_por_cobrar', omitir_si_cero: false }
+      ]).validar_completa!
+      venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_params(SecureRandom.uuid), true) } }
+      assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+      factura = CabeceraFactura.find(venta.get_data[:id] || venta.get_data['id'])
+      detalle = factura.detalle_facturas.sole
+      params = ActionController::Parameters.new(
+        idempotency_key: SecureRandom.uuid, cliente_id: factura.cliente_id, tipo_factura_id: tipo.id,
+        serie: 'normal', fecha_equivalente: '2026-12-11', bruto: 10, itbis: 0, total: 10,
+        facturas_aplicadas: [{ cabecera_factura_id: factura.id, total: 10, detalles_facturas_notas: [{
+          articulo_id: detalle.articulo_id, detalle_factura_id: detalle.id, codigo: detalle.codigo, unidad: 'Unidad',
+          cantidad: 0, cantidad_origin: 0, cantidad_en_unidades: 0, itbis: 0, itbis_real: 0,
+          descuento: 0, descuento_real: 0, precio: 10, precio_real: 10, costo: 0, total: 10
+        }] }]
+      )
+      respuesta = with_actor { with_open_period { Nota.create_nota(params) } }
+      assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+      nota = Nota.find(respuesta.get_data[:id] || respuesta.get_data['id'])
+      gl = ContabilizacionAutomatica.find_by!(evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: nota.id)
+        .cabeza_asiento_contable.detalles_asientos_contables
+      assert_equal [580, 580], [gl.sum(:valor_debito_decimal), gl.sum(:valor_credito_decimal)]
+      assert gl.all? { |linea| linea.evidencia_moneda_detalle_asiento&.fuente_tasa == 'valor_en_libros' }
+      assert_equal 90, factura.reload.balance.to_d
+      assert_equal [90, 5220], [saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      cancel = ActionController::Parameters.new(id: nota.id, idempotency_key: SecureRandom.uuid, motivo_anulacion: 'QA')
+      reversa = with_actor { with_open_period { Nota.anular_nota(cancel) } }
+      assert reversa.status_valid, reversa.get_msgs.to_a.join(' | ')
+      assert_equal [100, 100, 5800], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      rev_gl = ContabilizacionAutomatica.find_by!(evento_key: 'nota_credito_venta_reversion', origen_type: 'Nota', origen_id: nota.id)
+        .cabeza_asiento_contable.detalles_asientos_contables
+      assert_equal 580, rev_gl.sum(:valor_debito_decimal)
+      assert with_actor { with_open_period { Nota.anular_nota(cancel).status_valid } }
+      assert_equal 2, PartidaCuentaCobrarDivisa.where(origen_type: 'Nota', origen_id: nota.id).count
+    ensure
+      anteriores.each { |key, value| gates.send(:remove_const, key); gates.const_set(key, value) }
+    end
+  end
+
+  test 'QA cobro FX múltiple conserva ganancias y pérdidas y revierte cada línea' do
+    qa_assert_database_contable!
+    gates = Contabilidad::FeatureGateMonedaExtranjera
+    keys = %i[VENTAS_FX_HABILITADAS PARTIDAS_CXC_FX_HABILITADAS PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      PARTIDAS_CXC_COBROS_FX_HABILITADAS RECIBOS_FX_HABILITADOS]
+    anteriores = keys.to_h { |key| [key, gates.const_get(key)] }
+    begin
+      keys.each { |key| gates.send(:remove_const, key); gates.const_set(key, true) }
+      facturas = [58, 62].map do |tasa|
+        params = venta_params(SecureRandom.uuid)
+        params[:tasa_manual] = tasa.to_s
+        respuesta = with_actor { with_open_period { CabeceraFactura.create_factura(params, true) } }
+        assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+        solicitud = Inventario::IdempotencyRequest.find_by!(entity_type: 'cabecera_factura', action: 'create', idempotency_key: params[:idempotency_key])
+        CabeceraFactura.find(solicitud.record_id)
+      end
+      params = recibo_params(facturas.first, importe: 100)
+      params[:metodos_de_pago] = [
+        { forma_pago: 'Transferencia', monto: 55, divisa_id: @divisa.id, tasa_aplicada: '60', cuenta_bancaria_id: @bank_account.id },
+        { forma_pago: 'Tarjeta', monto: 45, divisa_id: @divisa.id, tasa_aplicada: '61', cuenta_bancaria_id: @bank_account.id }
+      ]
+      params[:detalle_recibos] = facturas.zip([40, 60]).map { |f, monto| { cabecera_factura_id: f.id, deposito: monto, mora: 0, pago_total: false } }
+      params[:distribuciones_fx] = [[0, 0, 20], [0, 1, 20], [1, 0, 35], [1, 1, 25]].map do |f, t, monto|
+        { cabecera_factura_id: facturas[f].id, metodo_pago_indice: t, importe_divisa: monto }
+      end
+      antes = [RecibosIngreso.count, CabezaAsientoContable.count, @cliente.reload.balance]
+      preview = with_actor do
+        with_open_period do
+          Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar_borrador_recibo(
+            plantilla: PlantillaAsientoAutomatico.vigente('recibo_ingreso', Date.new(2026, 12, 11)).first,
+            atributos: params.to_unsafe_h.deep_symbolize_keys, fecha: Date.new(2026, 12, 11))
+        end
+      end
+      assert_equal antes, [RecibosIngreso.count, CabezaAsientoContable.count, @cliente.reload.balance]
+      assert_equal BigDecimal('6140'), preview[:total_debito].to_d
+      assert_equal BigDecimal('6140'), preview[:total_credito].to_d
+      respuesta = with_actor { with_open_period { RecibosIngreso.create_update_recibo(params, true) } }
+      assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+      recibo = RecibosIngreso.order(:id).last
+      asiento = ContabilizacionAutomatica.find_by!(evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo.id, estado: 'procesada').cabeza_asiento_contable
+      lineas = asiento.detalles_asientos_contables
+      assert_equal BigDecimal('6045'), lineas.where(rol_contable: 'banco_recibo_fx').sum(:valor_debito_decimal).to_d
+      assert_equal BigDecimal('6040'), lineas.where(rol_contable: 'cuenta_por_cobrar').sum(:valor_credito_decimal).to_d
+      assert_equal BigDecimal('100'), lineas.where(rol_contable: 'ganancia_realizada').sum(:valor_credito_decimal).to_d
+      assert_equal BigDecimal('95'), lineas.where(rol_contable: 'perdida_realizada').sum(:valor_debito_decimal).to_d
+      assert_equal 4, recibo.distribuciones_tenders_aplicaciones_divisas.count
+      args = { recibo_id: recibo.id, tipo: 'by_id', fecha_efectiva: '2026-12-11', motivo: 'QA', request_key: SecureRandom.uuid, actor: @actor }
+      reversa, repetida = with_actor do
+        with_open_period do
+          writer = Contabilidad::AsientosAutomaticos::ReversorRecibo.new
+          [writer.revertir!(**args), writer.revertir!(**args)]
+        end
+      end
+      assert_equal reversa.id, repetida.id
+      lineas_reversa = reversa.cabeza_asiento_reverso.detalles_asientos_contables
+      assert_equal BigDecimal('100'), lineas_reversa.where(rol_contable: 'ganancia_realizada').sum(:valor_debito_decimal).to_d
+      assert_equal BigDecimal('95'), lineas_reversa.where(rol_contable: 'perdida_realizada').sum(:valor_credito_decimal).to_d
+      assert_equal [BigDecimal('100'), BigDecimal('100')], facturas.map { |f| f.reload.balance.to_d }
+    ensure
+      anteriores.each { |key, value| gates.send(:remove_const, key); gates.const_set(key, value) }
+    end
+  end
+
+  test 'QA venta local fallida conserva solicitud y reprocesa una sola vez' do
+    qa_assert_database_contable!
+    actor = @actor
+    permiso = Permiso.find_or_create_by!(descripcion: 'factura_venta') { |p| p.nombre = 'Ventas'; p.controlador = 'CabeceraFactura'; p.mostrar_front = true }
+    accion = Accion.find_or_create_by!(descripcion: 'create') { |a| a.nombre = 'Crear'; a.metodo = 'create'; a.mostrar_front = true }
+    rol = actor.roles.create!(nombre: 'QA', key: "qa-#{SecureRandom.hex(5)}", descripcion: 'QA', estado: true)
+    rol.roles_permisos_acciones.create!(permiso_accion: PermisoAccion.find_or_create_by!(permiso: permiso, accion: accion))
+    @tipo_venta.update_columns(serie: 'normal')
+    comprobante = TipoFactura.create!(descripcion: 'Crédito fiscal QA', key: 'factura_de_credito_fiscal', referencia: '01', serie: 'normal')
+    ncf = SecuenciaComprobante.create_update_ncf(ActionController::Parameters.new(action: 'create', tipo_factura_id: comprobante.id,
+      secuencia: 91_000_000, referencia: '01', desde: 91_000_000, hasta: 91_000_010,
+      fecha_compra: '2026-01-01', fecha_valida: '2027-12-31', estado: true, usado: false), true)
+    assert ncf.status_valid, ncf.get_msgs.to_a.join(' | ')
+    params = venta_params(SecureRandom.uuid)
+    params.delete(:divisa_id); params.delete(:tasa_manual)
+    params[:fecha_equivalente] = nil; params[:serie] = 'normal'; params[:metodos_de_pago] = []
+    params[:tipo_factura_id] = comprobante.id
+    plantilla = PlantillaAsientoAutomatico.find_by!(key: 'factura_venta_credito')
+    plantilla.update_columns(estado: false)
+    antes = [CabeceraFactura.count, CabezaAsientoContable.count]
+    respuesta = with_actor { with_open_period { CabeceraFactura.create_factura(params, true) } }
+    refute respuesta.status_valid
+    assert_equal antes, [CabeceraFactura.count, CabezaAsientoContable.count]
+    solicitud = SolicitudContablePendiente.find_by!(idempotency_key: params[:idempotency_key])
+    assert_equal @moneda_funcional.id, solicitud.payload['divisa_id']
+    assert solicitud.payload['fecha_equivalente'].present?
+    plantilla.update_columns(estado: true)
+    primera, repetida = with_actor do
+      with_open_period do
+        servicio = Contabilidad::SolicitudesContablesPendientes.new
+        [servicio.reprocesar!(id: solicitud.id, actor: actor), servicio.reprocesar!(id: solicitud.id, actor: actor)]
+      end
+    end
+    assert_equal primera.id, repetida.id
+    assert_equal 'resuelta', solicitud.reload.estado
+    assert_equal 1, ContabilizacionAutomatica.where(origen_type: 'CabeceraFactura', origen_id: primera.id, estado: 'procesada').count
+    assert_equal 1, IntentoReprocesoContable.where(solicitud_contable_pendiente_id: solicitud.id, resultado: 'procesado').count
+    cambiado = ActionController::Parameters.new(params.to_unsafe_h)
+    cambiado[:total_factura] = '101'
+    conflicto = with_actor { with_open_period { CabeceraFactura.create_factura(cambiado, true) } }
+    refute conflicto.status_valid
+  end
+
+  test 'QA cuadre contabiliza sobrante y faltante con reversas y rechaza fuentes cambiadas' do
+    qa_assert_database_contable!
+    @moneda_funcional.update_columns(code: 'DOP')
+    caja = @bank_account.cuenta_contable
+    plantilla = PlantillaAsientoAutomatico.find_by!(key: 'recibo_ingreso')
+    plantilla.lineas_plantillas_asientos_automaticos.where(orden: 3..6).delete_all
+    insert_test_row(LineaPlantillaAsientoAutomatico, plantilla_asiento_automatico_id: plantilla.id,
+      orden: 7, concepto: 'Efectivo', lado: 'debito', importe_key: 'monto_pago', ambito: 'pago',
+      selector_tipo: 'cuenta_forma_pago', selector_key: 'Efectivo', cuenta_contable_id: caja.id, omitir_si_cero: true)
+    create_template!('cuadre_caja_diferencia', [
+      ['debito', 'sobrante_caja', caja], ['credito', 'sobrante_caja', @sales_account],
+      ['debito', 'faltante_caja', @fx_loss_account], ['credito', 'faltante_caja', caja]
+    ].map.with_index { |(lado, importe, cuenta), i| { orden: i + 1, concepto: 'QA', lado: lado, importe_key: importe,
+      ambito: 'documento', selector_tipo: 'cuenta_fija', selector_key: 'fija', cuenta_contable_id: cuenta.id, omitir_si_cero: true } }).validar_completa!
+    params = venta_params(SecureRandom.uuid)
+    params[:divisa_id] = @moneda_funcional.id
+    params.delete(:tasa_manual)
+    venta = with_actor { with_open_period { CabeceraFactura.create_factura(params, true) } }
+    assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+    factura = CabeceraFactura.order(:id).last
+    recibo = recibo_params(factura, importe: 40)
+    recibo[:metodos_de_pago] = [{ forma_pago: 'Efectivo', monto: 40 }]
+    respuesta = with_actor { with_open_period { RecibosIngreso.create_update_recibo(recibo, true) } }
+    assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+    assert_equal Date.new(2026, 12, 10), factura.reload.fecha_equivalente.to_date
+    fecha = Date.new(2026, 12, 11)
+    assert_equal fecha, RecibosIngreso.order(:id).last.fecha_equivalente.to_date
+    snapshot = CuadreCajas::SystemIncomeCalculator.call(fecha)
+    assert_equal 40, snapshot[:system_income_total].to_d
+    cuadre = CuadreCaja.create!(user: @actor, closing_date: fecha, fecha_equivalente: FechaOperativa.en_zona(fecha),
+      status: 'submitted', closing_version: 'detailed', currency_code: 'DOP', system_income_details: snapshot,
+      system_income_total: 40, physical_cash_total: 45, difference_amount: 5)
+    denominacion = cuadre.denominaciones.create!(denomination_type: 'bill', divisa: @moneda_funcional,
+      currency_code: 'DOP', denomination_value: 5, quantity: 9, exchange_rate: 1)
+    transition = ->(status, reason = nil, date = nil) do
+      with_actor { with_open_period { cuadre.reload.transition_to!(status, @actor, reason, fecha_efectiva: date) } }
+    end
+    pago = MetodoDePago.order(:id).last
+    pago.update_columns(monto: 41)
+    refute transition.call('approved').status_valid
+    pago.update_columns(monto: 40)
+    assert transition.call('approved').status_valid
+    original = DiferenciaCuadreCaja.find_by!(clase: 'aprobacion')
+    asiento = ContabilizacionAutomatica.find_by!(evento_key: 'cuadre_caja_diferencia', origen_type: 'DiferenciaCuadreCaja', origen_id: original.id).cabeza_asiento_contable
+    assert_equal 5, asiento.detalles_asientos_contables.find_by!(rol_contable: 'caja_sobrante').valor_debito
+    assert_raises(ActiveRecord::StatementInvalid) do
+      ActiveRecord::Base.transaction(requires_new: true) do
+        ActiveRecord::Base.connection.execute("UPDATE diferencias_cuadre_caja SET motivo = 'changed' WHERE id = #{original.id}")
+      end
+    end
+    refute transition.call('approved').status_valid
+    assert transition.call('reopened', 'QA', fecha).status_valid
+    opciones = Contabilidad::ConfiguracionFlujoEfectivo.new.send(:opciones_selectores_evento)
+    assert opciones.any? { |o| o[:fuente] == 'DiferenciaCuadreCaja' && o[:evento] == 'reversa_cuadre_caja_diferencia' && o[:rol] == 'caja_sobrante' && o[:plantilla_key] == 'cuadre_caja_diferencia' && o[:plantilla_version] == 1 }
+    assert transition.call('submitted').status_valid
+    assert transition.call('approved').status_valid
+    assert transition.call('reopened', 'QA', fecha).status_valid
+    cuadre.reload.update!(physical_cash_total: 35, difference_amount: -5)
+    denominacion.update!(quantity: 7)
+    assert transition.call('submitted').status_valid
+    assert transition.call('approved').status_valid
+    ultimo = DiferenciaCuadreCaja.where(clase: 'aprobacion').order(:revision).last
+    gl = ContabilizacionAutomatica.find_by!(evento_key: 'cuadre_caja_diferencia', origen_type: 'DiferenciaCuadreCaja', origen_id: ultimo.id).cabeza_asiento_contable.detalles_asientos_contables
+    assert_equal 5, gl.find_by!(rol_contable: 'caja_faltante').valor_credito
+    assert_equal 5, gl.find_by!(rol_contable: 'contrapartida_faltante').valor_debito
+    refute transition.call('reopened', nil, fecha).status_valid
   end
 
   test 'el resolver de tasa FX consulta el modelo global de configuracion' do
@@ -443,7 +673,90 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     assert_equal BigDecimal('5800'), saldo_gl_cxc_neto(invoice)
   end
 
+  test 'QA liquidación tarjeta conserva puente, comisión, banco y reversa conciliada' do
+    qa_assert_database_contable!
+    @moneda_funcional.update_columns(code: 'DOP')
+    @bank_account.update_columns(divisa_id: @moneda_funcional.id)
+    @bank_account.reload
+    control = @bank_account.cuenta_contable.cuenta_control
+    puente = insert_test_row(CuentaContable, grupo_cuenta_id: control.grupo_cuenta_id, descripcion: 'Puente tarjeta QA',
+      codigo: "PT-#{SecureRandom.hex(4)}", nivel: 3, origen: 'D', tipo: 'R', is_control: false, estado: true, cuenta_control_id: control.id)
+    grupo = insert_test_row(GrupoCuenta, descripcion: 'Gastos tarjeta QA', grupo: 6, origen: 'D', tipo: 'N', estado: true)
+    control_gasto = insert_test_row(CuentaContable, grupo_cuenta_id: grupo.id, descripcion: 'Control gastos', codigo: "CG-#{SecureRandom.hex(4)}",
+      nivel: 1, origen: 'D', tipo: 'N', is_control: true, estado: true)
+    gasto = insert_test_row(CuentaContable, grupo_cuenta_id: grupo.id, descripcion: 'Comisión', codigo: "GC-#{SecureRandom.hex(4)}",
+      nivel: 2, origen: 'D', tipo: 'N', is_control: false, estado: true, cuenta_control_id: control_gasto.id)
+    plantilla = PlantillaAsientoAutomatico.find_by!(key: 'recibo_ingreso')
+    plantilla.lineas_plantillas_asientos_automaticos.where(orden: 3..6).delete_all
+    insert_test_row(LineaPlantillaAsientoAutomatico, plantilla_asiento_automatico_id: plantilla.id, orden: 7,
+      concepto: 'Tarjeta', lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago',
+      selector_key: 'Tarjeta', cuenta_contable_id: puente.id, omitir_si_cero: true)
+    create_template!('liquidacion_tarjeta', [
+      { orden: 1, concepto: 'Banco', lado: 'debito', importe_key: 'neto_tarjeta', ambito: 'documento', selector_tipo: 'cuenta_bancaria', selector_key: 'banco_liquidacion_tarjeta', omitir_si_cero: false },
+      { orden: 2, concepto: 'Comisión', lado: 'debito', importe_key: 'comision_tarjeta', ambito: 'documento', selector_tipo: 'cuenta_fija', selector_key: 'comision_liquidacion_tarjeta', cuenta_contable_id: gasto.id, omitir_si_cero: true },
+      { orden: 3, concepto: 'Puente', lado: 'credito', importe_key: 'bruto_tarjeta', ambito: 'documento', selector_tipo: 'cuenta_origen', selector_key: 'cuenta_tarjeta_origen', omitir_si_cero: false }
+    ]).validar_completa!
+    with_actor do
+      recibos = 2.times.map do
+        venta_params_local = venta_params(SecureRandom.uuid)
+        venta_params_local[:divisa_id] = @moneda_funcional.id
+        venta_params_local.delete(:tasa_manual)
+        venta = CabeceraFactura.create_factura(venta_params_local, true)
+        assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+        factura = CabeceraFactura.order(:id).last
+        params = recibo_params(factura, importe: 100)
+        params[:metodos_de_pago] = [{ forma_pago: 'Tarjeta', monto: 100 }]
+        recibo = RecibosIngreso.create_update_recibo(params, true)
+        assert recibo.status_valid, recibo.get_msgs.to_a.join(' | ')
+        RecibosIngreso.order(:id).last
+      end
+      servicio = Contabilidad::LiquidacionesTarjetas.new
+      params = { origen_type: 'RecibosIngreso', origen_id: recibos.first.id, cuenta_bancaria_id: @bank_account.id,
+        fecha_efectiva: '2026-12-12', bruto: 100, comision: 3, neto: 97, evidencia: 'Extracto QA', request_key: SecureRandom.uuid }
+      liquidacion = servicio.crear!(params, actor: @actor)
+      assert_equal liquidacion.id, servicio.crear!(params, actor: @actor).id
+      assert_raises(Contabilidad::LiquidacionesTarjetas::Error) { servicio.crear!(params.merge(request_key: SecureRandom.uuid), actor: @actor) }
+      assert_raises(Contabilidad::LiquidacionesTarjetas::Error) { servicio.crear!(params.merge(evidencia: 'Cambio'), actor: @actor) }
+      assert_raises(Contabilidad::LiquidacionesTarjetas::Error) { servicio.crear!(params.merge(bruto: 99), actor: @actor) }
+      gl = ContabilizacionAutomatica.find_by!(evento_key: 'liquidacion_tarjeta', origen_type: 'LiquidacionTarjeta', origen_id: liquidacion.id).cabeza_asiento_contable.detalles_asientos_contables
+      assert_equal 97, gl.find_by!(rol_contable: 'banco_liquidacion_tarjeta').valor_debito
+      assert_equal 3, gl.find_by!(rol_contable: 'comision_liquidacion_tarjeta').valor_debito
+      assert_equal 100, gl.find_by!(rol_contable: 'cuenta_tarjeta_origen').valor_credito
+      refute recibos.first.update(total: 101)
+      assert_raises(ActiveRecord::RecordNotSaved, ActiveRecord::RecordInvalid) { recibos.first.metodos_de_pago.first.update!(monto: 101) }
+      revparams = { fecha_efectiva: '2026-12-13', motivo: 'QA', evidencia: 'Extracto reversa', request_key: SecureRandom.uuid }
+      reversa = servicio.revertir!(liquidacion_id: liquidacion.id, params: revparams, actor: @actor)
+      assert_equal reversa.id, servicio.revertir!(liquidacion_id: liquidacion.id, params: revparams, actor: @actor).id
+      gl_reversa = ContabilizacionAutomatica.find_by!(evento_key: 'reversa_liquidacion_tarjeta', origen_type: 'ReversionLiquidacionTarjeta', origen_id: reversa.id).cabeza_asiento_contable.detalles_asientos_contables
+      assert_equal 97, gl_reversa.find_by!(rol_contable: 'banco_liquidacion_tarjeta').valor_credito
+      opciones = Contabilidad::ConfiguracionFlujoEfectivo.new.send(:opciones_selectores_evento)
+      assert opciones.any? { |o| o[:fuente] == 'ReversionLiquidacionTarjeta' && o[:evento] == 'reversa_liquidacion_tarjeta' && o[:rol] == 'banco_liquidacion_tarjeta' && o[:plantilla_key] == 'liquidacion_tarjeta' && o[:plantilla_version] == 1 }
+      segunda = servicio.crear!(params.merge(origen_id: recibos.last.id, comision: 0, neto: 100, request_key: SecureRandom.uuid), actor: @actor)
+      gl0 = ContabilizacionAutomatica.find_by!(evento_key: 'liquidacion_tarjeta', origen_type: 'LiquidacionTarjeta', origen_id: segunda.id).cabeza_asiento_contable.detalles_asientos_contables
+      assert_equal 2, gl0.count
+      banco_linea = gl0.find_by!(rol_contable: 'banco_liquidacion_tarjeta')
+      conciliador = Contabilidad::ConciliacionBancaria.new
+      conc = conciliador.crear!(atributos: { cuenta_bancaria_id: @bank_account.id, fecha_desde: '2026-12-01', fecha_hasta: '2026-12-31', saldo_inicial_extracto: '0', saldo_final_extracto: '100' }, actor: @actor)
+      partida = conciliador.agregar_partida!(conciliacion_id: conc[:id], atributos: { fecha: '2026-12-12', referencia: 'QA', descripcion: 'QA', monto: '100' }, actor: @actor)
+      conciliador.emparejar!(conciliacion_id: conc[:id], partida_id: partida[:partida][:id], detalle_id: banco_linea.id, actor: @actor)
+      assert_raises(Contabilidad::LiquidacionesTarjetas::Error) { servicio.revertir!(liquidacion_id: segunda.id, params: revparams.merge(request_key: SecureRandom.uuid), actor: @actor) }
+      conciliador.desvincular!(conciliacion_id: conc[:id], partida_id: partida[:partida][:id], actor: @actor)
+      assert servicio.revertir!(liquidacion_id: segunda.id, params: revparams.merge(request_key: SecureRandom.uuid), actor: @actor).persisted?
+    end
+  end
+
   private
+
+  def qa_assert_database_contable!
+    skip 'Requiere base aislada de QA' unless ENV['NOVAC_QA_PILOTO'] == 'true'
+    connection = ActiveRecord::Base.connection
+    database = connection.select_value('select current_database()')
+    user = connection.select_value('select current_user')
+    address = connection.select_value('select inet_server_addr()::text')
+    raise 'Las pruebas requieren una base exclusiva de QA.' unless Rails.env.test? &&
+      database.to_s.match?(/\Anovac_qa_pilot_[a-zA-Z0-9_]+\z/) && user.to_s.start_with?('qa_') &&
+      ENV['NOVAC_QA_PG_ADDRESS'].present? && address == ENV['NOVAC_QA_PG_ADDRESS']
+  end
 
   def preparar_cuentas_y_politica!
     asset_group = insert_test_row(GrupoCuenta,

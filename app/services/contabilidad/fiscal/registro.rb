@@ -58,6 +58,9 @@ module Contabilidad
           original = reversa_de && RetencionFiscal.lock.find(reversa_de)
           if original
             raise Error, 'La retención ya fue revertida o es una reversa.' if original.reversa_de_id || original.reversa
+            if ContabilizacionAutomatica.exists?(cabeza_asiento_contable_id: original.detalle_asiento_contable.cabeza_asiento_contable_id)
+              raise Error, 'Revierta la retención desde su aplicación contable.'
+            end
             evidencia = original.evidencia_fiscal
             tipo, codigo, monto = original.tipo, original.codigo_isr, original.monto
             raise Error, 'Indique el motivo de la reversa.' if atributos[:motivo].blank?
@@ -69,6 +72,11 @@ module Contabilidad
             raise Error, 'El documento cambió; registre su evidencia antes de retener.' unless Documento.huella(actual) == evidencia.huella_documento
             tipo, codigo = atributos.values_at(:tipo, :codigo_isr)
             monto = decimal!(atributos[:monto])
+            existentes = RetencionFiscal.joins(:evidencia_fiscal).where(evidencias_fiscales: {
+              documento_type: evidencia.documento_type, documento_id: evidencia.documento_id }, tipo: tipo, reversa_de_id: nil)
+            if existentes.where.not(id: RetencionFiscal.where.not(reversa_de_id: nil).select(:reversa_de_id)).exists?
+              raise Error, 'Ya existe una retención activa de este tipo para el documento.'
+            end
           end
           fecha = Date.iso8601(atributos.fetch(:fecha).to_s)
           PeriodoFiscal.with_open_period_for!(fecha)
@@ -76,7 +84,8 @@ module Contabilidad
           raise Error, 'No se admiten retenciones para una nota o exclusión.' if evidencia.formato == 'excluido' || evidencia.documento_snapshot['nota']
           raise Error, 'La retención debe ser posterior o simultánea al documento.' if fecha < Date.iso8601(evidencia.documento_snapshot.fetch('fecha'))
           config = ConfiguracionFiscal.vigente(fecha)
-          cuenta_id = config&.cuentas&.fetch("retencion_#{tipo}", nil)
+          direccion = evidencia.documento_snapshot['tipo'] == 'compra' ? 'pagar' : 'cobrar'
+          cuenta_id = config&.cuentas&.fetch("retencion_#{tipo}_#{direccion}", nil) || config&.cuentas&.fetch("retencion_#{tipo}", nil)
           raise Error, 'Falta configurar la cuenta de retención.' unless cuenta_id
           raise Error, 'El tipo de retención de ISR de compras es obligatorio.' if tipo == 'isr' &&
             evidencia.formato == '606' && !((1..9).map(&:to_s).include?(codigo.to_s))
@@ -131,7 +140,8 @@ module Contabilidad
           esperado = doc['tipo'] == 'compra' ? '606' : '607'
           raise Error, "El documento corresponde al formato #{esperado}." unless formato == esperado
           raise Error, 'Una venta electrónica no se remite en 607.' if formato == '607' && ncf.start_with?('E')
-          raise Error, 'La nota de crédito debe tener NCF de nota.' if doc['nota'] && !ncf.match?(/\A(?:B04|E34)/)
+          patron_nota = doc['tipo_nota'] == 'debito' ? /\AB03/ : /\A(?:B04|E34)/
+          raise Error, 'La nota debe tener NCF del tipo correspondiente.' if doc['nota'] && !ncf.match?(patron_nota)
         end
         moneda = doc['moneda']
         raise Error, 'No hay moneda histórica identificada.' if moneda.blank?
@@ -204,7 +214,7 @@ module Contabilidad
         lineas = doc.fetch('lineas').select { |l| l['rol'] == rol || (cuenta && l['cuenta_id'] == cuenta) }
         raise Error, 'Las líneas de ITBIS indicadas no coinciden con el asiento histórico.' unless lineas.map { |l| l['id'] }.sort == ids
         raise Error, 'Cuenta de ITBIS histórica no configurada.' if lineas.any? && (!cuenta || lineas.any? { |l| l['cuenta_id'] != cuenta })
-        credito = (doc['tipo'] == 'venta') ^ doc['nota']
+        credito = (doc['tipo'] == 'venta') ^ (doc['nota'] && doc['tipo_nota'] != 'debito')
         total = lineas.sum { |l| BigDecimal(l[credito ? 'credito' : 'debito']) - BigDecimal(l[credito ? 'debito' : 'credito']) }
         esperado = doc['itbis'] && BigDecimal(doc['itbis'])
         raise Error, 'ITBIS fiscal y mayor no coinciden.' unless total == monto && (!esperado || esperado == monto)

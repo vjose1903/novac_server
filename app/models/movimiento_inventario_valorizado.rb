@@ -118,14 +118,27 @@ class MovimientoInventarioValorizado < ApplicationRecord
   end
 
   def validar_identidad_venta
-    consistente = direccion == 'salida' && origen.is_a?(CabeceraFactura) &&
+    factura = origen.is_a?(CabeceraFactura) &&
       origen.tipo.to_s.downcase == 'venta' && !origen.is_adelantada? &&
       !origen.is_nota? && origen.pre_factura.blank? && origen_detalle.is_a?(DetalleFactura) &&
-      origen_detalle.cabecera_factura_id == origen.id && origen_detalle.articulo_id == articulo_id &&
+      origen_detalle.cabecera_factura_id == origen.id && origen_detalle.articulo_id == articulo_id
+    conduce = origen.is_a?(CabeceraConduce) && origen_detalle.is_a?(DetalleConduce) &&
+      origen_detalle.cabecera_conduce_id == origen.id && origen_detalle.articulo_id == articulo_id &&
+      if origen_detalle.detalle_factura_id.nil?
+        Inventario::ConducesIndependientesDisponibles.fuente_fisica_exacta?(origen_detalle, fecha: origen.fecha_equivalente)
+      else
+        factura_adelantada = origen_detalle.detalle_factura&.cabecera_factura
+        origen_detalle.evento_salida_factura_adelantada == 'al_conducir' &&
+          factura_adelantada&.estado? && factura_adelantada.is_adelantada? &&
+          factura_adelantada.tipo.to_s.downcase == 'venta' &&
+          factura_adelantada.evento_salida_factura_adelantada == 'al_conducir' &&
+          origen_detalle.detalle_factura.articulo_id == articulo_id
+      end
+    consistente = direccion == 'salida' && (factura || conduce) &&
       reversa_de_id.nil? && apertura_inventario_detalle_id.nil?
     return if consistente
 
-    errors.add(:base, 'La identidad del movimiento valorizado de venta no coincide con su factura y línea normal.')
+    errors.add(:base, 'La identidad de la salida valorizada no coincide con su factura o conduce verificable.')
   end
 
   def validar_identidad_ajuste_inicial

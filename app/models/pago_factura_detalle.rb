@@ -3,16 +3,24 @@ class PagoFacturaDetalle < ApplicationRecord
   belongs_to :cabecera_factura, optional: true
   belongs_to :apertura_auxiliar_documento, optional: true
   before_validation :vincular_apertura_auxiliar, on: :create
+  before_create :proteger_alta_pago_mixto
   has_one :aplicacion_pago_factura_divisa, class_name: 'AplicacionPagoFacturaDivisa', dependent: :restrict_with_error
   has_many :partidas_cuentas_pagar_divisas, class_name: 'PartidaCuentaPagarDivisa', dependent: :restrict_with_error
 
 	validates :deposito,    presence: { :message => 'El pago no esta completado.' }, numericality: { greater_than: 0, :message => 'El deposito del pago debe de ser mayor a 0.' }
   before_update :proteger_snapshot_cxp_fx
-  before_destroy :proteger_snapshot_cxp_fx
+  before_destroy :proteger_borrado_snapshot_cxp
   before_update :proteger_detalle_apertura
   before_destroy :proteger_detalle_apertura
 
   private
+
+  def proteger_alta_pago_mixto
+    return unless PagoSuplidorLocalMixto.exists?(pago_factura_id: pago_factura_id)
+
+    errors.add(:base, 'Las aplicaciones del pago mixto contabilizado son inmutables.')
+    throw(:abort)
+  end
 
   def proteger_detalle_apertura
     return unless apertura_auxiliar_documento_id_in_database.present?
@@ -27,13 +35,22 @@ class PagoFacturaDetalle < ApplicationRecord
   end
 
   def proteger_snapshot_cxp_fx
-    return unless aplicacion_pago_factura_divisa.present? || partidas_cuentas_pagar_divisas.exists?
+    mixto = PagoSuplidorLocalMixto.exists?(pago_factura_id: pago_factura_id_in_database)
+    return unless mixto || aplicacion_pago_factura_divisa.present? || partidas_cuentas_pagar_divisas.exists?
     # `is_ultimo` is a derived operational marker used to restore the prior
     # payment after a compensating reversal; it is not part of the FX snapshot.
     cambios_no_operativos = changes_to_save.keys - %w[is_ultimo updated_at]
     return if will_save_change_to_is_ultimo? && cambios_no_operativos.empty?
 
-    errors.add(:base, 'El detalle tiene snapshots CxP FX append-only y no se puede editar ni eliminar.')
+    errors.add(:base, 'El detalle tiene evidencia contable inmutable y no se puede editar ni eliminar.')
+    throw(:abort)
+  end
+
+  def proteger_borrado_snapshot_cxp
+    return unless PagoSuplidorLocalMixto.exists?(pago_factura_id: pago_factura_id) ||
+      aplicacion_pago_factura_divisa.present? || partidas_cuentas_pagar_divisas.exists?
+
+    errors.add(:base, 'El detalle tiene evidencia contable inmutable y no se puede eliminar.')
     throw(:abort)
   end
 

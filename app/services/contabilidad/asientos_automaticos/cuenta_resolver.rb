@@ -28,11 +28,54 @@ module Contabilidad
         unless cuenta&.estado && !cuenta.is_control && cuenta.cuenta_control_id.present?
           raise CuentaNoResueltaError, "No se resolvió una cuenta auxiliar activa para la línea #{linea.orden}."
         end
+        if linea.plantilla_asiento_automatico&.key == 'descuento_cobro_cliente'
+          ajuste = contexto[:ajuste_cobro] || contexto['ajuste_cobro']
+          if linea.rol_contable_semantico == 'descuento_financiero'
+            control = cuenta.cuenta_control
+            unless ajuste.is_a?(::AjusteCobroContable) && ajuste.persisted? && ajuste.cuenta_contable_descuento_id == cuenta.id &&
+                cuenta.tipo == 'N' && cuenta.origen == 'D' && cuenta.grupo_cuenta&.estado? &&
+                [4, 6].include?(cuenta.grupo_cuenta.grupo.to_i) && control&.estado? && control.is_control &&
+                control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+              raise CuentaNoResueltaError, 'La cuenta nominal del descuento no coincide con la evidencia aprobada.'
+            end
+          end
+        end
+        if %w[anticipo_cliente anticipo_suplidor].include?(linea.plantilla_asiento_automatico&.key)
+          anticipo = contexto[:anticipo] || contexto['anticipo']
+          rol = linea.rol_contable_semantico
+          esperado = rol.to_s.start_with?('efectivo_') ? anticipo&.cuenta_contable_efectivo_id : anticipo&.cuenta_contable_anticipo_id
+          grupo = rol == 'anticipo_cliente' ? 2 : 1
+          control = cuenta.cuenta_control
+          unless anticipo.is_a?(::AnticipoContable) && anticipo.persisted? && cuenta.id == esperado && cuenta.tipo == 'R' &&
+              cuenta.origen == (grupo == 2 ? 'C' : 'D') && cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == grupo &&
+              control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id &&
+              !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+            raise CuentaNoResueltaError, 'La cuenta no coincide con el anticipo registrado.'
+          end
+        end
         if linea.rol_contable_semantico == 'cuenta_por_pagar'
           control = cuenta.cuenta_control
           unless cuenta.tipo == 'R' && cuenta.origen == 'C' && cuenta.grupo_cuenta&.grupo.to_i == 2 &&
               control&.estado? && control.is_control == true && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
             raise CuentaNoResueltaError, 'La cuenta por pagar del suplidor debe ser una auxiliar real de crédito del grupo 2 con cuenta control activa.'
+          end
+        end
+        if linea.rol_contable_semantico == 'pago_mixto_efectivo'
+          evidencia = contexto[:pago_local_mixto] || contexto['pago_local_mixto']
+          control = cuenta.cuenta_control
+          unless evidencia.is_a?(::PagoSuplidorLocalMixto) && evidencia.persisted? && evidencia.cuenta_contable_efectivo_id == cuenta.id &&
+              cuenta.tipo == 'R' && cuenta.origen == 'D' && cuenta.grupo_cuenta&.grupo.to_i == 1 && control&.estado? &&
+              control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+            raise CuentaNoResueltaError, 'El efectivo del pago mixto no coincide con su cuenta histórica de activo.'
+          end
+        end
+        if linea.rol_contable_semantico == 'comision_liquidacion_tarjeta'
+          evidencia = contexto[:liquidacion_tarjeta] || contexto['liquidacion_tarjeta']
+          control = cuenta.cuenta_control
+          unless evidencia.is_a?(::LiquidacionTarjeta) && evidencia.persisted? && evidencia.cuenta_contable_comision_id == cuenta.id &&
+              cuenta.tipo == 'N' && cuenta.origen == 'D' && cuenta.grupo_cuenta&.grupo.to_i == 6 && control&.estado? &&
+              control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La comisión no coincide con el gasto histórico de la liquidación.'
           end
         end
         if linea.rol_contable_semantico == 'pago_suplidor_cheque' && linea.selector_tipo == 'cuenta_fija'
@@ -77,6 +120,10 @@ module Contabilidad
           linea.plantilla_asiento_automatico&.key == 'recibo_ingreso' && linea.selector_key == 'banco_recibo_fx'
         return resolver_cuenta_bancaria_pago_suplidor_fx(linea, contexto) if
           linea.plantilla_asiento_automatico&.key == 'pago_suplidor_fx' && linea.selector_key == 'banco_pago_suplidor_fx'
+        return resolver_cuenta_bancaria_pago_mixto(linea, contexto) if
+          linea.plantilla_asiento_automatico&.key == 'pago_suplidor_local_mixto' && linea.selector_key == 'banco_pago_mixto'
+        return resolver_cuenta_bancaria_tarjeta(linea, contexto) if
+          linea.plantilla_asiento_automatico&.key == 'liquidacion_tarjeta' && linea.selector_key == 'banco_liquidacion_tarjeta'
         return resolver_cuenta_bancaria_pago_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
         return resolver_cuenta_bancaria_liquidacion_cheque(linea, contexto) if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
         if %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro].include?(linea.plantilla_asiento_automatico&.key)
@@ -126,7 +173,52 @@ module Contabilidad
       end
 
       def resolver_cuenta_origen(linea, contexto)
-        if linea.plantilla_asiento_automatico&.key == 'nota_credito_compra_fx'
+        if linea.plantilla_asiento_automatico&.key == 'descuento_cobro_cliente'
+          ajuste = contexto[:ajuste_cobro] || contexto['ajuste_cobro']
+          factura = contexto[:factura_origen] || contexto['factura_origen']
+          detalle = contexto[:origen_detalle] || contexto['origen_detalle']
+          tercero = contexto[:tercero] || contexto['tercero']
+          unless linea.selector_key == 'cuenta_por_cobrar' && ajuste.is_a?(::AjusteCobroContable) && ajuste.persisted? &&
+              factura.is_a?(CabeceraFactura) && factura.persisted? && ajuste.cabecera_factura_id == factura.id &&
+              tercero.is_a?(Cliente) && ajuste.cliente_id == tercero.id && factura.cliente_id == tercero.id &&
+              detalle.is_a?(DetalleAsientoContable) && detalle.persisted? && ajuste.detalle_asiento_factura_id == detalle.id &&
+              ajuste.cuenta_contable_documento_id == detalle.cuenta_contable_auxiliar_id
+            raise CuentaNoResueltaError, 'Falta evidencia del descuento y la CxC histórica.'
+          end
+          posting = ContabilizacionAutomatica.find_by(evento_key: 'factura_venta_credito', origen_type: 'CabeceraFactura',
+            origen_id: factura.id, revision: 1, estado: 'procesada')
+          cuenta = detalle.cuenta_contable_auxiliar
+          control = cuenta&.cuenta_control
+          unless posting&.procesada_historicamente? && posting.cabeza_asiento_contable_id == detalle.cabeza_asiento_contable_id &&
+              detalle.rol_contable == 'cuenta_por_cobrar' && detalle.tercero_type == 'Cliente' && detalle.tercero_id == tercero.id &&
+              detalle.valor_debito.to_d.positive? && detalle.valor_credito.to_d.zero? && cuenta&.estado? && !cuenta.is_control &&
+              cuenta.tipo == 'R' && cuenta.origen == 'D' && cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 1 &&
+              control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La CxC histórica del descuento no es válida.'
+          end
+          return [cuenta, nil, detalle.cuenta_comun]
+        end
+        if LineaPlantillaAsientoAutomatico::REGLAS_RETENCION.key?(linea.plantilla_asiento_automatico&.key)
+          return resolver_cuenta_retencion(linea, contexto)
+        end
+        if LineaPlantillaAsientoAutomatico::EVENTOS_ANTICIPO.include?(linea.plantilla_asiento_automatico&.key)
+          return resolver_cuenta_anticipo(linea, contexto)
+        end
+        if linea.plantilla_asiento_automatico&.key == 'liquidacion_tarjeta'
+          evidencia = contexto[:liquidacion_tarjeta] || contexto['liquidacion_tarjeta']
+          detalle = contexto[:origen_detalle] || contexto['origen_detalle']
+          cuenta = detalle.is_a?(DetalleAsientoContable) && CuentaContable.find_by(id: detalle.cuenta_contable_auxiliar_id)
+          control = cuenta&.cuenta_control if cuenta
+          unless evidencia.is_a?(::LiquidacionTarjeta) && evidencia.persisted? && detalle.is_a?(DetalleAsientoContable) && detalle.persisted? &&
+              evidencia.detalle_asiento_origen_id == detalle.id && evidencia.cuenta_contable_puente_id == cuenta&.id &&
+              detalle.rol_contable == 'medio_pago_tarjeta' && detalle.valor_debito.to_d == evidencia.bruto && detalle.valor_credito.nil? &&
+              cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == 'D' && cuenta.grupo_cuenta&.grupo.to_i == 1 &&
+              control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+            raise CuentaNoResueltaError, 'La cuenta transitoria no coincide con la línea histórica de tarjeta.'
+          end
+          return [cuenta, nil, detalle.cuenta_comun == true]
+        end
+        if %w[nota_credito_compra_fx nota_credito_compra_local].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_origen_nota_compra_fx(linea, contexto)
         end
         if linea.plantilla_asiento_automatico&.key == 'liquidacion_suplidor_cheque'
@@ -171,7 +263,7 @@ module Contabilidad
           return [detalle.cuenta_contable_auxiliar, nil, detalle.cuenta_comun]
         end
 
-        if linea.selector_key == 'cuenta_por_pagar' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_cheque'
+        if linea.selector_key == 'cuenta_por_pagar' && %w[pago_suplidor_cheque pago_suplidor_local_mixto].include?(linea.plantilla_asiento_automatico&.key)
           return resolver_cuenta_por_pagar_historica(linea, contexto, factura)
         end
         if linea.selector_key == 'cuenta_por_pagar_fx' && linea.plantilla_asiento_automatico&.key == 'pago_suplidor_fx'
@@ -208,12 +300,129 @@ module Contabilidad
         [cuenta, nil, detalle.cuenta_comun]
       end
 
+      def resolver_cuenta_retencion(linea, contexto)
+        retencion = contexto[:retencion_aplicada] || contexto['retencion_aplicada']
+        detalle = contexto[:origen_detalle] || contexto['origen_detalle']
+        factura = contexto[:factura_origen] || contexto['factura_origen']
+        tercero = contexto[:tercero] || contexto['tercero']
+        unless retencion.is_a?(::RetencionAplicadaContable) && retencion.persisted? && tercero &&
+            retencion.tercero_type == tercero.class.name && retencion.tercero_id == tercero.id &&
+            factura.is_a?(CabeceraFactura) && factura.persisted?
+          raise CuentaNoResueltaError, 'Falta evidencia verificable de la retención y su tercero.'
+        end
+        rol = linea.rol_contable_semantico
+        if rol == 'retencion_fiscal'
+          clave = "retencion_#{retencion.tipo}_#{retencion.tipo_tercero == 'cliente' ? 'cobrar' : 'pagar'}"
+          config = ConfiguracionFiscal.vigente(retencion.fecha_efectiva)
+          id = config&.cuentas&.fetch(clave, nil)
+          cuenta = CuentaContable.find_by(id: retencion.cuenta_contable_retencion_id, estado: true, is_control: false)
+          control = cuenta&.cuenta_control
+          cobrar = retencion.tipo_tercero == 'cliente'
+          unless id.present? && id.to_i == cuenta&.id && cuenta.tipo == 'R' && cuenta.origen == (cobrar ? 'D' : 'C') &&
+              cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == (cobrar ? 1 : 2) &&
+              control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La cuenta fiscal no coincide con la configuración vigente de la retención.'
+          end
+          return [cuenta, nil, false]
+        end
+        unless detalle.is_a?(DetalleAsientoContable) && detalle.persisted? && detalle.cuenta_contable_auxiliar_id == retencion.cuenta_contable_documento_id
+          raise CuentaNoResueltaError, 'La cuenta del documento no coincide con el snapshot de la retención.'
+        end
+        if factura.es_apertura_auxiliar?
+          doc = AperturaAuxiliarDocumento.find_by(cabecera_factura_id: factura.id)
+          valido = doc&.aprobado? && doc.tipo == (rol == 'cuenta_por_cobrar' ? 'cxc' : 'cxp') &&
+            doc.entidad_type == tercero.class.name && doc.entidad_id == tercero.id &&
+            doc.apertura_contable_linea&.detalle_asiento_contable_id == detalle.id
+        else
+          evento = rol == 'cuenta_por_cobrar' ? 'factura_venta_credito' : 'factura_compra'
+          posting = ContabilizacionAutomatica.find_by(evento_key: evento, origen_type: 'CabeceraFactura',
+            origen_id: factura.id, revision: 1, estado: 'procesada')
+          valido = posting&.cabeza_asiento_contable_id == detalle.cabeza_asiento_contable_id && detalle.rol_contable == rol &&
+            detalle.tercero_type == tercero.class.name && detalle.tercero_id == tercero.id
+        end
+        cuenta = detalle.cuenta_contable_auxiliar
+        control = cuenta&.cuenta_control
+        cobrar = rol == 'cuenta_por_cobrar'
+        unless valido && cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == (cobrar ? 'D' : 'C') &&
+            cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == (cobrar ? 1 : 2) && control&.estado? &&
+            control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+          raise CuentaNoResueltaError, 'No se pudo verificar la cuenta histórica del documento.'
+        end
+        [cuenta, nil, detalle.cuenta_comun]
+      end
+
+      def resolver_cuenta_anticipo(linea, contexto)
+        anticipo = contexto[:anticipo] || contexto['anticipo']
+        tercero = contexto[:tercero] || contexto['tercero']
+        factura = contexto[:factura_origen] || contexto['factura_origen']
+        rol = linea.rol_contable_semantico
+        detalle = if %w[cuenta_por_cobrar cuenta_por_pagar].include?(rol)
+          contexto[:origen_detalle] || contexto['origen_detalle']
+        elsif rol.to_s.start_with?('efectivo_anticipo_')
+          contexto[:efectivo_detalle] || contexto['efectivo_detalle']
+        else
+          contexto[:anticipo_detalle] || contexto['anticipo_detalle']
+        end
+        unless anticipo.is_a?(::AnticipoContable) && anticipo.persisted? && tercero &&
+            anticipo.tercero_type == tercero.class.name && anticipo.tercero_id.to_s == tercero.id.to_s &&
+            detalle.is_a?(DetalleAsientoContable) && detalle.persisted?
+          raise CuentaNoResueltaError, 'Falta la evidencia histórica del anticipo o tercero.'
+        end
+        if %w[cuenta_por_cobrar cuenta_por_pagar].include?(rol)
+          if factura.is_a?(CabeceraFactura) && factura.es_apertura_auxiliar?
+            doc = AperturaAuxiliarDocumento.find_by(cabecera_factura_id: factura.id)
+            valido = doc&.aprobado? && doc.tipo == (rol == 'cuenta_por_cobrar' ? 'cxc' : 'cxp') &&
+              doc.entidad_type == tercero.class.name && doc.entidad_id.to_s == tercero.id.to_s &&
+              doc.apertura_contable_linea&.detalle_asiento_contable_id == detalle.id
+          else
+            evento_key = rol == 'cuenta_por_cobrar' ? 'factura_venta_credito' : 'factura_compra'
+            posting = ContabilizacionAutomatica.find_by(evento_key: evento_key, origen_type: 'CabeceraFactura',
+              origen_id: factura&.id, revision: 1, estado: 'procesada')
+            valido = factura.is_a?(CabeceraFactura) && posting&.cabeza_asiento_contable_id == detalle.cabeza_asiento_contable_id &&
+              detalle.rol_contable == rol && detalle.tercero_type == tercero.class.name && detalle.tercero_id.to_s == tercero.id.to_s
+          end
+        else
+          posting = ContabilizacionAutomatica.find_by(evento_key: "anticipo_#{anticipo.tipo}", origen_type: 'AnticipoContable',
+            origen_id: anticipo.id, revision: 1, estado: 'procesada')
+          esperado = rol.to_s.start_with?('efectivo_') ? anticipo.cuenta_contable_efectivo_id : anticipo.cuenta_contable_anticipo_id
+          valido = posting&.cabeza_asiento_contable_id == detalle.cabeza_asiento_contable_id &&
+            detalle.rol_contable == rol && detalle.cuenta_contable_auxiliar_id == esperado
+        end
+        cuenta = CuentaContable.find_by(id: detalle.cuenta_contable_auxiliar_id, estado: true, is_control: false)
+        control = cuenta&.cuenta_control
+        unless valido && cuenta && control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+          raise CuentaNoResueltaError, 'La cuenta histórica del anticipo o documento no coincide.'
+        end
+        [cuenta, nil, detalle.cuenta_comun]
+      end
+
       def resolver_cuenta_origen_nota_compra_fx(linea, contexto)
         nota = contexto[:nota_credito_compra] || contexto['nota_credito_compra']
         factura = contexto[:factura_origen] || contexto['factura_origen']
         unless nota.is_a?(NotaCreditoCompra) && nota.persisted? && factura.is_a?(CabeceraFactura) &&
             factura.persisted? && nota.cabecera_factura_id == factura.id
           raise CuentaNoResueltaError, 'La línea requiere la nota de crédito y factura FX persistidas.'
+        end
+
+        local = linea.plantilla_asiento_automatico&.key == 'nota_credito_compra_local'
+        if local && linea.selector_key == 'cuenta_por_pagar' && linea.ambito == 'documento'
+          contabilizacion = ContabilizacionAutomatica.find_by(evento_key: 'factura_compra', origen_type: 'CabeceraFactura',
+            origen_id: factura.id, revision: 1, estado: 'procesada')
+          asiento = contabilizacion&.cabeza_asiento_contable
+          lineas = asiento&.detalles_asientos_contables&.where(rol_contable: 'cuenta_por_pagar')&.to_a || []
+          origen = lineas.first
+          unless contabilizacion&.procesada_historicamente? && asiento&.estado? && asiento.is_validated? && lineas.one? &&
+              origen.tercero_type == 'Suplidor' && origen.tercero_id.to_s == nota.suplidor_id.to_s &&
+              origen.valor_debito.to_d.zero? && origen.valor_credito.to_d == factura.total_factura.to_d && origen.valor_credito.to_d.positive?
+            raise CuentaNoResueltaError, 'La factura no conserva una CxP histórica única y verificable del suplidor.'
+          end
+          cuenta = CuentaContable.find_by(id: origen.cuenta_contable_auxiliar_id, estado: true, is_control: false)
+          control = cuenta&.cuenta_control
+          unless cuenta&.tipo == 'R' && cuenta.origen == 'C' && cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 2 &&
+              control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La cuenta histórica CxP ya no es una auxiliar activa válida.'
+          end
+          return [cuenta, nil, origen.cuenta_comun]
         end
 
         if linea.selector_key == 'cuenta_por_pagar_fx' && linea.ambito == 'documento'
@@ -242,7 +451,7 @@ module Contabilidad
         cuenta_origen = linea.selector_key.to_s
         roles_factura = [cuenta_origen]
         detalles = ContabilizacionAutomatica.joins(:cabeza_asiento_contable)
-          .where(evento_key: 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura', origen_id: factura.id,
+          .where(evento_key: local ? 'factura_compra' : 'factura_compra_credito_extranjera', origen_type: 'CabeceraFactura', origen_id: factura.id,
             revision: 1, estado: 'procesada')
           .first&.cabeza_asiento_contable&.detalles_asientos_contables&.where(
             origen_detalle_type: 'DetalleFactura', origen_detalle_id: detalle_nota.detalle_factura_id,
@@ -304,7 +513,9 @@ module Contabilidad
         documento = es_pago ? pago : recibo
         tipo_documento = es_pago ? PagoFactura : RecibosIngreso
         evento = es_pago ? 'pago_suplidor_fx' : 'recibo_ingreso'
-        unless documento.is_a?(tipo_documento) && documento.persisted? &&
+        borrador = !es_pago && contexto[:recibo_fx_borrador] == true && documento.is_a?(RecibosIngreso) &&
+          documento.new_record? && (contexto[:recibo_borrador] || contexto['recibo_borrador']).equal?(documento)
+        unless documento.is_a?(tipo_documento) && (documento.persisted? || borrador) &&
             linea.plantilla_asiento_automatico&.key == evento && politica.is_a?(PoliticaMonedaExtranjera) && politica.persisted? &&
             politica.evento_key == evento && configuracion&.publicada_at.present? &&
             configuracion.version.to_s == contexto[:configuracion_moneda_extranjera]&.version.to_s &&
@@ -325,10 +536,14 @@ module Contabilidad
         recibo = contexto[:recibo] || contexto['recibo']
         tender = contexto[:tender_recibo_divisa] || contexto['tender_recibo_divisa']
         banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        borrador = contexto[:recibo_fx_borrador] == true && recibo.is_a?(RecibosIngreso) && recibo.new_record? &&
+          tender.is_a?(TenderReciboDivisa) && tender.new_record?
         unless linea.ambito == 'pago' && linea.importe_key == 'valor_funcional_recibido' &&
-            recibo.is_a?(RecibosIngreso) && recibo.persisted? && tender.is_a?(TenderReciboDivisa) && tender.persisted? &&
-            tender.recibos_ingreso_id == recibo.id && banco.is_a?(CuentaBancaria) && banco.persisted? &&
-            banco.id == tender.cuenta_bancaria_id && linea.selector_key == 'banco_recibo_fx'
+            (borrador || (recibo.is_a?(RecibosIngreso) && recibo.persisted? && tender.is_a?(TenderReciboDivisa) &&
+              tender.persisted? && tender.recibos_ingreso_id == recibo.id)) && banco.is_a?(CuentaBancaria) && banco.persisted? &&
+            banco.id == tender.cuenta_bancaria_id && linea.selector_key == 'banco_recibo_fx' &&
+            (contexto[:origen_detalle] || contexto['origen_detalle']).is_a?(TenderReciboDivisa) &&
+            (contexto[:origen_detalle] || contexto['origen_detalle']).id == tender.id
           raise CuentaNoResueltaError, "La línea #{linea.orden} requiere el banco snapshot del tender FX persistido."
         end
         unless banco.estado? && banco.divisa_id.to_s == tender.divisa_id.to_s &&
@@ -353,6 +568,35 @@ module Contabilidad
         end
         cuenta = banco.cuenta_contable
         validar_cuenta_bancaria_activo!(cuenta, 'La cuenta contable de la revaluación FX')
+        [cuenta, nil, false]
+      end
+
+      def resolver_cuenta_bancaria_tarjeta(_linea, contexto)
+        evidencia = contexto[:liquidacion_tarjeta] || contexto['liquidacion_tarjeta']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        unless evidencia.is_a?(::LiquidacionTarjeta) && evidencia.persisted? && banco.is_a?(CuentaBancaria) && banco.persisted? &&
+            banco.estado? && banco.divisa&.estado? && banco.divisa.is_principal && banco.divisa_id == evidencia.divisa_id &&
+            banco.cuenta_contable_id == evidencia.cuenta_contable_banco_id && banco.cuenta_contable_id != evidencia.cuenta_contable_puente_id
+          raise CuentaNoResueltaError, 'El banco de la liquidación no coincide con la evidencia en moneda funcional.'
+        end
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, 'La cuenta bancaria de liquidación de tarjeta')
+        [cuenta, nil, false]
+      end
+
+      def resolver_cuenta_bancaria_pago_mixto(linea, contexto)
+        pago = contexto[:pago_factura] || contexto['pago_factura']
+        evidencia = contexto[:pago_local_mixto] || contexto['pago_local_mixto']
+        banco = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+        unless pago.is_a?(PagoFactura) && pago.persisted? && evidencia.is_a?(::PagoSuplidorLocalMixto) && evidencia.persisted? &&
+            evidencia.pago_factura_id == pago.id && banco.is_a?(CuentaBancaria) && banco.persisted? &&
+            evidencia.cuenta_bancaria_id == banco.id && banco.estado? && banco.divisa_id == evidencia.divisa_id &&
+            banco.divisa&.estado? && banco.divisa.is_principal && banco.cuenta_contable_id == evidencia.cuenta_contable_banco_id
+          raise CuentaNoResueltaError, 'El banco del pago mixto no coincide con su evidencia local.'
+        end
+        cuenta = banco.cuenta_contable
+        validar_cuenta_bancaria_activo!(cuenta, 'La cuenta bancaria del pago mixto')
+        raise CuentaNoResueltaError, 'El banco del pago mixto debe ser un auxiliar de activo.' unless cuenta.grupo_cuenta&.grupo.to_i == 1 && cuenta.origen == 'D'
         [cuenta, nil, false]
       end
 

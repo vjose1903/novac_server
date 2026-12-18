@@ -73,6 +73,7 @@ class RecibosIngresosController < ApplicationController
     render json: { data: data, msg: [] }, status: :ok
   rescue ActionController::ParameterMissing, Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
     Contabilidad::AsientosAutomaticos::CuentaNoResueltaError, Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
+    Contabilidad::MonedaExtranjera::CobroRecibo::Error,
     Date::Error, ArgumentError => error
     render json: { data: nil, msg: Array(error.respond_to?(:errores) ? error.errores.presence || error.message : error.message) }, status: :unprocessable_entity
   end
@@ -181,7 +182,8 @@ class RecibosIngresosController < ApplicationController
     params.permit(
       :opciones_fx, :divisa_id, :cliente_id, :bruto, :mora, :total, :forma_pago, :devuelta, :fecha_equivalente,
       detalle_recibos: %i[cabecera_factura_id pago_total deposito mora descripcion pago_a_tiempo],
-      metodos_de_pago: %i[forma_pago monto divisa_id tasa_aplicada tasa_cambio_id cuenta_bancaria_id]
+      metodos_de_pago: %i[forma_pago monto divisa_id tasa_aplicada tasa_cambio_id cuenta_bancaria_id],
+      distribuciones_fx: %i[cabecera_factura_id metodo_pago_indice importe_divisa]
     ).to_h.symbolize_keys
   end
 

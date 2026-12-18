@@ -21,16 +21,24 @@ module Contabilidad
         return true unless nota_credito?(nota)
 
         validar_gate_al_facturar!(nota)
+        if NotaCreditoVentaFx.aplica?(nota) && system_has_contabilidad != true
+          raise ReglaIncompletaError, ['Las notas de ventas FX requieren contabilidad y subledger activos.']
+        end
         validar_devoluciones_wac!(nota, asignaciones_faltantes: asignaciones_faltantes)
         return true unless system_has_contabilidad == true || requiere_cogs_por_despacho?(nota)
 
         contexto!(nota)
         plantilla = plantilla_vigente!(nota)
+        if NotaCreditoVentaFx.aplica?(nota)
+          NotaCreditoVentaFx.new.propuesta!(nota, plantilla)
+          PeriodoFiscal.with_open_period_for!(nota.fecha_equivalente.to_date)
+          return true
+        end
         validar_detalles!(nota, plantilla: plantilla, asignaciones_faltantes: asignaciones_faltantes)
         PeriodoFiscal.with_open_period_for!(nota.fecha_equivalente.to_date)
         construir_propuesta!(nota, plantilla) unless preflight
         true
-      rescue PeriodoFiscal::PeriodoCerradoError => error
+      rescue PeriodoFiscal::PeriodoCerradoError, NotaCreditoVentaFx::Error => error
         raise ReglaIncompletaError, [error.message]
       end
 
@@ -41,12 +49,17 @@ module Contabilidad
 
         validar!(nota: nota)
         plantilla = plantilla_vigente!(nota)
-        propuesta = construir_propuesta!(nota, plantilla)
-        Persistidor.new.procesar(
+        fx = NotaCreditoVentaFx.aplica?(nota) ? NotaCreditoVentaFx.new : nil
+        propuesta = fx ? fx.propuesta!(nota, plantilla) : construir_propuesta!(nota, plantilla)
+        asiento = Persistidor.new.procesar(
           propuesta: propuesta,
           usuario_creador_id: usuario_creador_id,
           comentario: "Nota de crédito de venta ##{nota.id}"
         )
+        fx&.registrar_partida!(nota, asiento)
+        asiento
+      rescue NotaCreditoVentaFx::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
+        raise ReglaIncompletaError, [error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : error.message]
       end
 
       def revertir!(nota:, fecha_efectiva:, motivo:, actor:)
@@ -73,7 +86,7 @@ module Contabilidad
           control = CuentaContable.find_by(id: cuenta.cuenta_control_id, estado: true, is_control: true)
           raise ReglaIncompletaError, ['Falta una cuenta control histórica activa para revertir el asiento de la nota.'] unless control
 
-          {
+          linea = {
             orden: index + 1,
             concepto: "Reversa #{original.rol_contable || 'nota'}",
             cuenta_contable_auxiliar_id: cuenta.id,
@@ -91,6 +104,17 @@ module Contabilidad
             origen_detalle_type: original.origen_detalle_type,
             origen_detalle_id: original.origen_detalle_id
           }
+          if (evidencia = original.evidencia_moneda_detalle_asiento)
+            linea[:plantilla_linea_id] = evidencia.linea_plantilla_asiento_automatico_id
+            linea[:evidencia_moneda] = {
+              fuente_tasa: 'reversa', divisa_id: evidencia.divisa_id,
+              es_moneda_funcional_snapshot: evidencia.es_moneda_funcional_snapshot,
+              tasa_cambio_id: evidencia.tasa_cambio_id, divisa_codigo_snapshot: evidencia.divisa_codigo_snapshot,
+              importe_divisa: evidencia.importe_divisa, tasa_aplicada: evidencia.tasa_aplicada,
+              fecha_tasa: evidencia.fecha_tasa, ajuste_redondeo_funcional: evidencia.ajuste_redondeo_funcional
+            }
+          end
+          linea
         end
         identidad = { evento_key: EVENTO_REVERSA_KEY, origen_type: 'Nota', origen_id: nota.id, revision: 1 }
         propuesta = identidad.merge(
@@ -103,11 +127,15 @@ module Contabilidad
         )
         propuesta[:idempotency_key] = IdentidadEvento.clave(**identidad)
         propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)
-        Persistidor.new.procesar(
+        asiento = Persistidor.new.procesar(
           propuesta: propuesta,
           usuario_creador_id: actor.id,
           comentario: "Reversa de nota de crédito ##{nota.id}: #{motivo}"[0, 255]
         )
+        NotaCreditoVentaFx.new.revertir_partida!(nota, asiento, fecha_efectiva) if NotaCreditoVentaFx.aplica?(nota)
+        asiento
+      rescue NotaCreditoVentaFx::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
+        raise ReglaIncompletaError, [error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : error.message]
       rescue PeriodoFiscal::PeriodoCerradoError, ErrorPersistencia, ActiveRecord::RecordInvalid => error
         raise ReglaIncompletaError, [error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message]
       end
@@ -253,7 +281,9 @@ module Contabilidad
 
         aplicaciones.each do |aplicacion|
           factura = aplicacion.cabecera_factura
-          raise ReglaIncompletaError, ['La factura origen de la nota no existe o está inactiva.'] unless factura&.persisted? && factura.estado
+          cerrada_por_esta_nota = factura && !factura.estado && factura.tiene_nota && factura.balance.to_d.zero? &&
+            nota.persisted? && nota.facturas_aplicadas.exists?(cabecera_factura_id: factura.id)
+          raise ReglaIncompletaError, ['La factura origen de la nota no existe o está inactiva.'] unless factura&.persisted? && (factura.estado || cerrada_por_esta_nota)
           es_adelantada_al_conducir = factura.is_adelantada? && factura.evento_salida_factura_adelantada == 'al_conducir'
           raise ReglaIncompletaError, ['La contabilización automática de notas solo está disponible para facturas de venta a crédito y adelantadas al_conducir con despacho asignado. Las ventas de contado requieren configurar un flujo seguro de contrapartida/reembolso.'] unless
             factura.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('Crédito').zero? && !factura.is_nota &&

@@ -5,6 +5,24 @@ class FacturaAplicada < ApplicationRecord
   has_many :detalles_facturas_notas, dependent: :destroy
 
   before_validation :proteger_contra_nota_credito_con_cxp_fx_activa, on: :create
+  before_validation :proteger_origen_tarjeta, on: :create
+
+  def proteger_origen_tarjeta
+    tipos_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i)
+    return unless tipos_credito.include?(tipo_factura_id.to_i)
+
+    LiquidacionTarjeta.bloquear_origen!('CabeceraFactura', cabecera_factura_id) if cabecera_factura_id
+    RetencionAplicadaContable.bloquear_documento!(cabecera_factura_id) if cabecera_factura_id
+    if cabecera_factura_id && AjusteCobroContable.activas.exists?(cabecera_factura_id: cabecera_factura_id)
+      errors.add(:base, 'La factura tiene descuentos financieros aplicados; reviértalos antes de emitir la nota.')
+    end
+    if cabecera_factura_id && AplicacionAnticipoContable.where(cabecera_factura_id: cabecera_factura_id)
+        .where.not(id: ReversionAnticipoContable.where.not(aplicacion_anticipo_contable_id: nil).select(:aplicacion_anticipo_contable_id)).exists?
+      errors.add(:base, 'La factura tiene anticipos aplicados; reviértalos antes de emitir la nota.')
+    end
+  rescue ArgumentError => error
+    errors.add(:base, error.message)
+  end
 
 
 
@@ -133,11 +151,11 @@ class FacturaAplicada < ApplicationRecord
     tipos_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i)
     return unless tipos_credito.include?(tipo_factura_id.to_i) && cabecera_factura_id.present?
 
-    AdvisoryLock.acquire!('cxp-fx-transactions')
+    Contabilidad::AdvisoryLock.acquire!('cxp-fx-transactions')
     factura = CabeceraFactura.lock.find_by(id: cabecera_factura_id)
     return unless factura&.tipo.to_s.casecmp('compra').zero? && factura.divisa&.is_principal == false
 
-    AdvisoryLock.acquire!("cxp-fx-factura:#{factura.id}")
+    Contabilidad::AdvisoryLock.acquire!("cxp-fx-factura:#{factura.id}")
     reversadas = PartidaCuentaPagarDivisa.where(evento: 'reversa').select(:partida_origen_id)
     pago_pendiente = PartidaCuentaPagarDivisa.where(cabecera_factura_id: factura.id, evento: 'pago')
       .where.not(id: reversadas).exists?

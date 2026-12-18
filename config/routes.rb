@@ -228,12 +228,53 @@ Rails.application.routes.draw do
     end
   end
 
-	resources :pago_facturas, except: [:new, :edit] do
+  resources :ajustes_cobros_contables, only: %i[index create] do
+    collection do
+      get :documentos
+    end
+    member do
+      post :revertir
+    end
+  end
+
+  resources :retenciones_aplicadas_contables, only: %i[index create] do
+    collection do
+      get :documentos
+    end
+    member do
+      post :revertir
+    end
+  end
+
+  resources :anticipos_contables, only: %i[index show create] do
+    collection do
+      get :terceros
+    end
+    member do
+      get :documentos
+      post :aplicar
+      post :devolver
+      post :revertir
+    end
+  end
+
+  resources :liquidaciones_tarjetas, only: %i[index create] do
+    collection do
+      get :origenes
+    end
+    member do
+      post :revertir
+    end
+  end
+
+  resources :pago_facturas, except: [:new, :edit] do
 		collection do
 			get "filtro/:arg"                                => "pago_facturas#getPagosFiltrados"
       get "revertir/:tipo/:id"                         => "pago_facturas#revertirPagos"
       get "fx/estado"                                  => "pago_facturas#estado_fx"
       post "fx"                                        => "pago_facturas#create_fx"
+      get "estado_local_mixto"                         => "pago_facturas#estado_local_mixto"
+      post "local_mixto"                               => "pago_facturas#create_local_mixto"
 		end
 		member do
 			post "revertir_fx"                              => "pago_facturas#revertir_fx"
@@ -418,6 +459,9 @@ Rails.application.routes.draw do
   get "reportes_contables/estado_flujo_efectivo/cobertura" => "reportes_contables#estado_flujo_efectivo_cobertura"
   get "reportes_contables/estado_flujo_efectivo" => "reportes_contables#estado_flujo_efectivo"
   get "reportes_contables/cuentas_cobrar_divisas" => "reportes_contables#cuentas_cobrar_divisas"
+  resources :contabilizaciones_pendientes, only: [:index] do
+    post :reprocesar, on: :member
+  end
   resources :configuraciones_fiscales, only: [:index, :create]
   resources :evidencias_fiscales, only: [:index, :create]
   resources :retenciones_fiscales, only: [:index, :create] do

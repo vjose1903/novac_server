@@ -336,6 +336,11 @@ module Contabilidad
           return
         end
 
+        if fuente == 'reversa' && proposal_value(propuesta, :origen_type).to_s == 'Nota'
+          validar_evidencia_reversa_nota_venta_fx!(detalle, propuesta, linea_plantilla, snapshot, rol)
+          return
+        end
+
         if fuente == 'tasa_documento'
           raise ErrorPersistencia, 'La evidencia de factura solo está habilitada para ventas a crédito en moneda extranjera.' unless
             proposal_value(propuesta, :origen_type).to_s == 'CabeceraFactura' && evento == 'factura_venta_credito' &&
@@ -385,6 +390,10 @@ module Contabilidad
         end
 
         if fuente == 'valor_en_libros'
+          if evento == 'nota_credito_venta' && proposal_value(propuesta, :origen_type).to_s == 'Nota'
+            validar_evidencia_nota_venta_fx!(detalle, propuesta, linea_plantilla, snapshot, rol)
+            return
+          end
           validar_evidencia_cxc_fx_recibo!(detalle, propuesta, linea_plantilla, snapshot, rol)
           return
         end
@@ -397,6 +406,65 @@ module Contabilidad
         raise ErrorPersistencia, 'La fuente de evidencia monetaria aún no está habilitada para este escritor.'
       rescue ArgumentError, TypeError
         raise ErrorPersistencia, 'El snapshot monetario del posting contiene un importe, tasa o fecha inválidos.'
+      end
+
+      def validar_evidencia_nota_venta_fx!(detalle, propuesta, linea, snapshot, rol)
+        nota = Nota.find_by(id: proposal_value(propuesta, :origen_id))
+        permitido = nota && linea.ambito == 'detalle' && linea.selector_tipo == 'cuenta_origen' &&
+          linea.selector_key == rol && linea.importe_key == 'valor_funcional' &&
+          AsientosAutomaticos::NotaCreditoVenta::LADOS_NOTA[rol] == linea.lado
+        raise ErrorPersistencia, 'La evidencia FX requiere una línea histórica válida de la nota de venta.' unless permitido
+
+        plan = NotaCreditoVentaFx.new.preparar!(nota)
+        factura, origen, asiento, tasa = plan.values_at(:factura, :detalle, :asiento, :tasa)
+        importe = plan[:importes][rol]
+        originales = asiento.detalles_asientos_contables.where(rol_contable: rol)
+        if %w[ingreso_ventas descuento_ventas].include?(rol)
+          originales = originales.where(origen_detalle_type: 'DetalleFactura', origen_detalle_id: origen.detalle_factura_id)
+        end
+        historico = originales.one? ? originales.first : nil
+        monto = importe && (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP)
+        coincide = importe&.positive? && historico && detalle.origen_type == 'Nota' && detalle.origen_id == nota.id &&
+          detalle.origen_detalle_type == 'DetalleFacturaNota' && detalle.origen_detalle_id == origen.id &&
+          detalle.cuenta_contable_auxiliar_id == historico.cuenta_contable_auxiliar_id &&
+          detalle.cuenta_contable_control_id == historico.cuenta_contable_control_id &&
+          detalle.valor_debito.to_d == (linea.lado == 'debito' ? monto : 0) &&
+          detalle.valor_credito.to_d == (linea.lado == 'credito' ? monto : 0) &&
+          line_value(snapshot, :divisa_id).to_s == factura.divisa_id.to_s &&
+          line_value(snapshot, :es_moneda_funcional_snapshot) == false &&
+          line_value(snapshot, :tasa_cambio_id).to_s == factura.tasa_cambio_id.to_s &&
+          line_value(snapshot, :divisa_codigo_snapshot).to_s == factura.divisa_codigo_snapshot.to_s &&
+          decimal_snapshot(line_value(snapshot, :importe_divisa), 6) == importe &&
+          decimal_snapshot(line_value(snapshot, :tasa_aplicada), 10) == tasa &&
+          line_value(snapshot, :fecha_tasa).to_s == plan[:inicial].fecha_tasa.iso8601 &&
+          decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6).zero?
+        raise ErrorPersistencia, 'La evidencia FX no coincide con la factura y nota históricas.' unless coincide
+      rescue NotaCreditoVentaFx::Error => error
+        raise ErrorPersistencia, error.message
+      end
+
+      def validar_evidencia_reversa_nota_venta_fx!(detalle, propuesta, linea, snapshot, rol)
+        nota_id = proposal_value(propuesta, :origen_id)
+        raise ErrorPersistencia, 'La evidencia de reversa solo corresponde a una nota de venta.' unless
+          proposal_value(propuesta, :evento_key).to_s == 'nota_credito_venta_reversion'
+
+        evento = ContabilizacionAutomatica.find_by(evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: nota_id,
+          revision: 1, estado: 'procesada')
+        asiento = evento&.cabeza_asiento_contable
+        originales = asiento&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
+          rol_contable: rol, cuenta_contable_auxiliar_id: detalle.cuenta_contable_auxiliar_id,
+          cuenta_contable_control_id: detalle.cuenta_contable_control_id,
+          origen_detalle_type: detalle.origen_detalle_type, origen_detalle_id: detalle.origen_detalle_id
+        )&.to_a || []
+        original = originales.one? ? originales.first : nil
+        evidencia = original&.evidencia_moneda_detalle_asiento
+        coincide = evento&.procesada_historicamente? && asiento&.estado? && asiento.is_validated? && evidencia &&
+          evidencia.linea_plantilla_asiento_automatico_id == linea.id && valores_snapshot_iguales?(snapshot, evidencia) &&
+          decimal_snapshot(line_value(snapshot, :ajuste_redondeo_funcional) || 0, 6) == evidencia.ajuste_redondeo_funcional.to_d &&
+          detalle.valor_debito.to_d == original.valor_credito.to_d && detalle.valor_credito.to_d == original.valor_debito.to_d &&
+          detalle.tercero_type == original.tercero_type && detalle.tercero_id == original.tercero_id &&
+          detalle.entidad_type == original.entidad_type && detalle.entidad_id == original.entidad_id
+        raise ErrorPersistencia, 'La reversa FX debe copiar exactamente la línea y evidencia históricas de la nota.' unless coincide
       end
 
       def validar_evidencia_pago_suplidor_fx!(detalle, propuesta, linea, snapshot, rol)
@@ -432,7 +500,14 @@ module Contabilidad
           partida = origen_detalle && PartidaCuentaPagarDivisa.find_by(
             cabecera_factura_id: origen_detalle.cabecera_factura_id, evento: %w[factura apertura], lado: 'credito'
           )
-          carrying = partida && (partida.importe_funcional.to_d / partida.importe_divisa.to_d).round(10, BigDecimal::ROUND_HALF_UP)
+          movimientos = partida && PartidaCuentaPagarDivisa.where(cabecera_factura_id: partida.cabecera_factura_id)
+            .where('fecha_operacion <= ?', proposal_value(propuesta, :fecha).to_date).to_a
+          saldos = movimientos&.each_with_object([0.to_d, 0.to_d]) do |mov, saldo|
+            signo = mov.lado == 'credito' ? 1 : -1
+            saldo[0] += signo * mov.importe_divisa
+            saldo[1] += signo * mov.importe_funcional
+          end
+          carrying = saldos && saldos[0].positive? && (saldos[1] / saldos[0]).round(10, BigDecimal::ROUND_HALF_UP)
           importe_gl = detalle.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP)
           coincide = linea.ambito == 'aplicacion' && linea.selector_tipo == 'cuenta_origen' &&
             linea.selector_key == rol && origen_detalle&.persisted? && partida&.persisted? &&
@@ -499,7 +574,8 @@ module Contabilidad
             evento_key: 'recibo_ingreso', origen_type: 'RecibosIngreso', origen_id: recibo&.id, estado: 'procesada'
           )
           lineas_recibo = evento_recibo&.cabeza_asiento_contable&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
-            rol_contable: 'banco_recibo_fx', cuenta_contable_auxiliar_id: tender.cuenta_contable_id
+            rol_contable: 'banco_recibo_fx', cuenta_contable_auxiliar_id: tender.cuenta_contable_id,
+            origen_detalle_type: 'TenderReciboDivisa', origen_detalle_id: tender.id
           )&.to_a || []
           recibo&.estado == true && recibo.reversion_contable.nil? && evento_recibo&.procesada_historicamente? &&
             evento_recibo.cabeza_asiento_contable&.estado? && evento_recibo.cabeza_asiento_contable.is_validated? &&
@@ -560,7 +636,12 @@ module Contabilidad
 
       def validar_evidencia_tender_fx_recibo!(detalle, propuesta, linea, snapshot, rol)
         recibo = RecibosIngreso.find_by(id: proposal_value(propuesta, :origen_id))
-        tender = recibo&.tenders_recibo_divisas&.includes(:cuenta_bancaria)&.first
+        tenders = recibo&.tenders_recibo_divisas&.includes(:cuenta_bancaria)
+        tender = if detalle.origen_detalle_type == 'TenderReciboDivisa'
+          tenders&.find_by(id: detalle.origen_detalle_id)
+        elsif detalle.origen_detalle_type.blank? && detalle.origen_detalle_id.blank? && tenders&.count == 1
+          tenders.first
+        end
         esperado = rol == 'banco_recibo_fx' && proposal_value(propuesta, :origen_type).to_s == 'RecibosIngreso' &&
           proposal_value(propuesta, :evento_key).to_s == 'recibo_ingreso' && linea.ambito == 'pago' &&
           linea.selector_tipo == 'cuenta_bancaria' && linea.selector_key == 'banco_recibo_fx' &&

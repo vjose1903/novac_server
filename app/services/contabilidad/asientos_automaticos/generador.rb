@@ -40,10 +40,10 @@ module Contabilidad
         requiere_aplicaciones = lineas.any? { |linea| ambito(linea) == 'aplicacion' }
         es_factura = origen_type.to_s == 'CabeceraFactura'
         es_detalle_conduce_cogs = %w[factura_venta_costo_ventas conduce_independiente_costo_diferido].include?(evento_key.to_s) && origen_type.to_s == 'DetalleConduce'
-        if requiere_pagos && !%w[factura_venta_contado recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(evento_key.to_s)
+        if requiere_pagos && !%w[factura_venta_contado factura_compra_contado recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por forma de pago solo están habilitadas para ventas de contado y recibos de ingreso.']
         end
-        if requiere_aplicaciones && !%w[recibo_ingreso pago_suplidor_cheque pago_suplidor_fx].include?(evento_key.to_s)
+        if requiere_aplicaciones && !%w[recibo_ingreso pago_suplidor_cheque pago_suplidor_fx pago_suplidor_local_mixto].include?(evento_key.to_s)
           raise ReglaIncompletaError, ['Las líneas por aplicación solo están habilitadas para recibos de ingreso.']
         end
         pagos_contexto = if requiere_pagos
@@ -80,6 +80,58 @@ module Contabilidad
           omitidos = Array(detalles_omitidos_ids).map(&:to_s)
           elegibles.reject { |detalle| omitidos.include?(detalle.id.to_s) }
         end
+        if evento_key.to_s == 'pago_suplidor_local_mixto'
+          evidencia = value(contexto, :pago_local_mixto)
+          pago = PagoFactura.find_by(id: origen_id) if origen_type.to_s == 'PagoFactura'
+          efectivo = value(importes, :monto_efectivo)
+          transferencia = value(importes, :monto_transferencia)
+          unless evidencia.is_a?(::PagoSuplidorLocalMixto) && evidencia.persisted? && pago&.id == evidencia.pago_factura_id &&
+              efectivo && transferencia && BigDecimal(efectivo.to_s) == evidencia.monto_efectivo &&
+              BigDecimal(transferencia.to_s) == evidencia.monto_transferencia &&
+              evidencia.monto_efectivo + evidencia.monto_transferencia == BigDecimal(pago.total.to_s) &&
+              value(importes, :deposito) && BigDecimal(value(importes, :deposito).to_s) == BigDecimal(pago.total.to_s)
+            raise ReglaIncompletaError, ['Los importes del pago mixto no coinciden con su evidencia persistida.']
+          end
+        end
+        if evento_key.to_s == 'liquidacion_tarjeta'
+          evidencia = value(contexto, :liquidacion_tarjeta)
+          bruto, comision, neto = %i[bruto_tarjeta comision_tarjeta neto_tarjeta].map { |k| value(importes, k) }
+          unless evidencia.is_a?(::LiquidacionTarjeta) && evidencia.persisted? && origen_type.to_s == 'LiquidacionTarjeta' && origen_id.to_s == evidencia.id.to_s &&
+              [bruto, comision, neto].none?(&:nil?) && BigDecimal(bruto.to_s) == evidencia.bruto &&
+              BigDecimal(comision.to_s) == evidencia.comision && BigDecimal(neto.to_s) == evidencia.neto &&
+              evidencia.bruto == evidencia.comision + evidencia.neto && evidencia.neto.positive? && evidencia.comision >= 0
+            raise ReglaIncompletaError, ['Los importes no coinciden con la liquidación de tarjeta persistida.']
+          end
+        end
+        if evento_key.to_s == 'descuento_cobro_cliente'
+          ajuste = value(contexto, :ajuste_cobro)
+          monto = value(importes, :monto_descuento_cobro)
+          unless ajuste.is_a?(::AjusteCobroContable) && ajuste.persisted? && origen_type.to_s == 'AjusteCobroContable' &&
+              origen_id.to_s == ajuste.id.to_s && monto && BigDecimal(monto.to_s).positive? && BigDecimal(monto.to_s) == ajuste.monto
+            raise ReglaIncompletaError, ['El importe no coincide con el ajuste de cobro persistido.']
+          end
+        end
+        if LineaPlantillaAsientoAutomatico::REGLAS_RETENCION.key?(evento_key.to_s)
+          retencion = value(contexto, :retencion_aplicada)
+          monto = value(importes, :monto_retencion)
+          unless retencion.is_a?(::RetencionAplicadaContable) && retencion.persisted? &&
+              origen_type.to_s == 'RetencionAplicadaContable' && origen_id.to_s == retencion.id.to_s &&
+              evento_key.to_s == "retencion_#{retencion.tipo_tercero}" && monto &&
+              BigDecimal(monto.to_s).positive? && BigDecimal(monto.to_s) == retencion.monto
+            raise ReglaIncompletaError, ['El importe no coincide con la retención aplicada persistida.']
+          end
+        end
+        if LineaPlantillaAsientoAutomatico::EVENTOS_ANTICIPO.include?(evento_key.to_s)
+          anticipo = value(contexto, :anticipo)
+          monto = value(importes, :monto_anticipo)
+          movimiento = value(contexto, :aplicacion_anticipo) || value(contexto, :devolucion_anticipo)
+          evidencia = movimiento || anticipo
+          unless anticipo.is_a?(::AnticipoContable) && anticipo.persisted? && evidencia&.persisted? &&
+              origen_type.to_s == evidencia.class.name && origen_id.to_s == evidencia.id.to_s &&
+              monto && BigDecimal(monto.to_s).positive? && BigDecimal(monto.to_s) == evidencia.monto
+            raise ReglaIncompletaError, ['El importe no coincide con el movimiento de anticipo persistido.']
+          end
+        end
         if requiere_pagos
           if evento_key.to_s == 'pago_suplidor_cheque'
             lineas_pago = lineas.select { |linea| ambito(linea) == 'pago' }
@@ -99,8 +151,8 @@ module Contabilidad
           else
             if evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true
               lineas_fx = lineas.select { |linea| ambito(linea) == 'pago' && value(linea, :selector_key) == 'banco_recibo_fx' }
-              unless pagos_contexto.one? && lineas_fx.one?
-                raise ReglaIncompletaError, ['El cobro FX requiere un solo tender y una línea bancaria FX única en la plantilla.']
+              unless pagos_contexto.any? && lineas_fx.one?
+                raise ReglaIncompletaError, ['El cobro FX requiere tenders y una línea bancaria FX única en la plantilla.']
               end
             else
               formas_mapeadas = lineas.select { |linea| ambito(linea) == 'pago' && value(linea, :selector_tipo) == 'cuenta_forma_pago' }
@@ -113,12 +165,21 @@ module Contabilidad
             end
           end
         end
+        distribucion_compra = if FuenteAsientoInventarioCompra::EVENTOS_COMPRA.include?(evento_key.to_s) && es_factura
+          factura_compra = CabeceraFactura.find_by(id: origen_id)
+          raise ReglaIncompletaError, ['La compra de origen no existe.'] unless factura_compra
+          Inventario::DistribucionAsientoCompra.new(factura: factura_compra, detalles: detalles_contexto,
+            lineas: lineas, evento: evento_key).tap(&:validar!)
+        end
         propuesta_lineas = lineas.flat_map do |linea|
+          next [] if distribucion_compra&.omitir_documento?(linea)
           case ambito(linea)
           when 'detalle'
             detalles_contexto.map do |detalle|
+              next if distribucion_compra && !distribucion_compra.incluir?(linea, detalle)
               articulo = detalle.articulo
               valores_detalle = valor_importes_detalle(importes_por_detalle, detalle)
+              valores_detalle = distribucion_compra.importes_para(linea, detalle, valores_detalle) if distribucion_compra
               monto = resolver_importe!(linea, importes, detalle, conversion_factor, valores_detalle)
               next if omitir_linea?(linea, monto)
 
@@ -127,6 +188,21 @@ module Contabilidad
             end.compact
           when 'pago'
             if value(linea, :selector_tipo) == 'cuenta_bancaria' && %w[banco_recibo_fx banco_pago_suplidor_fx].include?(value(linea, :selector_key).to_s)
+              if evento_key.to_s == 'recibo_ingreso' && value(contexto, :recibo_fx) == true
+                  tenders = Array(value(contexto, :tenders_recibo_fx))
+                raise ReglaIncompletaError, ['Faltan los tenders FX persistidos.'] if tenders.empty?
+                next tenders.map do |tender|
+                  evidencia = {
+                    fuente_tasa: 'recibo_fx', divisa_id: tender.divisa_id, es_moneda_funcional_snapshot: false,
+                    tasa_cambio_id: tender.tasa_cambio_id, divisa_codigo_snapshot: tender.divisa_codigo_snapshot,
+                    importe_divisa: tender.importe_divisa, tasa_aplicada: tender.tasa_aplicada,
+                    fecha_tasa: tender.fecha_tasa, ajuste_redondeo_funcional: 0
+                  }
+                  contexto_linea = contexto.merge(tender_recibo_divisa: tender, cuenta_bancaria: tender.cuenta_bancaria,
+                    origen_detalle: tender, evidencia_moneda_por_rol: { 'banco_recibo_fx' => evidencia })
+                  crear_linea_propuesta(linea, tender.importe_funcional, contexto_linea, origen_type, origen_id, evento_key)
+                end
+              end
               monto = resolver_importe!(linea, importes, nil, BigDecimal('1'))
               next [] if omitir_linea?(linea, monto)
 
@@ -453,8 +529,8 @@ module Contabilidad
           mensaje = 'Los métodos de pago del recibo deben sumar exactamente el total aplicado.'
         elsif origen_type.to_s == 'CabeceraFactura'
           factura = CabeceraFactura.find_by(id: origen_id)
-          unless factura&.persisted? && factura.tipo.to_s.downcase == 'venta' && factura.condicion.to_s.casecmp('Contado').zero?
-            raise ReglaIncompletaError, ['Las formas de pago solo se pueden resolver para una factura de venta de contado persistida.']
+          unless factura&.persisted? && %w[venta compra].include?(factura.tipo.to_s.downcase) && factura.condicion.to_s.casecmp('Contado').zero?
+            raise ReglaIncompletaError, ['Las formas de pago requieren una factura de contado persistida.']
           end
           pagos = factura.metodos_de_pago.order(:id).to_a
           total_documento = BigDecimal(factura.total_factura.to_s).round(2)
@@ -656,7 +732,8 @@ module Contabilidad
         evidencia_por_rol = value(contexto_linea, :evidencia_moneda_por_rol) || {}
         evidencia_moneda = rol_semantico.present? ?
           (value(evidencia_por_rol, rol_semantico.to_sym) || value(evidencia_por_rol, rol_semantico)) : nil
-        if evento_key.to_s == 'pago_suplidor_fx' && rol_semantico == 'cuenta_por_pagar_fx'
+        if (evento_key.to_s == 'pago_suplidor_fx' && rol_semantico == 'cuenta_por_pagar_fx') ||
+            (evento_key.to_s == 'recibo_ingreso' && rol_semantico == 'cuenta_por_cobrar_fx')
           detalle_id = value(contexto_linea, :origen_detalle)&.id
           evidencia_por_detalle = value(contexto_linea, :evidencia_moneda_por_detalle) || {}
           evidencia_moneda = value(evidencia_por_detalle, detalle_id.to_s) || value(evidencia_por_detalle, detalle_id)

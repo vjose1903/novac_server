@@ -1,4 +1,6 @@
 class ReversionCabeceraConduce < ApplicationRecord
+  self.table_name = 'reversiones_cabeceras_conduces'
+
   belongs_to :cabecera_conduce
   belongs_to :user
 

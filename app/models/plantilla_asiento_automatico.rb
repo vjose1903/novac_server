@@ -39,6 +39,68 @@ class PlantillaAsientoAutomatico < ApplicationRecord
     roles = lineas.map(&:rol_contable_semantico).compact
     roles_duplicados = contar_roles(roles).select { |_rol, cantidad| cantidad > 1 }.keys
     roles_duplicados.each { |rol| errores << "El rol contable #{rol} aparece en más de una línea de la plantilla." }
+    if key == 'descuento_cobro_cliente'
+      reglas = LineaPlantillaAsientoAutomatico::REGLAS_DESCUENTO_COBRO
+      errores << 'Configure un débito de descuento financiero y un crédito a CxC histórica.' unless
+        lineas.size == 2 && roles.sort == reglas.keys.sort && lineas.all? do |linea|
+          linea.ambito == 'documento' && linea.importe_key == 'monto_descuento_cobro' && !linea.omitir_si_cero &&
+            reglas[linea.rol_contable_semantico] == [linea.lado, linea.selector_tipo]
+        end
+      cuenta = lineas.find { |l| l.rol_contable_semantico == 'descuento_financiero' }&.cuenta_contable
+      control = cuenta&.cuenta_control
+      errores << 'Seleccione una cuenta nominal de débito activa de ingresos o gastos para el descuento.' unless
+        cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'N' && cuenta.origen == 'D' && cuenta.grupo_cuenta&.estado? &&
+          [4, 6].include?(cuenta.grupo_cuenta.grupo.to_i) && control&.estado? && control.is_control &&
+          control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+    end
+    if LineaPlantillaAsientoAutomatico::REGLAS_RETENCION.key?(key)
+      reglas = LineaPlantillaAsientoAutomatico::REGLAS_RETENCION.fetch(key)
+      errores << 'La retención requiere sus dos cuentas históricas con el sentido indicado.' unless lineas.size == 2 &&
+        roles.sort == reglas.keys.sort && lineas.all? do |linea|
+          linea.ambito == 'documento' && linea.selector_tipo == 'cuenta_origen' && linea.importe_key == 'monto_retencion' &&
+            !linea.omitir_si_cero && reglas[linea.rol_contable_semantico] == linea.lado
+        end
+    end
+    if LineaPlantillaAsientoAutomatico::EVENTOS_ANTICIPO.include?(key)
+      reglas = LineaPlantillaAsientoAutomatico::REGLAS_ANTICIPO.fetch(key)
+      errores << 'Configure exactamente las dos líneas del evento de anticipo.' unless lineas.size == 2 && roles.sort == reglas.keys.sort
+      if %w[anticipo_cliente anticipo_suplidor].include?(key)
+        lineas.each do |linea|
+          cuenta = linea.cuenta_contable
+          control = cuenta&.cuenta_control
+          grupo = linea.rol_contable_semantico == 'anticipo_cliente' ? 2 : 1
+          origen = grupo == 2 ? 'C' : 'D'
+          valida = cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'R' && cuenta.origen == origen &&
+            cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == grupo && control&.estado? && control.is_control &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+          errores << 'Seleccione auxiliares reales activos del grupo correspondiente, sin vínculo bancario.' unless valida
+        end
+        errores << 'El efectivo y el anticipo deben usar cuentas diferentes.' if lineas.map(&:cuenta_contable_id).compact.uniq.size != 2
+      end
+    end
+    if key == 'cuadre_caja_diferencia'
+      requeridos = %w[caja_sobrante contrapartida_sobrante contrapartida_faltante caja_faltante]
+      por_rol = lineas.group_by(&:rol_contable_semantico)
+      estructura = lineas.length == 4 && requeridos.all? do |rol|
+        linea = por_rol[rol]&.first
+        linea && linea.selector_tipo == 'cuenta_fija' && linea.omitir_si_cero == true
+      end
+      errores << 'Configure los cuatro roles de caja, sobrante y faltante con cuentas auxiliares fijas y omisión de ceros.' unless estructura
+      if estructura
+        caja_debito = por_rol['caja_sobrante'].first.cuenta_contable
+        caja_credito = por_rol['caja_faltante'].first.cuenta_contable
+        caja_valida = caja_debito&.estado? && caja_debito.is_control == false && caja_debito.tipo == 'R' &&
+          caja_debito.origen == 'D' && caja_debito.grupo_cuenta&.grupo.to_i == 1 &&
+          caja_debito.cuenta_control&.estado? && caja_debito.cuenta_control.is_control == true && caja_credito&.id == caja_debito.id
+        errores << 'El sobrante y faltante deben usar la misma cuenta auxiliar activa de activo para el efectivo.' unless caja_valida
+        contrapartidas = %w[contrapartida_sobrante contrapartida_faltante].map { |rol| por_rol[rol].first.cuenta_contable }
+        nominales = contrapartidas.all? do |cuenta|
+          cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == 'N' && cuenta.cuenta_control&.estado? && cuenta.cuenta_control.is_control == true
+        end
+        errores << 'Seleccione contrapartidas nominales activas y distintas para el sobrante y el faltante.' unless
+          nominales && contrapartidas.map(&:id).uniq.length == 2
+      end
+    end
     # Solo las líneas mapeadas a una forma de pago participan en unicidad y
     # restricciones de métodos. Los roles de banco dinámico FX son líneas pago,
     # pero no son mapeos de MetodoDePago.
@@ -48,11 +110,11 @@ class PlantillaAsientoAutomatico < ApplicationRecord
     if metodos_pago.uniq.length != metodos_pago.length
       errores << 'Cada forma de pago solo puede tener un mapeo de cuenta dentro de la plantilla.'
     end
-    if key == 'factura_venta_contado' && metodos_pago.empty?
-      errores << 'La plantilla de venta de contado debe configurar al menos una forma de pago.'
+    if %w[factura_venta_contado factura_compra_contado].include?(key) && metodos_pago.empty?
+      errores << 'La plantilla de contado debe configurar al menos una forma de pago.'
     elsif key == 'factura_venta_credito' && metodos_pago.any?
       errores << 'La plantilla de venta a crédito no puede incluir líneas de formas de pago.'
-    elsif !%w[factura_venta_contado recibo_ingreso factura_venta_credito pago_suplidor_cheque].include?(key) && metodos_pago.any?
+    elsif !%w[factura_venta_contado factura_compra_contado recibo_ingreso factura_venta_credito pago_suplidor_cheque].include?(key) && metodos_pago.any?
       errores << 'Las líneas por forma de pago solo aplican a ventas de contado y recibos de ingreso.'
     end
     if key == 'factura_venta_credito'
@@ -99,6 +161,26 @@ class PlantillaAsientoAutomatico < ApplicationRecord
               linea.importe_key != 'ganancia_perdida_realizada' || linea.omitir_si_cero != true
           end
       end
+    end
+    if key == 'liquidacion_tarjeta'
+      requeridos = %w[banco_liquidacion_tarjeta comision_liquidacion_tarjeta cuenta_tarjeta_origen]
+      errores << 'La liquidación requiere banco, comisión y cuenta histórica de tarjeta.' unless lineas.length == 3 && roles.sort == requeridos.sort
+      comision = lineas.find { |l| l.rol_contable_semantico == 'comision_liquidacion_tarjeta' }&.cuenta_contable
+      control = comision&.cuenta_control
+      valida = comision&.estado? && comision.is_control == false && comision.tipo == 'N' && comision.origen == 'D' &&
+        comision.grupo_cuenta&.grupo.to_i == 6 && control&.estado? && control.is_control && control.grupo_cuenta_id == comision.grupo_cuenta_id
+      errores << 'Seleccione un auxiliar nominal activo de gasto del grupo 6 para la comisión.' unless valida
+    end
+    if key == 'pago_suplidor_local_mixto'
+      roles_requeridos = %w[cuenta_por_pagar pago_mixto_efectivo pago_mixto_banco]
+      errores << 'El pago mixto requiere una CxP histórica, efectivo fijo y banco seleccionado.' unless
+        lineas.length == 3 && roles.sort == roles_requeridos.sort
+      efectivo = lineas.find { |l| l.rol_contable_semantico == 'pago_mixto_efectivo' }&.cuenta_contable
+      control = efectivo&.cuenta_control
+      valida = efectivo&.estado? && efectivo.is_control == false && efectivo.tipo == 'R' && efectivo.origen == 'D' &&
+        efectivo.grupo_cuenta&.grupo.to_i == 1 && control&.estado? && control.is_control &&
+        control.grupo_cuenta_id == efectivo.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([efectivo.id])
+      errores << 'Seleccione un auxiliar de efectivo activo del grupo 1, distinto de una cuenta bancaria.' unless valida
     end
     if key == 'pago_suplidor_cheque'
       cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar' }
@@ -179,6 +261,18 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       errores << 'Los roles de revaluación FX deben usar el lado y fuente de importe correspondientes.' if
         lineas.any? { |linea| lados[linea.rol_contable_semantico] != [linea.lado, linea.importe_key] }
     end
+    if key == 'nota_debito_venta'
+      lados = { 'ingreso_ventas' => 'credito', 'descuento_ventas' => 'debito',
+        'itbis_ventas' => 'credito', 'cuenta_por_cobrar' => 'debito' }
+      roles = lineas.map(&:selector_key)
+      errores << 'La nota de débito requiere ingreso y CxC históricos, sin repetir roles.' unless
+        %w[ingreso_ventas cuenta_por_cobrar].all? { |rol| roles.include?(rol) } && roles.uniq.size == roles.size
+      errores << 'Configure el lado, importe y cuenta histórica de cada rol de la nota de débito.' if lineas.any? do |linea|
+        opcional = %w[descuento_ventas itbis_ventas].include?(linea.selector_key)
+        linea.ambito != 'detalle' || linea.selector_tipo != 'cuenta_origen' || linea.importe_key != 'valor_funcional' ||
+          lados[linea.selector_key] != linea.lado || linea.omitir_si_cero != opcional
+      end
+    end
     if key == 'nota_credito_venta'
       roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar]
       roles_configurados = lineas.map(&:selector_key)
@@ -199,14 +293,15 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       errores << 'Las líneas de ingreso y CxC son obligatorias y no se pueden omitir por importe cero.' if
         lineas.any? { |linea| %w[ingreso_ventas cuenta_por_cobrar].include?(linea.selector_key) && linea.omitir_si_cero == true }
     end
-    if key == 'nota_credito_compra_fx'
-      cxp = lineas.select { |linea| linea.rol_contable_semantico == 'cuenta_por_pagar_fx' }
+    if %w[nota_credito_compra_fx nota_credito_compra_local].include?(key)
+      rol_cxp = key == 'nota_credito_compra_fx' ? 'cuenta_por_pagar_fx' : 'cuenta_por_pagar'
+      cxp = lineas.select { |linea| linea.rol_contable_semantico == rol_cxp }
       diferencias = lineas.select { |linea| %w[diferencia_wac_debito diferencia_wac_credito].include?(linea.rol_contable_semantico) }
       componentes = lineas - cxp - diferencias
       errores << 'La plantilla de NC de compra FX debe tener exactamente una línea de débito a la CxP histórica.' unless
         cxp.one? && cxp.first.ambito == 'documento' && cxp.first.lado == 'debito' &&
           cxp.first.importe_key == 'total' && cxp.first.selector_tipo == 'cuenta_origen' &&
-          cxp.first.selector_key == 'cuenta_por_pagar_fx' && !cxp.first.omitir_si_cero
+          cxp.first.selector_key == rol_cxp && !cxp.first.omitir_si_cero
       roles_permitidos = %w[inventario itbis_compras descuento_compras compras]
       roles = componentes.map(&:rol_contable_semantico)
       errores << 'Configure al menos un componente histórico de la factura para acreditar la CxP.' if componentes.empty?
@@ -433,8 +528,15 @@ class PlantillaAsientoAutomatico < ApplicationRecord
 
         errores << "El rol #{rol} debe estar configurado en #{lado} para invertir la venta histórica."
       end
-    elsif %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(key)
+    elsif %w[factura_compra factura_compra_contado factura_compra_contado_efectivo factura_compra_credito_extranjera].include?(key)
       lineas_inventario = lineas.select { |linea| linea.rol_contable_semantico == 'inventario' }
+      compras = lineas.select { |linea| linea.rol_contable_semantico == 'compras' }
+      descuentos = lineas.select { |linea| linea.rol_contable_semantico == 'descuento_compras' }
+      impuestos = lineas.select { |linea| linea.rol_contable_semantico == 'itbis_compras' }
+      errores << 'La compra admite una sola línea de servicios, descuento e ITBIS por rol.' if
+        [compras, descuentos, impuestos].any? { |grupo| grupo.length > 1 }
+      errores << 'El descuento de servicios requiere una base bruta por detalle.' if
+        descuentos.any? && (descuentos.first.ambito != 'detalle' || compras.first&.importe_key != 'base_bruta')
       if lineas_inventario.any?
         linea = lineas_inventario.first
         errores << 'El débito verificable de inventario debe ser una única línea por detalle con valor_funcional WAC, omitir_si_cero y cuenta articulo/inventario.' unless

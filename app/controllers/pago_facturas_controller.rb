@@ -1,5 +1,5 @@
 class PagoFacturasController < ApplicationController
-  before_action :authorize_contable_payment!, only: %i[create create_fx update crear_actualizar_pago revertir_fx revertir_apertura revertir_contable estado_fx]
+  before_action :authorize_contable_payment!, only: %i[create create_fx create_local_mixto update crear_actualizar_pago revertir_fx revertir_apertura revertir_contable estado_fx estado_local_mixto]
   before_action :set_pago_factura, only: [:show, :destroy]
 
 
@@ -49,6 +49,16 @@ class PagoFacturasController < ApplicationController
     resultado.send_response self
   end
 
+  def estado_local_mixto
+    habilitado = system_has_contabilidad == true && PlantillaAsientoAutomatico.vigente(Contabilidad::PagoSuplidorLocalMixto::EVENTO, Date.current).count == 1
+    render json: { data: habilitado, msg: [] }, status: :ok
+  end
+
+  def create_local_mixto
+    return render json: { data: nil, msg: ['El pago mixto requiere contabilidad activa.'] }, status: :conflict unless system_has_contabilidad == true
+    Contabilidad::PagoSuplidorLocalMixto.new(params).crear.send_response self
+  end
+
   # GET /pago_facturas/fx/estado
   def estado_fx
     habilitado = system_has_contabilidad == true &&
@@ -75,10 +85,15 @@ class PagoFacturasController < ApplicationController
 
   def revertir_contable
     return render json: { data: nil, msg: ['La reversa requiere contabilidad activa.'] }, status: :conflict unless system_has_contabilidad == true
+    if PagoSuplidorLocalMixto.exists?(pago_factura_id: params[:id])
+      reversa = Contabilidad::ReversionPagoSuplidorLocalMixto.new.revertir!(pago_id: params[:id], fecha_efectiva: params[:fecha_efectiva],
+        motivo: params[:motivo], request_key: params[:request_key], actor: current_user)
+      return render json: { data: { id: reversa.id }, msg: ['Pago revertido correctamente.'] }
+    end
     reversa = Contabilidad::ReversionPagoContable.new.revertir!(pago_id: params[:id], fecha_efectiva: params[:fecha_efectiva],
       motivo: params[:motivo], request_key: params[:request_key], actor: current_user)
     render json: { data: { id: reversa.id }, msg: ['Pago revertido correctamente.'] }
-  rescue Contabilidad::ReversionPagoContable::Error => error
+  rescue Contabilidad::ReversionPagoContable::Error, Contabilidad::ReversionPagoSuplidorLocalMixto::Error => error
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 

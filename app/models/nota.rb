@@ -46,6 +46,12 @@ class Nota < ApplicationRecord
     tipo_nota_id = (params[:tipo_factura_id] || params['tipo_factura_id']).to_s.to_i
     tipos_electronicos = [TiposNotasId.credito_electronica, TiposNotasId.debito_electronica].compact.map(&:to_i)
     is_electronica = (params[:serie] || params['serie']).to_s == SerieFactura.electronica.to_s || tipos_electronicos.include?(tipo_nota_id)
+    if system_has_contabilidad == true && is_electronica &&
+        [TiposNotasId.debito, TiposNotasId.debito_electronica].compact.map(&:to_i).include?(tipo_nota_id)
+      res.add_msg('La nota de débito electrónica requiere un flujo fiscal aceptado; no se reservó secuencia ni se envió a DGII.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :nota)
       fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :nota)
@@ -619,12 +625,14 @@ class Nota < ApplicationRecord
       payload_por_detalle: payload_faltantes)
     Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.validar!(nota: nota, preflight: true,
       asignaciones_faltantes: asignaciones_faltantes)
+    Contabilidad::AsientosAutomaticos::NotaDebitoVenta.new.validar!(nota: nota)
 
     response = apply_nota_balances_and_stock!(nota, params, idempotency_key,
       asignaciones_faltantes: asignaciones_faltantes, payload_faltantes: payload_faltantes)
     return response unless response.status_valid
 
     Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id)
+    Contabilidad::AsientosAutomaticos::NotaDebitoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id)
 
     sequence_response = Nota.update_secuencias(sequences, increment_secuencia_comprobante: true)
     return sequence_response unless sequence_response.status_valid
@@ -651,6 +659,12 @@ class Nota < ApplicationRecord
     invoice_ids = applications.map { |row| (row[:cabecera_factura_id] || row['cabecera_factura_id']).to_i }.uniq.sort
     invoices = CabeceraFactura.where(id: invoice_ids).order(:id).lock.to_a
     raise CreationError, 'Una o más facturas seleccionadas ya no existen.' unless invoices.map(&:id) == invoice_ids
+    if invoices.any? { |factura| RetencionAplicadaContable.activas.exists?(cabecera_factura_id: factura.id) ||
+        AjusteCobroContable.activas.exists?(cabecera_factura_id: factura.id) ||
+        AplicacionAnticipoContable.where(cabecera_factura_id: factura.id)
+          .where.not(id: ReversionAnticipoContable.where.not(aplicacion_anticipo_contable_id: nil).select(:aplicacion_anticipo_contable_id)).exists? }
+      raise CreationError, 'Una factura tiene anticipos, retenciones o descuentos aplicados; reviértalos antes de registrar la nota.'
+    end
     if AsignacionRegularizacionFaltante.activas_para_facturas?(invoice_ids)
       raise CreationError, 'Una compra seleccionada tiene faltantes regularizados pendientes de reversa física, WAC y contable; no se puede aplicar una nota de crédito hasta completar esa reversa.'
     end
@@ -1459,6 +1473,14 @@ class Nota < ApplicationRecord
           anular_con_faltantes = true
         end
         facturas_por_id = facturas.index_by(&:id)
+        if [TiposNotasId.debito, TiposNotasId.debito_electronica].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i) &&
+            facturas.any? { |f| f.detalle_recibos.exists? ||
+              RetencionAplicadaContable.activas.exists?(cabecera_factura_id: f.id) ||
+              AjusteCobroContable.activas.exists?(cabecera_factura_id: f.id) ||
+              AplicacionAnticipoContable.where(cabecera_factura_id: f.id)
+                .where.not(id: ReversionAnticipoContable.where.not(aplicacion_anticipo_contable_id: nil).select(:aplicacion_anticipo_contable_id)).exists? }
+          raise Inventario::Idempotency::Conflict, 'Revierta los cobros, anticipos y retenciones antes de anular la nota de débito.'
+        end
 
         aplicaciones = FacturaAplicada.where(nota_id: nota.id).order(:cabecera_factura_id, :id).lock.to_a
         unless aplicaciones.map(&:cabecera_factura_id).uniq.sort == factura_ids
@@ -1605,6 +1627,9 @@ class Nota < ApplicationRecord
           fecha_efectiva: fecha_anulacion.to_date,
           motivo: reason,
           actor: User.find(actor_id)
+        )
+        Contabilidad::AsientosAutomaticos::NotaDebitoVenta.new.revertir!(
+          nota: nota, fecha_efectiva: fecha_anulacion.to_date, motivo: reason, actor: User.find(actor_id)
         )
 
         nota.update!(estado: false, anulada_at: fecha_anulacion, anulada_por_id: actor_id.to_i, motivo_anulacion: reason)

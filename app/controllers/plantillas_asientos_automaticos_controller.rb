@@ -91,7 +91,7 @@ class PlantillasAsientosAutomaticosController < ApplicationController
         evento_key_override: @plantilla.key,
         importes_por_detalle: Inventario::SalidaValorizada.importes_por_detalle!(factura: factura)
       }
-    elsif Inventario::FuenteAsientoInventarioCompra::EVENTOS_COMPRA.include?(evento_key) &&
+    elsif ::FuenteAsientoInventarioCompra::EVENTOS_COMPRA.include?(evento_key) &&
         Inventario::FuenteAsientoInventarioCompra.rol_configurado?(@plantilla)
       {
         importes_por_detalle: Inventario::FuenteAsientoInventarioCompra.importes_por_detalle!(

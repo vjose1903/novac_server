@@ -167,9 +167,9 @@ module Inventario
         faltantes << 'Debe escoger el orden para asignar futuras recepciones a los faltantes.' if configuracion.orden_regularizacion_faltantes.blank?
         faltantes << 'Debe escoger qué hacer con faltantes pendientes al cerrar un período.' if configuracion.tratamiento_faltantes_cierre.blank?
       end
-      faltantes << 'Las facturas de compra nuevas pueden actualizar el saldo valorizado cuando la configuración esté completa, exista una apertura aprobada y los cargos indirectos se registren como gasto.'
-      faltantes << 'Las compras con cargos indirectos configurados para capitalización se bloquean porque su prorrateo aún no está implementado.'
-      faltantes << 'La edición, el reproceso retroactivo y la devolución de compras valorizadas aún no están habilitados. La anulación con faltantes solo admite compras a crédito sin pagos, notas ni movimientos posteriores ajenos.'
+      faltantes << 'Las compras nuevas valorizan bienes y distribuyen cargos de servicios marcados por valor, cantidad base o asignación manual según la política histórica. Requieren apertura aprobada y cuentas de compra configuradas.'
+      faltantes << 'Las notas de compras con cargos capitalizados requieren una política explícita de compensación del cargo y permanecen bloqueadas.'
+      faltantes << 'La edición y el reproceso retroactivo de compras valorizadas siguen bloqueados. Las notas y reversas admiten solo los casos con evidencia histórica verificable.'
       faltantes << (PoliticaFaltantes::HABILITADA ?
         'El costo provisional cero solo aplica a ventas normales a crédito, sin pagos, conduces ni emisión electrónica, con saldos físico y WAC conciliados.' :
         'Las facturas normales bloquean la venta si la salida física no cubre toda la cantidad facturada.')
@@ -234,7 +234,7 @@ module Inventario
         cogs_conduce_independiente_al_facturar_habilitado: false,
         compras_nuevas_valorizadas: true,
         correccion_y_reproceso_compras_habilitados: false,
-        cargos_indirectos_prorrateados_habilitados: false,
+        cargos_indirectos_prorrateados_habilitados: true,
         itbis_mixto_por_linea_habilitado: false,
         devoluciones_venta: true,
         existencia_inicial_articulo: true,
@@ -270,7 +270,7 @@ module Inventario
           reversa_compra_con_faltantes: PoliticaFaltantes::HABILITADA,
           promedio_ponderado_movil: false
         },
-        motivo: 'Los conduces independientes están habilitados parcialmente solo con política al_conducir: registran salida física/WAC y, si el snapshot contable estaba activo, COGS contra inventario. La factura normal puede asignar esos despachos a crédito sin repetir salida/COGS; las notas y reversiones soportan únicamente fuentes verificables y bloquean movimientos posteriores no reversibles. Se excluyen conduces históricos ambiguos y facturas externas, eCF, contado o con pagos/recibos. El modo independiente al_facturar sigue bloqueado. Las facturas normales y las facturas adelantadas con salida al facturar o al conducir valorizan sus cantidades con promedio móvil; con contabilidad activa requieren plantilla COGS publicada. Devoluciones de compra, producción y ajustes posteriores aún requieren sus propios flujos. Las compras siguen sin prorratear cargos indirectos y no permiten edición, anulación ni reproceso; por eso el costeo integral permanece deshabilitado.'
+        motivo: 'Los conduces independientes al_conducir y la asignación a facturas a crédito conservan la evidencia histórica y evitan duplicar costo. Las compras nuevas admiten bienes, servicios y cargos indirectos con reparto según la política. Las notas de compras con cargos capitalizados, el reproceso retroactivo y el modo independiente al_facturar permanecen bloqueados hasta completar su compensación segura. Consulte los límites de cada flujo antes de activarlo.'
       }
     end
 

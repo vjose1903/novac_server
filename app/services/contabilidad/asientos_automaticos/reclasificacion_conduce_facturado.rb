@@ -424,8 +424,9 @@ module Contabilidad
           origen_type: 'CabeceraConduce', origen_id: detalle.cabecera_conduce_id,
           origen_detalle_type: 'DetalleConduce', origen_detalle_id: detalle.id,
           articulo_id: detalle.articulo_id, tipo: 'venta', direccion: 'salida',
-          reversa_de_id: nil, reverso: false
+          reversa_de_id: nil
         ).to_a
+        movimientos = movimientos.reject { |movimiento| movimiento.reverso.present? }
         raise ReglaIncompletaError, ['El despacho debe conservar una única salida WAC histórica activa.'] unless
           movimientos.one? && movimientos.first.cantidad_base.to_d == detalle.cantidad_en_unidades.to_d && movimientos.first.valor_funcional.to_d.positive?
         movimientos.first

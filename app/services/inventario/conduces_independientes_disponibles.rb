@@ -107,19 +107,34 @@ module Inventario
       true
     end
 
-    def self.fuentes_exactas?(detalle_conduce)
+    # Se verifica antes de escribir WAC; no depende de que el WAC exista aún.
+    def self.fuente_fisica_exacta?(detalle_conduce, fecha: nil)
+      return false unless detalle_conduce&.persisted? && detalle_conduce.detalle_factura_id.nil? &&
+        detalle_conduce.evento_salida_factura_adelantada.blank? &&
+        detalle_conduce.cabecera_conduce&.estado? && detalle_conduce.cabecera_conduce.cliente_id.present? &&
+        detalle_conduce.articulo&.persisted? && MovimientoFisico.inventariable?(detalle_conduce.articulo) &&
+        politica_cogs_habilitada?(detalle_conduce)
+
       quantity = decimal!(detalle_conduce.cantidad_en_unidades, 'cantidad despachada')
       physical_rows = MovimientosInventario.where(
         origen_type: 'CabeceraConduce', origen_id: detalle_conduce.cabecera_conduce_id,
         origen_detalle_type: 'DetalleConduce', origen_detalle_id: detalle_conduce.id,
         articulo_id: detalle_conduce.articulo_id
       ).order(:id).to_a
-      physical_ok = physical_rows.length == 1 && begin
+      physical_rows.length == 1 && begin
         movement = physical_rows.first
         movement.reversa_de_id.nil? && !movement.reversa && movement.evento == 'conduce_salida' &&
           OperadoresMovimiento.return_operador(movement.accion) == '-' &&
-          decimal!(movement.cantidad_en_unidades, 'movimiento físico') == quantity
+          decimal!(movement.cantidad_en_unidades, 'movimiento físico') == quantity &&
+          (fecha.nil? || movement.fecha_efectiva&.to_date == fecha.to_date)
       end
+    rescue Error
+      false
+    end
+
+    def self.fuentes_exactas?(detalle_conduce)
+      quantity = decimal!(detalle_conduce.cantidad_en_unidades, 'cantidad despachada')
+      physical_ok = fuente_fisica_exacta?(detalle_conduce)
 
       wac_rows = MovimientoInventarioValorizado.where(
         origen_type: 'CabeceraConduce', origen_id: detalle_conduce.cabecera_conduce_id,

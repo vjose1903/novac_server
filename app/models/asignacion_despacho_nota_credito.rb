@@ -40,6 +40,7 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
 
     valor_wac = decimal_snapshot!(movimiento_wac.valor_funcional, 8, 'costo WAC devuelto')
     raise Error, 'El costo WAC devuelto debe ser positivo.' unless valor_wac.positive?
+    validar_valor_al_facturar!(valor_wac: valor_wac)
     if %w[al_conducir al_facturar_diferido al_facturar_directo].include?(modo_cogs)
       valor_gl = valor_gl_acumulado!(valor_wac)
       raise Error, 'El costo GL de la devolución redondea a cero a seis decimales.' unless valor_gl.positive?
@@ -56,6 +57,19 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
     raise Error, error.record.errors.full_messages.join(' ')
   ensure
     @sellado_inicial_en_progreso = false
+  end
+
+  # No hay una cuenta de diferencia configurada para separar el costo vigente
+  # del costo histórico de la asignación facturada. Exigir igualdad evita que
+  # el inventario GL diverja del ledger valorizado al registrar la devolución.
+  def validar_valor_al_facturar!(valor_wac:)
+    return true unless %w[al_facturar_diferido al_facturar_directo].include?(modo_cogs)
+
+    valor_gl = valor_gl_acumulado!(valor_wac.to_d)
+    unless valor_gl.positive? && valor_gl == valor_wac.to_d.round(6, BigDecimal::ROUND_HALF_UP)
+      raise Error, 'La devolución al facturar tiene una diferencia entre WAC y COGS histórico; requiere una política y cuenta de diferencia antes de contabilizar.'
+    end
+    true
   end
 
   def snapshot_contable_capturado?
@@ -156,7 +170,7 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
         asignacion_factura.cuenta_contable_contrapartida_id.to_s == inventory.id.to_s && asignacion_factura.cuenta_contable_transitoria_id.nil?
       wac = MovimientoInventarioValorizado.where(origen_type: 'CabeceraConduce', origen_id: dispatch.cabecera_conduce_id,
         origen_detalle_type: 'DetalleConduce', origen_detalle_id: dispatch.id, articulo_id: dispatch.articulo_id,
-        tipo: 'venta', direccion: 'salida', reversa_de_id: nil, reverso: false).to_a
+        tipo: 'venta', direccion: 'salida', reversa_de_id: nil).to_a.reject { |movimiento| movimiento.reverso.present? }
       raise Error, 'El despacho al_conducir no conserva una salida WAC única.' unless wac.one? && wac.first.valor_funcional.to_d.positive?
       dispatch_gl = wac.first.valor_funcional.to_d.round(6, BigDecimal::ROUND_HALF_UP)
       historical_lines[:inventario] = validar_linea_asiento!(event_key: 'factura_venta_costo_ventas', origen_type: 'DetalleConduce', origen_id: dispatch.id,
@@ -219,7 +233,7 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
     amount = debits.one? ? debits.first.valor_debito.to_d : BigDecimal('0')
     wac = MovimientoInventarioValorizado.where(origen_type: 'CabeceraConduce', origen_id: dispatch.cabecera_conduce_id,
       origen_detalle_type: 'DetalleConduce', origen_detalle_id: dispatch.id, articulo_id: dispatch.articulo_id,
-      tipo: 'venta', direccion: 'salida', reversa_de_id: nil, reverso: false).to_a
+      tipo: 'venta', direccion: 'salida', reversa_de_id: nil).to_a.reject { |movimiento| movimiento.reverso.present? }
     unless amount.positive? && amount == amount.round(6, BigDecimal::ROUND_HALF_UP) && debits.first.valor_credito.nil? &&
         credits.one? && credits.first.valor_credito.to_d == amount && credits.first.valor_debito.nil? &&
         debits.first.cuenta_contable_auxiliar_id.to_s == transit_id.to_s && credits.first.cuenta_contable_auxiliar_id.to_s == inventory_id.to_s &&

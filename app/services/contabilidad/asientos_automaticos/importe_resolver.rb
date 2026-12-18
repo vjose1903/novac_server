@@ -1,7 +1,8 @@
 module Contabilidad
   module AsientosAutomaticos
     class ImporteResolver
-      FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional valor_funcional_origen_fx wac_devolucion_compra valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente].freeze
+      FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional valor_funcional_origen_fx wac_devolucion_compra valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente sobrante_caja faltante_caja monto_efectivo monto_transferencia].freeze
+      FUENTES_DOCUMENTO = %w[neto_tarjeta comision_tarjeta bruto_tarjeta monto_anticipo monto_retencion monto_descuento_cobro].freeze
       FUENTES_DERIVADAS = %w[base_neta base_bruta].freeze
       FUENTES_VALIDAS = LineaPlantillaAsientoAutomatico::FUENTES_IMPORTE_VALIDAS
 
@@ -11,7 +12,7 @@ module Contabilidad
           raise ReglaIncompletaError, ["La línea #{orden} usa una fuente de importe desconocida: #{fuente}."]
         end
 
-        valores = FUENTES_DIRECTAS.index_with do |nombre|
+        valores = (FUENTES_DIRECTAS + FUENTES_DOCUMENTO).index_with do |nombre|
           valor = if valores_detalle.respond_to?(:key?) && valores_detalle.key?(nombre.to_sym)
             valores_detalle[nombre.to_sym]
           elsif detalle
@@ -25,7 +26,7 @@ module Contabilidad
         end
 
         bruto = case fuente
-        when *FUENTES_DIRECTAS
+        when *FUENTES_DIRECTAS, *FUENTES_DOCUMENTO
           valores[fuente]
         when 'base_neta'
           calcular_derivado(valores, %w[total itbis], orden) { |total, itbis| total - itbis }

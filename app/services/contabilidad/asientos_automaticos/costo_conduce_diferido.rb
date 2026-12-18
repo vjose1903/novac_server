@@ -26,8 +26,9 @@ module Contabilidad
           origen_type: 'CabeceraConduce', origen_id: conduce.id,
           origen_detalle_type: 'DetalleConduce', origen_detalle_id: detalle.id,
           articulo_id: detalle.articulo_id, tipo: 'venta', direccion: 'salida',
-          reversa_de_id: nil, reverso: false
+          reversa_de_id: nil
         ).to_a
+        fuente_wac = fuente_wac.reject { |movimiento| movimiento.reverso.present? }
         unless fuente_wac.one? && fuente_wac.first.id == movimiento_wac&.id &&
             fuente_wac.first.cantidad_base.to_d == detalle.cantidad_en_unidades.to_d &&
             fuente_wac.first.valor_funcional.to_d.positive?

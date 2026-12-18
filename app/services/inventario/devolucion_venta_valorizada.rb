@@ -114,13 +114,18 @@ module Inventario
         raise Error, 'La devolución acumulada supera las unidades del despacho seleccionado.' if cantidad_acumulada > origen.cantidad_base.to_d
 
         if politica == 'revertir_costo_origen'
-          valor_objetivo(origen, cantidad_acumulada, valor_previo)
+          valor = valor_objetivo(origen, cantidad_acumulada, valor_previo)
         else
           validar_promedio_vigente!(articulo_id: origen.articulo_id)
+          saldo = SaldoInventarioValorizado.find_by!(articulo_id: origen.articulo_id)
+          valor = (cantidad * saldo.costo_promedio_funcional.to_d).round(LedgerValorizado::DECIMALES_VALOR, BigDecimal::ROUND_HALF_UP)
         end
+        contexto.fetch(:asignacion).validar_valor_al_facturar!(valor_wac: valor)
         validar_fecha_y_orden!(nota: nota, articulo_id: origen.articulo_id)
       end
       true
+    rescue AsignacionDespachoNotaCredito::Error => error
+      raise Error, error.message
     end
 
     def registrar_asignaciones_despacho!(nota:, detalle:, actor:)

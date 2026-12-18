@@ -51,6 +51,18 @@ class CabeceraFactura < ApplicationRecord
   validate :fecha_equivalente_no_modificable_despues_dgii, on: :update
   validate :bloquear_venta_en_moneda_extranjera
   before_update :proteger_snapshot_monetario_fx
+  before_update :proteger_snapshot_cargos_indirectos
+  before_destroy -> { proteger_snapshot_cargos_indirectos(true) }
+  before_update :proteger_liquidacion_tarjeta
+  before_destroy :proteger_liquidacion_tarjeta
+  before_update :proteger_anticipo_contable
+  before_destroy -> { proteger_anticipo_contable(true) }
+  before_update :proteger_retencion_aplicada
+  before_destroy -> { proteger_retencion_aplicada(true) }
+  before_update :proteger_ajuste_cobro
+  before_destroy -> { proteger_ajuste_cobro(true) }
+  before_update :proteger_nota_credito_compra_local
+  before_destroy -> { proteger_nota_credito_compra_local(true) }
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_partida_cxp_fx
   before_destroy :proteger_borrado_partida_cxp_fx
@@ -60,6 +72,49 @@ class CabeceraFactura < ApplicationRecord
 
   # Callbacks
   after_create :generar_identificador
+
+  def proteger_liquidacion_tarjeta
+    LiquidacionTarjeta.bloquear_origen!('CabeceraFactura', id)
+  rescue ArgumentError => error
+    errors.add(:base, error.message)
+    throw(:abort)
+  end
+
+  def proteger_anticipo_contable(destruyendo = false)
+    return if !destruyendo && (changes_to_save.keys - %w[balance pagada fecha_completada updated_at]).empty?
+    return unless AplicacionAnticipoContable.where(cabecera_factura_id: id)
+      .where.not(id: ReversionAnticipoContable.where.not(aplicacion_anticipo_contable_id: nil).select(:aplicacion_anticipo_contable_id)).exists?
+
+    errors.add(:base, 'La factura tiene anticipos aplicados; reviértalos antes de modificarla.')
+    throw(:abort)
+  end
+
+  def proteger_retencion_aplicada(destruyendo = false)
+    return if !destruyendo && (changes_to_save.keys - %w[balance pagada fecha_completada updated_at]).empty?
+    return unless RetencionAplicadaContable.activas.exists?(cabecera_factura_id: id)
+
+    errors.add(:base, 'La factura tiene retenciones aplicadas; reviértalas antes de modificarla.')
+    throw(:abort)
+  end
+
+  def proteger_ajuste_cobro(destruyendo = false)
+    return if !destruyendo && (changes_to_save.keys - %w[balance pagada fecha_completada updated_at]).empty?
+    return unless AjusteCobroContable.activas.exists?(cabecera_factura_id: id)
+
+    errors.add(:base, 'La factura tiene descuentos financieros aplicados; reviértalos antes de modificarla.')
+    throw(:abort)
+  end
+
+  def proteger_nota_credito_compra_local(destruyendo = false)
+    return if !destruyendo && @actualizando_saldo_nc_compra_local &&
+      (changes_to_save.keys - %w[balance pagada fecha_completada updated_at]).empty?
+    return if !destruyendo && changes_to_save.empty?
+    activas = AplicacionNotaCreditoCompraLocal.where(cabecera_factura_id: id)
+      .where.not(nota_credito_compra_id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id))
+    return unless activas.exists?
+    errors.add(:base, 'La compra tiene una nota de crédito local activa; reviértala antes de modificar o liquidar la factura.')
+    throw(:abort)
+  end
 
   # Únicamente la aprobación de apertura crea estas cabeceras técnicas; no emiten
   # documentos fiscales ni ejecutan el proceso normal de ventas o compras.
@@ -127,10 +182,21 @@ class CabeceraFactura < ApplicationRecord
       divisa_funcional_id divisa_funcional_codigo_snapshot total_divisa_decimal itbis_divisa_decimal
       descuento_divisa_decimal total_funcional_decimal itbis_funcional_decimal descuento_funcional_decimal
       total_funcional_redondeo_decimal itbis_funcional_redondeo_decimal descuento_funcional_redondeo_decimal
+      cargos_indirectos_politica_snapshot base_prorrateo_snapshot itbis_recuperable_compra_snapshot cargo_indirecto_total_divisa
     ]
     return unless campos.any? { |campo| will_save_change_to_attribute?(campo) }
 
     errors.add(:base, 'El snapshot monetario de una factura FX es inmutable; registre una nota de crédito o un evento compensatorio.')
+    throw(:abort)
+  end
+
+  def proteger_snapshot_cargos_indirectos(destruyendo = false)
+    return unless cargo_indirecto_total_divisa_in_database.present?
+
+    campos = %w[cargos_indirectos_politica_snapshot base_prorrateo_snapshot itbis_recuperable_compra_snapshot cargo_indirecto_total_divisa]
+    return unless destruyendo || campos.any? { |campo| will_save_change_to_attribute?(campo) }
+
+    errors.add(:base, 'La distribución histórica de cargos de compra no se puede modificar ni eliminar.')
     throw(:abort)
   end
 
@@ -179,6 +245,18 @@ class CabeceraFactura < ApplicationRecord
   end
 
   public
+
+  def actualizar_saldo_nc_compra_local!(balance:, pagada:, fecha_completada:)
+    raise ArgumentError, 'El saldo requiere una transacción de nota de crédito local.' unless self.class.connection.transaction_open?
+    aplicacion = AplicacionNotaCreditoCompraLocal.where(cabecera_factura_id: id).order(id: :desc).first!
+    revertida = ReversionNotaCreditoCompra.exists?(nota_credito_compra_id: aplicacion.nota_credito_compra_id)
+    esperado = revertida ? aplicacion.saldo_anterior : aplicacion.saldo_posterior
+    raise ArgumentError, 'El saldo solicitado no coincide con la aplicación histórica.' unless balance.to_d.round(6) == esperado
+    @actualizando_saldo_nc_compra_local = true
+    update!(balance: balance, pagada: pagada, fecha_completada: fecha_completada)
+  ensure
+    @actualizando_saldo_nc_compra_local = false
+  end
 
   def anular_desde_reversa_compra_faltante!(fecha:)
     raise ArgumentError, 'La reversa requiere compra, transacción y asiento compensatorio.' unless
@@ -288,7 +366,7 @@ class CabeceraFactura < ApplicationRecord
 
   # ===================================================================================================================================================
 
-  def self.create_factura(params, is_save = false)
+  def self.create_factura(params, is_save = false, encolar_fallo: true, solicitud_reproceso: nil)
     res = Response.new
     dgii_result = nil
     dgii_job_id = nil
@@ -304,8 +382,13 @@ class CabeceraFactura < ApplicationRecord
       fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :cabecera_factura)
         .merge('actor_id' => get_current_user[:id])
       fingerprint = Inventario::Idempotency.fingerprint(fingerprint_payload)
+      if solicitud_reproceso
+        Contabilidad::SolicitudesContablesPendientes.validar_reproceso!(solicitud_reproceso, params, get_current_user)
+        fingerprint = solicitud_reproceso.fingerprint
+      end
 
-      CabeceraFactura.transaction do
+      CabeceraFactura.transaction(requires_new: true) do
+        solicitud_contable = Contabilidad::SolicitudesContablesPendientes.validar_clave!(idempotency_key, fingerprint)
         Inventario::Ledger.lock!
         ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
         dgii_creation_context[:tipo_de_documento] = TipoFactura.find_by_id(params[:FACTURA_DE])
@@ -324,8 +407,7 @@ class CabeceraFactura < ApplicationRecord
         end
 
         configuracion_costeo_snapshot = nil
-        es_compra_con_costeo = obtener_parametro(params, :tipo).to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
-          requiere_costeo_compra?(params)
+        es_compra_con_costeo = obtener_parametro(params, :tipo).to_s.downcase == TiposFacturasDescripcion.compra.downcase
         if es_compra_con_costeo
           Contabilidad::AdvisoryLock.acquire!(Inventario::ConfiguracionCosteo::LOCK_KEY)
           configuracion_costeo_snapshot = ConfiguracionInventarioCosteo.lock.find_by(
@@ -359,6 +441,14 @@ class CabeceraFactura < ApplicationRecord
           actor_id: get_current_user[:id],
           response_payload: response_payload
         )
+        Contabilidad::SolicitudesContablesPendientes.resolver!(solicitud_contable, record_id)
+      end
+      if encolar_fallo && !res.status_valid && dgii_creation_context[:fallo_contable_reintentable]
+        pendiente = Contabilidad::SolicitudesContablesPendientes.registrar_venta_local!(
+          params: params, actor: get_current_user, error: dgii_creation_context[:fallo_contable_reintentable],
+          fecha: dgii_creation_context[:fecha_fallo_contable], divisa_id: dgii_creation_context[:divisa_fallo_contable]
+        )
+        res.add_msg("Solicitud contable ##{pendiente.id} pendiente de reproceso.") if pendiente.respond_to?(:id)
       end
     rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict => error
       res.add_msg(error.message)
@@ -421,6 +511,23 @@ class CabeceraFactura < ApplicationRecord
 
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
     cabecera_factura.inventario_costeo_configuracion_snapshot = configuracion_costeo_snapshot
+    if cabecera_factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+      begin
+        detalles = Array(obtener_parametro(params, :detalle_facturas))
+        reparto = Inventario::ProrrateoCargosCompra.preparar!(detalles: detalles,
+          configuracion: configuracion_costeo_snapshot, contabilidad: system_has_contabilidad == true)
+        cabecera_factura.assign_attributes(cargos_indirectos_politica_snapshot: reparto[:politica],
+          base_prorrateo_snapshot: reparto[:base], itbis_recuperable_compra_snapshot: reparto[:itbis],
+          cargo_indirecto_total_divisa: reparto[:total])
+        detalles = detalles.map.with_index do |detalle, index|
+          detalle.merge(es_cargo_indirecto: reparto[:cargos][index],
+            cargo_indirecto_asignado_divisa: reparto[:asignaciones][index])
+        end
+        params = params.merge(detalle_facturas: detalles)
+      rescue Inventario::ProrrateoCargosCompra::Error => error
+        return set_error_response(Response.new, error.message)
+      end
+    end
     if cabecera_factura.is_adelantada?
       begin
         detalles_payload = Array(obtener_parametro(params, :detalle_facturas))
@@ -446,11 +553,11 @@ class CabeceraFactura < ApplicationRecord
       compra_local_contado = cabecera_factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
         cabecera_factura.condicion.to_s.casecmp('Contado').zero? &&
         cabecera_factura.divisa&.estado && cabecera_factura.divisa.is_principal
-      if compra_local_contado && MetodoDePago.todos_en_efectivo?(pagos) &&
+      if system_has_contabilidad == true && compra_local_contado &&
           !MetodoDePago.total_coincide?(pagos, cabecera_factura.total_factura)
         return set_error_response(
           Response.new,
-          'Los pagos en efectivo de una compra local de contado deben sumar exactamente el total de la factura.'
+          'Los pagos de una compra local de contado deben sumar exactamente el total de la factura.'
         )
       end
       cabecera_factura.forma_pago = MetodoDePago.resumen(pagos)
@@ -523,6 +630,9 @@ class CabeceraFactura < ApplicationRecord
       Inventario::RegularizadorFaltantesPorCompra::Error,
       ActiveRecord::RecordInvalid,
       ArgumentError => error
+      dgii_creation_context[:fallo_contable_reintentable] = error.message
+      dgii_creation_context[:fecha_fallo_contable] = cabecera_factura.fecha_equivalente
+      dgii_creation_context[:divisa_fallo_contable] = cabecera_factura.divisa_id
       return set_error_response(Response.new, "No se pudo crear el asiento automático de la factura; la operación fue revertida. #{error.message}")
     end
 
@@ -793,15 +903,18 @@ class CabeceraFactura < ApplicationRecord
       tasa_cambio_id = tasa_cambio.id
     end
 
-    [
-      {
+    atributos = {
         divisa_id: divisa.id,
         tasa_cambio_id: tasa_cambio_id,
         tasa_aplicada: tasa,
         tasa_fecha_aplicada: fecha,
         divisa_codigo_snapshot: divisa.code.presence || divisa.simbolo.presence || divisa.nombre
-      }, nil
-    ]
+    }
+    if divisa.is_principal
+      atributos.merge!(divisa_funcional_id: divisa.id, divisa_funcional_codigo_snapshot: atributos[:divisa_codigo_snapshot],
+        fuente_tasa_fx: 'moneda_funcional')
+    end
+    [atributos, nil]
   rescue ArgumentError, TypeError
     [nil, 'La fecha de la factura no es válida para resolver la tasa de cambio.']
   end
@@ -811,6 +924,12 @@ class CabeceraFactura < ApplicationRecord
     return [snapshot_actual_divisa(factura), nil] if factura && !tiene_divisa
 
     divisa_id = obtener_parametro(params, :divisa_id) if tiene_divisa
+    if divisa_id.blank? && factura.nil? && system_has_contabilidad == true
+      principales = Divisa.where(estado: true, is_principal: true).limit(2).to_a
+      return [nil, 'Debe existir exactamente una divisa funcional activa para registrar la venta.'] unless principales.one?
+
+      divisa_id = principales.first.id
+    end
     return [{}, nil] if divisa_id.blank?
 
     divisa = Divisa.find_by(id: divisa_id, estado: true)
@@ -878,9 +997,9 @@ class CabeceraFactura < ApplicationRecord
     divisa = es_compra ? Divisa.find_by(id: snapshot_divisa[:divisa_id]) : nil
     compra_local_contado = es_compra && factura.condicion.to_s.casecmp('Contado').zero? &&
       divisa&.estado && divisa.is_principal
-    if compra_local_contado && MetodoDePago.todos_en_efectivo?(pagos) &&
+    if system_has_contabilidad == true && compra_local_contado &&
         !MetodoDePago.total_coincide?(pagos, params['total_factura'])
-      return [nil, nil, false, 'Los pagos en efectivo de una compra local de contado deben sumar exactamente el total de la factura.']
+      return [nil, nil, false, 'Los pagos de una compra local de contado deben sumar exactamente el total de la factura.']
     end
 
     [preserva_pagos ? nil : pagos, forma_pago, preserva_pagos, nil]
@@ -910,7 +1029,7 @@ class CabeceraFactura < ApplicationRecord
 
     # Despues de un cuadre cerrado, facturas/notas/recibos comparten
     # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-    cabecera_factura.fecha_equivalente        = params[:fecha_equivalente] || (today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now)
+    cabecera_factura.fecha_equivalente        = params[:fecha_equivalente].present? ? FechaOperativa.en_zona(params[:fecha_equivalente]) : (today_cuadre ? CabeceraFactura.calculateNextDay : Time.current)
     cabecera_factura.fecha_completada         = params[:condicion] == 'Contado' ? cabecera_factura.fecha_equivalente : nil
     cabecera_factura.user_id                  = get_current_user[:id]
     cabecera_factura.numero_comprobante       = data_secuencias[:numero_comprobante]
@@ -1043,24 +1162,21 @@ class CabeceraFactura < ApplicationRecord
     contado_efectivo = compra_contado_efectivo?(factura)
     divisa_principal = factura.divisa
     unless divisa_principal&.estado
-      mensajes << 'AVISO: no se pudo confirmar una divisa activa para la compra; quedó sin asiento automático.'
-      return mensajes
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La compra requiere una divisa activa para contabilizarse.']
     end
 
     evento_key = if divisa_principal.is_principal
-      unless credito || contado_efectivo
-        mensajes << 'AVISO: la compra quedó sin asiento automático; solo está integrado el crédito local y el contado local pagado íntegramente en efectivo.'
-        return mensajes
+      unless credito || factura.condicion.to_s.casecmp('Contado').zero?
+        raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La compra debe ser a crédito o de contado.']
       end
       unless factura.tasa_aplicada.to_d == BigDecimal('1')
         raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La factura está en la moneda principal, pero su tasa histórica no es 1; no se puede contabilizar con seguridad.']
       end
-      contado_efectivo ? 'factura_compra_contado_efectivo' : 'factura_compra'
+      credito ? 'factura_compra' : (contado_efectivo ? 'factura_compra_contado_efectivo' : 'factura_compra_contado')
     elsif credito
       'factura_compra_credito_extranjera'
     else
-      mensajes << 'AVISO: la compra en moneda extranjera no es a crédito; ese flujo queda sin asiento automático.'
-      return mensajes
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ['La compra extranjera de contado requiere evidencia de moneda y tasa por medio de pago.']
     end
 
     fecha = factura.fecha_equivalente&.to_date
@@ -1068,8 +1184,7 @@ class CabeceraFactura < ApplicationRecord
 
     plantillas = PlantillaAsientoAutomatico.vigente(evento_key, fecha).limit(2).to_a
     if plantillas.empty?
-      mensajes << "AVISO: la factura quedó sin asiento automático porque no hay una regla #{evento_key} publicada y vigente."
-      return mensajes
+      raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ["No hay una regla #{evento_key} publicada y vigente para la compra."]
     end
     if plantillas.length > 1
       raise Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ["Hay más de una versión publicada de #{evento_key} vigente para la fecha de la factura."]
@@ -1102,7 +1217,8 @@ class CabeceraFactura < ApplicationRecord
         descuento_valor: factura.descuento
       },
       importes_por_detalle: importes_por_detalle,
-      contexto: { tercero: tercero, entidad: tercero, detalles: detalles },
+      contexto: { tercero: tercero, entidad: tercero, detalles: detalles, pagos: factura.metodos_de_pago.order(:id).to_a,
+        configuracion_costeo_compra: factura.inventario_costeo_configuracion_snapshot },
       conversion_factor: previsualizacion.fetch(:conversion).fetch(:moneda_funcional_factor)
     )
     asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
@@ -2961,6 +3077,10 @@ class CabeceraFactura < ApplicationRecord
     CabeceraFactura.transaction do
       ActiveRecord::Base.connection.execute('SELECT pg_advisory_xact_lock(874310237)')
       current_factura.reload(lock: true)
+      if current_factura.tiene_asiento_automatico_procesado? || current_factura.es_apertura_auxiliar?
+        res = set_error_response(res, 'La factura tiene historial contable. Corríjala mediante una nota de crédito autorizada; no se puede reemplazar su comprobante.')
+        raise ActiveRecord::Rollback
+      end
       unless current_factura.estado && current_factura.serie == SerieFactura.normal &&
           !current_factura.is_external && !current_factura.is_ncf_modificado
         res = set_error_response(res, 'Solo se pueden reemplazar facturas normales, activas y sin un reemplazo vigente.')

@@ -9,11 +9,11 @@ module Contabilidad
       ESCALA_DOCUMENTO = 2
 
       def capturar!(factura:)
-        return unless compra_fx_credito?(factura)
+        return unless compra_credito?(factura)
 
         tasa = decimal_positivo!(factura.tasa_aplicada, 'tasa aplicada')
-        unless factura.tasa_fecha_aplicada&.to_date == factura.fecha_equivalente&.to_date &&
-            factura.divisa_codigo_snapshot.present?
+        unless factura.tasa_fecha_aplicada&.to_date == factura.fecha_equivalente&.to_date && factura.divisa_codigo_snapshot.present? &&
+            (!factura.divisa.is_principal || (tasa == 1 && factura.divisa_funcional_id == factura.divisa_id))
           raise Error, 'La compra extranjera no conserva su divisa, fecha de tasa y tasa histórica completas.'
         end
 
@@ -74,6 +74,11 @@ module Contabilidad
       def compra_fx_credito?(factura)
         factura&.tipo.to_s.casecmp('compra').zero? && factura.condicion.to_s.casecmp('crédito').zero? &&
           factura.divisa_id.present? && factura.divisa&.is_principal == false
+      end
+
+      def compra_credito?(factura)
+        compra_fx_credito?(factura) || (factura&.tipo.to_s.casecmp('compra').zero? &&
+          factura.condicion.to_s.casecmp('crédito').zero? && factura.divisa&.is_principal == true)
       end
 
       private

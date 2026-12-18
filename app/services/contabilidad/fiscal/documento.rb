@@ -6,9 +6,10 @@ module Contabilidad
     class Documento
       EVENTOS = {
         'venta' => %w[factura_venta_credito factura_venta_contado],
-        'compra' => %w[factura_compra factura_compra_contado_efectivo factura_compra_credito_extranjera],
+        'compra' => %w[factura_compra factura_compra_contado factura_compra_contado_efectivo factura_compra_credito_extranjera],
         'nota_venta' => %w[nota_credito_venta],
-        'nota_compra' => %w[nota_credito_compra_fx]
+        'nota_debito_venta' => %w[nota_debito_venta],
+        'nota_compra' => %w[nota_credito_compra_fx nota_credito_compra_local]
       }.freeze
 
       def self.cargar!(tipo, id)
@@ -45,8 +46,9 @@ module Contabilidad
           original = nil
           evento = lado
         when Nota
-          raise Error, 'Solo se admiten notas de crédito activas con asiento.' unless @doc.estado? &&
-            [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.include?(@doc.tipo_factura_id)
+          credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.include?(@doc.tipo_factura_id)
+          debito = @doc.tipo_factura_id == TiposNotasId.debito && @doc.serie != SerieFactura.electronica
+          raise Error, 'Solo se admiten notas de crédito o débito local activas con asiento.' unless @doc.estado? && (credito || debito)
           facturas = @doc.facturas_aplicadas.includes(:cabecera_factura).map(&:cabecera_factura).compact
           raise Error, 'La nota debe afectar una sola factura fiscal.' unless facturas.one?
           original = facturas.first.numero_comprobante
@@ -56,7 +58,8 @@ module Contabilidad
           total, itbis = @doc.total, @doc.itbis
           raise Error, 'Nota de venta FX sin evidencia funcional.' if facturas.first.divisa && !facturas.first.divisa.is_principal?
           moneda, tasa = facturas.first.divisa_codigo_snapshot.presence || facturas.first.divisa&.code, facturas.first.tasa_aplicada
-          lado, evento = 'venta', 'nota_venta'
+          lado, evento = 'venta', debito ? 'nota_debito_venta' : 'nota_venta'
+          tipo_nota = 'debito' if debito
         when NotaCreditoCompra
           raise Error, 'La nota de compra no está aplicada localmente o fue revertida.' unless @doc.disposicion_local && !@doc.reversion_local
           fecha, ncf = @doc.fecha_equivalente&.to_date, @doc.numero_documento
@@ -90,7 +93,7 @@ module Contabilidad
           ncf_modificado: original, tercero_type: tercero.first, tercero_id: tercero.last,
           moneda: moneda.to_s.upcase, tasa: tasa&.to_s, total: decimal(total).round(2).to_s('F'),
           itbis: itbis && decimal(itbis).round(2).to_s('F'), asiento_id: asiento.id, lineas: lineas
-        }.deep_stringify_keys
+        }.merge(tipo_nota ? { tipo_nota: tipo_nota } : {}).deep_stringify_keys
       end
 
       def self.huella(snapshot)

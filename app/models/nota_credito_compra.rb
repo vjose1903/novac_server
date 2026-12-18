@@ -8,7 +8,7 @@ class NotaCreditoCompra < ApplicationRecord
   belongs_to :suplidor
   belongs_to :user
   belongs_to :divisa
-  belongs_to :tasa_cambio, class_name: 'TasaCambio'
+  belongs_to :tasa_cambio, class_name: 'TasaCambio', optional: true
   has_one :reserva_documento, class_name: 'NotaCreditoCompraReservaDocumento', foreign_key: :nota_credito_compra_id,
     dependent: :restrict_with_error
   has_one :disposicion_local, class_name: 'DisposicionNotaCreditoCompra', foreign_key: :nota_credito_compra_id,
@@ -31,12 +31,17 @@ class NotaCreditoCompra < ApplicationRecord
     numericality: { greater_than: 0 }
   validates :tasa_documento_suplidor_snapshot, numericality: { greater_than: 0 }, allow_nil: true
   validate :validar_origen_compra
+  validate :validar_tasa_documento
   before_update :rechazar_cambios
   before_destroy :rechazar_eliminacion
 
   def contabilizada?
-    ContabilizacionAutomatica.exists?(evento_key: 'nota_credito_compra_fx', origen_type: self.class.name,
+    ContabilizacionAutomatica.exists?(evento_key: %w[nota_credito_compra_fx nota_credito_compra_local], origen_type: self.class.name,
       origen_id: id, revision: 1, estado: 'procesada')
+  end
+
+  def local_contable?
+    divisa_codigo_snapshot.to_s.upcase == 'DOP' && tasa_factura_snapshot.to_d == 1
   end
 
   def revertida?
@@ -60,6 +65,10 @@ class NotaCreditoCompra < ApplicationRecord
   end
 
   private
+
+  def validar_tasa_documento
+    errors.add(:tasa_cambio, 'es obligatoria para una nota en moneda extranjera.') if !local_contable? && tasa_cambio.blank?
+  end
 
   def validar_origen_compra
     return unless cabecera_factura && suplidor

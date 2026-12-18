@@ -11,6 +11,7 @@
 /log/*
 *.sql.bz2
 *.sql
+!db/schema_support.sql
 /tmp/*
 !/log/.keep
 !/tmp/.keep

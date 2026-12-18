@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -37,6 +37,35 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.boolean "mostrar_front"
+  end
+
+  create_table "ajustes_cobros_contables", force: :cascade do |t|
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "cliente_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "detalle_asiento_factura_id", null: false
+    t.bigint "cuenta_contable_documento_id", null: false
+    t.bigint "cuenta_contable_descuento_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "monto", precision: 18, scale: 2, null: false
+    t.decimal "saldo_documento_anterior", precision: 18, scale: 2, null: false
+    t.decimal "saldo_documento_posterior", precision: 18, scale: 2, null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "evidencia", null: false
+    t.text "motivo", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "index_ajustes_cobros_contables_on_cabecera_factura_id"
+    t.index ["cliente_id"], name: "index_ajustes_cobros_contables_on_cliente_id"
+    t.index ["cuenta_contable_descuento_id"], name: "idx_ajuste_cobro_cuenta_descuento"
+    t.index ["cuenta_contable_documento_id"], name: "idx_ajuste_cobro_cuenta_documento"
+    t.index ["detalle_asiento_factura_id"], name: "idx_ajuste_cobro_detalle_factura"
+    t.index ["divisa_id"], name: "index_ajustes_cobros_contables_on_divisa_id"
+    t.index ["request_key"], name: "idx_ajuste_cobro_request", unique: true
+    t.index ["usuario_id"], name: "index_ajustes_cobros_contables_on_usuario_id"
+    t.check_constraint "monto > 0::numeric AND (saldo_documento_anterior - monto) = saldo_documento_posterior AND saldo_documento_posterior >= 0::numeric", name: "chk_ajuste_cobro_importes"
   end
 
   create_table "ajustes_existencia_iniciales", force: :cascade do |t|
@@ -66,6 +95,109 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["user_actualizador_id"], name: "index_ajustes_existencia_iniciales_on_user_actualizador_id"
     t.index ["user_aprobador_id"], name: "index_ajustes_existencia_iniciales_on_user_aprobador_id"
     t.index ["user_creador_id"], name: "index_ajustes_existencia_iniciales_on_user_creador_id"
+  end
+
+  create_table "ajustes_inventario", force: :cascade do |t|
+    t.bigint "articulo_id", null: false
+    t.string "clase_ajuste", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "cantidad_indicada", precision: 30, scale: 12, null: false
+    t.decimal "cantidad_snapshot", precision: 30, scale: 12, null: false
+    t.decimal "valor_snapshot", precision: 24, scale: 8, null: false
+    t.bigint "ultimo_movimiento_wac_id"
+    t.decimal "costo_entrada", precision: 24, scale: 10
+    t.string "estado", default: "borrador", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.string "approval_request_key"
+    t.datetime "aprobada_at"
+    t.bigint "user_creador_id", null: false
+    t.bigint "user_aprobador_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["approval_request_key"], name: "index_ajustes_inventario_on_approval_request_key", unique: true
+    t.index ["articulo_id"], name: "index_ajustes_inventario_on_articulo_id"
+    t.index ["request_key"], name: "index_ajustes_inventario_on_request_key", unique: true
+    t.index ["ultimo_movimiento_wac_id"], name: "index_ajustes_inventario_on_ultimo_movimiento_wac_id"
+    t.index ["user_aprobador_id"], name: "index_ajustes_inventario_on_user_aprobador_id"
+    t.index ["user_creador_id"], name: "index_ajustes_inventario_on_user_creador_id"
+    t.check_constraint "cantidad_indicada >= 0::numeric AND cantidad_snapshot >= 0::numeric AND valor_snapshot >= 0::numeric", name: "chk_ajustes_inventario_saldos"
+    t.check_constraint "clase_ajuste::text = ANY (ARRAY['conteo'::character varying, 'merma'::character varying]::text[])", name: "chk_ajustes_inventario_clase"
+    t.check_constraint "estado::text = ANY (ARRAY['borrador'::character varying, 'aprobada'::character varying]::text[])", name: "chk_ajustes_inventario_estado"
+  end
+
+  create_table "anticipos_contables", force: :cascade do |t|
+    t.string "tipo", null: false
+    t.string "tercero_type", null: false
+    t.string "codigo_divisa", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.bigint "tercero_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "usuario_id", null: false
+    t.bigint "cuenta_contable_anticipo_id", null: false
+    t.bigint "cuenta_contable_efectivo_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "monto", precision: 18, scale: 2, null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_contable_anticipo_id"], name: "idx_anticipo_cuenta_anticipo"
+    t.index ["cuenta_contable_efectivo_id"], name: "idx_anticipo_cuenta_efectivo"
+    t.index ["divisa_id"], name: "index_anticipos_contables_on_divisa_id"
+    t.index ["request_key"], name: "idx_anticipo_request", unique: true
+    t.index ["usuario_id"], name: "index_anticipos_contables_on_usuario_id"
+    t.check_constraint "monto > 0::numeric AND (tipo::text = 'cliente'::text AND tercero_type::text = 'Cliente'::text OR tipo::text = 'suplidor'::text AND tercero_type::text = 'Suplidor'::text)", name: "chk_anticipo_tipo_monto"
+  end
+
+  create_table "apertura_auxiliar_aplicaciones", force: :cascade do |t|
+    t.bigint "apertura_auxiliar_documento_id", null: false
+    t.string "origen_type", null: false
+    t.bigint "origen_id", null: false
+    t.string "evento", null: false
+    t.bigint "aplicacion_origen_id"
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.decimal "importe_divisa", precision: 20, scale: 6, null: false
+    t.decimal "importe_funcional", precision: 20, scale: 6, null: false
+    t.date "fecha_operacion", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["apertura_auxiliar_documento_id", "origen_type", "origen_id", "evento"], name: "idx_ap_aux_ap_origen", unique: true
+    t.index ["apertura_auxiliar_documento_id"], name: "idx_ap_aux_ap_doc"
+    t.index ["aplicacion_origen_id"], name: "idx_ap_aux_ap_reversa", unique: true
+    t.index ["detalle_asiento_contable_id"], name: "idx_ap_aux_ap_gl", unique: true
+    t.check_constraint "(evento::text = ANY (ARRAY['liquidacion'::character varying, 'reversa'::character varying]::text[])) AND importe_divisa > 0::numeric AND importe_funcional > 0::numeric", name: "ap_aux_ap_validos"
+  end
+
+  create_table "apertura_auxiliar_documentos", force: :cascade do |t|
+    t.bigint "apertura_contable_linea_id", null: false
+    t.bigint "cabecera_factura_id"
+    t.string "entidad_type", null: false
+    t.bigint "entidad_id", null: false
+    t.string "numero_documento", null: false
+    t.date "fecha_documento", null: false
+    t.date "fecha_vencimiento"
+    t.bigint "divisa_id", null: false
+    t.bigint "divisa_funcional_id", null: false
+    t.string "divisa_codigo", limit: 30, null: false
+    t.string "divisa_funcional_codigo", limit: 30, null: false
+    t.string "tipo", limit: 10, null: false
+    t.date "fecha_corte", null: false
+    t.date "fecha_tasa", null: false
+    t.decimal "importe_divisa", precision: 20, scale: 6, null: false
+    t.decimal "tasa_aplicada", precision: 20, scale: 10, null: false
+    t.decimal "importe_funcional", precision: 20, scale: 6, null: false
+    t.jsonb "snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["apertura_contable_linea_id"], name: "idx_ap_aux_linea"
+    t.index ["cabecera_factura_id"], name: "idx_ap_aux_factura", unique: true
+    t.index ["divisa_funcional_id"], name: "idx_ap_aux_divisa_funcional"
+    t.index ["divisa_id"], name: "index_apertura_auxiliar_documentos_on_divisa_id"
+    t.index ["entidad_type", "entidad_id"], name: "idx_ap_aux_entidad"
+    t.index ["tipo", "entidad_type", "entidad_id", "numero_documento"], name: "idx_ap_aux_documento"
+    t.check_constraint "(tipo::text = ANY (ARRAY['cxc'::character varying, 'cxp'::character varying]::text[])) AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric", name: "ap_aux_importes_validos"
   end
 
   create_table "apertura_contable_lineas", force: :cascade do |t|
@@ -154,11 +286,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.datetime "descartada_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["request_key"], name: "idx_apertura_contable_request", unique: true
     t.index ["approval_request_key"], name: "idx_apertura_contable_approval", unique: true
     t.index ["discard_request_key"], name: "idx_apertura_contable_discard", unique: true
-    t.index ["periodo_fiscal_id"], name: "idx_apertura_contable_activa", unique: true, where: "estado IN ('borrador', 'aprobada')"
-    t.check_constraint "estado IN ('borrador', 'aprobada', 'descartada')", name: "apertura_contable_estado"
+    t.index ["periodo_fiscal_id"], name: "idx_apertura_contable_activa", unique: true, where: "((estado)::text = ANY ((ARRAY['borrador'::character varying, 'aprobada'::character varying])::text[]))"
+    t.index ["request_key"], name: "idx_apertura_contable_request", unique: true
+    t.check_constraint "estado::text = ANY (ARRAY['borrador'::character varying, 'aprobada'::character varying, 'descartada'::character varying]::text[])", name: "apertura_contable_estado"
   end
 
   create_table "aperturas_efectivo_divisas", force: :cascade do |t|
@@ -189,6 +321,50 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["user_creador_id"], name: "index_aperturas_efectivo_divisas_on_user_creador_id"
     t.index ["user_descartador_id"], name: "index_aperturas_efectivo_divisas_on_user_descartador_id"
     t.check_constraint "estado::text = 'borrador'::text AND user_aprobador_id IS NULL AND aprobada_at IS NULL AND approval_request_key IS NULL AND user_descartador_id IS NULL AND descartada_at IS NULL AND discard_request_key IS NULL AND motivo_descarte IS NULL OR estado::text = 'aprobada'::text AND user_aprobador_id IS NOT NULL AND aprobada_at IS NOT NULL AND approval_request_key IS NOT NULL AND user_descartador_id IS NULL AND descartada_at IS NULL AND discard_request_key IS NULL AND motivo_descarte IS NULL OR estado::text = 'descartada'::text AND user_aprobador_id IS NULL AND aprobada_at IS NULL AND approval_request_key IS NULL AND user_descartador_id IS NOT NULL AND descartada_at IS NOT NULL AND discard_request_key IS NOT NULL AND length(TRIM(BOTH FROM motivo_descarte)) > 0", name: "apertura_efectivo_divisa_estado_valido"
+  end
+
+  create_table "aplicaciones_anticipos_contables", force: :cascade do |t|
+    t.bigint "anticipo_contable_id", null: false
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "detalle_asiento_factura_id", null: false
+    t.bigint "cuenta_contable_documento_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "monto", precision: 18, scale: 2, null: false
+    t.decimal "saldo_documento_anterior", precision: 18, scale: 2, null: false
+    t.decimal "saldo_documento_posterior", precision: 18, scale: 2, null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["anticipo_contable_id"], name: "index_aplicaciones_anticipos_contables_on_anticipo_contable_id"
+    t.index ["cabecera_factura_id"], name: "index_aplicaciones_anticipos_contables_on_cabecera_factura_id"
+    t.index ["cuenta_contable_documento_id"], name: "idx_aplicacion_anticipo_cuenta"
+    t.index ["detalle_asiento_factura_id"], name: "idx_aplicacion_anticipo_gl"
+    t.index ["request_key"], name: "idx_aplicacion_anticipo_request", unique: true
+    t.index ["usuario_id"], name: "index_aplicaciones_anticipos_contables_on_usuario_id"
+    t.check_constraint "monto > 0::numeric", name: "chk_aplicacion_anticipo_monto"
+  end
+
+  create_table "aplicaciones_notas_credito_compra_locales", force: :cascade do |t|
+    t.bigint "nota_credito_compra_id", null: false
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "detalle_asiento_cxp_id", null: false
+    t.bigint "contabilizacion_automatica_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "monto", precision: 20, scale: 6, null: false
+    t.decimal "saldo_anterior", precision: 20, scale: 6, null: false
+    t.decimal "saldo_posterior", precision: 20, scale: 6, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "idx_on_cabecera_factura_id_c74b333f5d"
+    t.index ["contabilizacion_automatica_id"], name: "idx_aplicacion_nc_compra_posting"
+    t.index ["detalle_asiento_cxp_id"], name: "idx_aplicacion_nc_compra_cxp"
+    t.index ["nota_credito_compra_id"], name: "idx_aplicacion_nc_compra_local_nota", unique: true
+    t.index ["usuario_id"], name: "index_aplicaciones_notas_credito_compra_locales_on_usuario_id"
+    t.check_constraint "monto > 0::numeric AND (saldo_anterior - monto) = saldo_posterior AND saldo_posterior >= 0::numeric", name: "chk_aplicacion_nc_compra_local"
   end
 
   create_table "aplicaciones_pago_factura_divisas", force: :cascade do |t|
@@ -247,36 +423,6 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["recibos_ingreso_id", "cabecera_factura_id"], name: "idx_on_recibos_ingreso_id_cabecera_factura_id_0aef1a8a5d"
     t.index ["recibos_ingreso_id"], name: "index_aplicaciones_recibo_divisas_on_recibos_ingreso_id"
     t.check_constraint "importe_aplicado_divisa > 0::numeric AND tasa_carrying_aplicada > 0::numeric AND importe_funcional_liberado > 0::numeric AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0", name: "aplicacion_recibo_divisa_snapshot_valido"
-  end
-
-  create_table "atestaciones_monetarias_depositos", force: :cascade do |t|
-    t.bigint "deposito_id", null: false
-    t.bigint "user_id", null: false
-    t.boolean "es_moneda_funcional_snapshot", null: false
-    t.bigint "moneda_funcional_id", null: false
-    t.integer "version", default: 1, null: false
-    t.bigint "divisa_id", null: false
-    t.string "divisa_codigo_snapshot", limit: 80, null: false
-    t.decimal "importe_divisa", precision: 20, scale: 6, null: false
-    t.decimal "tasa_aplicada", precision: 20, scale: 10, null: false
-    t.decimal "importe_funcional", precision: 20, scale: 6, null: false
-    t.string "fuente_tasa", null: false
-    t.string "referencia_evidencia", limit: 500, null: false
-    t.string "motivo", limit: 500, null: false
-    t.datetime "atestada_at", null: false
-    t.string "request_key", limit: 200, null: false
-    t.string "request_fingerprint", limit: 64, null: false
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index ["deposito_id", "version"], name: "idx_atestaciones_monetarias_deposito_version", unique: true
-    t.index ["deposito_id"], name: "index_atestaciones_monetarias_depositos_on_deposito_id"
-    t.index ["divisa_id"], name: "index_atestaciones_monetarias_depositos_on_divisa_id"
-    t.index ["moneda_funcional_id"], name: "index_atestaciones_monetarias_depositos_on_moneda_funcional_id"
-    t.index ["request_key"], name: "idx_atestaciones_monetarias_deposito_request_key", unique: true
-    t.index ["user_id"], name: "index_atestaciones_monetarias_depositos_on_user_id"
-    t.check_constraint "fuente_tasa::text = ANY (ARRAY['documento_original'::character varying, 'soporte_bancario'::character varying, 'declaracion_verificada'::character varying]::text[])", name: "chk_atestacion_monetaria_deposito_fuente"
-    t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric", name: "chk_atestacion_monetaria_deposito_importes"
-    t.check_constraint "(es_moneda_funcional_snapshot = true AND divisa_id = moneda_funcional_id AND tasa_aplicada = 1::numeric) OR (es_moneda_funcional_snapshot = false AND divisa_id <> moneda_funcional_id)", name: "chk_atestacion_deposito_identidad_monetaria"
   end
 
   create_table "articulos", force: :cascade do |t|
@@ -457,6 +603,36 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.check_constraint "tipo::text = 'regularizacion'::text AND reversa_de_id IS NULL OR tipo::text = 'reversa'::text AND reversa_de_id IS NOT NULL", name: "asig_regularizacion_faltante_tipo_reversa_valido"
   end
 
+  create_table "atestaciones_monetarias_depositos", force: :cascade do |t|
+    t.bigint "deposito_id", null: false
+    t.bigint "user_id", null: false
+    t.boolean "es_moneda_funcional_snapshot", null: false
+    t.bigint "moneda_funcional_id", null: false
+    t.integer "version", default: 1, null: false
+    t.bigint "divisa_id", null: false
+    t.string "divisa_codigo_snapshot", limit: 80, null: false
+    t.decimal "importe_divisa", precision: 20, scale: 6, null: false
+    t.decimal "tasa_aplicada", precision: 20, scale: 10, null: false
+    t.decimal "importe_funcional", precision: 20, scale: 6, null: false
+    t.string "fuente_tasa", null: false
+    t.string "referencia_evidencia", limit: 500, null: false
+    t.string "motivo", limit: 500, null: false
+    t.datetime "atestada_at", null: false
+    t.string "request_key", limit: 200, null: false
+    t.string "request_fingerprint", limit: 64, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["deposito_id", "version"], name: "idx_atestaciones_monetarias_deposito_version", unique: true
+    t.index ["deposito_id"], name: "index_atestaciones_monetarias_depositos_on_deposito_id"
+    t.index ["divisa_id"], name: "index_atestaciones_monetarias_depositos_on_divisa_id"
+    t.index ["moneda_funcional_id"], name: "index_atestaciones_monetarias_depositos_on_moneda_funcional_id"
+    t.index ["request_key"], name: "idx_atestaciones_monetarias_deposito_request_key", unique: true
+    t.index ["user_id"], name: "index_atestaciones_monetarias_depositos_on_user_id"
+    t.check_constraint "es_moneda_funcional_snapshot AND divisa_id = moneda_funcional_id AND tasa_aplicada = 1::numeric OR NOT es_moneda_funcional_snapshot AND divisa_id <> moneda_funcional_id", name: "chk_atestacion_deposito_identidad_monetaria"
+    t.check_constraint "fuente_tasa::text = ANY (ARRAY['documento_original'::character varying, 'soporte_bancario'::character varying, 'declaracion_verificada'::character varying]::text[])", name: "chk_atestacion_monetaria_deposito_fuente"
+    t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric", name: "chk_atestacion_monetaria_deposito_importes"
+  end
+
   create_table "bancos", force: :cascade do |t|
     t.string "nombre", null: false
     t.string "rnc"
@@ -555,6 +731,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.decimal "total_funcional_redondeo_decimal", precision: 20, scale: 6
     t.decimal "itbis_funcional_redondeo_decimal", precision: 20, scale: 6
     t.decimal "descuento_funcional_redondeo_decimal", precision: 20, scale: 6
+    t.boolean "es_apertura_auxiliar", default: false, null: false
+    t.string "cargos_indirectos_politica_snapshot"
+    t.string "base_prorrateo_snapshot"
+    t.string "itbis_recuperable_compra_snapshot"
+    t.decimal "cargo_indirecto_total_divisa", precision: 20, scale: 6
     t.index ["cliente_id"], name: "index_cabecera_facturas_on_cliente_id"
     t.index ["configuracion_moneda_extranjera_id"], name: "index_cabecera_facturas_on_configuracion_moneda_extranjera_id"
     t.index ["divisa_funcional_id"], name: "index_cabecera_facturas_on_divisa_funcional_id"
@@ -564,6 +745,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["tipo_factura_id"], name: "index_cabecera_facturas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_cabecera_facturas_on_user_id"
     t.check_constraint "(configuracion_moneda_extranjera_id IS NULL) = (configuracion_moneda_extranjera_version IS NULL) AND (divisa_funcional_id IS NULL) = (divisa_funcional_codigo_snapshot IS NULL) AND (total_divisa_decimal IS NULL OR total_divisa_decimal >= 0::numeric) AND (total_funcional_decimal IS NULL OR total_funcional_decimal >= 0::numeric)", name: "cabecera_factura_snapshot_fx_consistente"
+    t.check_constraint "cargo_indirecto_total_divisa IS NULL OR cargo_indirecto_total_divisa >= 0::numeric", name: "cabecera_cargo_indirecto_no_negativo"
   end
 
   create_table "cabezas_asientos_contables", force: :cascade do |t|
@@ -810,6 +992,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.check_constraint "length(TRIM(BOTH FROM motivo)) > 0 AND (actor_id IS NOT NULL OR vigente_desde = '0001-01-01'::date AND motivo::text = 'Clasificación declarativa del catálogo estándar.'::text)", name: "clasif_fin_cuenta_actor_motivo_validos"
   end
 
+  create_table "clasificaciones_patrimonio", force: :cascade do |t|
+    t.bigint "cuenta_contable_id", null: false
+    t.bigint "user_id", null: false
+    t.date "vigente_desde", null: false
+    t.string "categoria", null: false
+    t.text "motivo", null: false
+    t.boolean "reinterpretacion_historica", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_contable_id", "vigente_desde"], name: "idx_clas_patrimonio_vigencia", unique: true
+    t.index ["cuenta_contable_id"], name: "index_clasificaciones_patrimonio_on_cuenta_contable_id"
+    t.index ["user_id"], name: "index_clasificaciones_patrimonio_on_user_id"
+  end
+
   create_table "clientes", force: :cascade do |t|
     t.bigint "imagen_id"
     t.string "nombre"
@@ -985,6 +1181,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["cuenta_contable_id"], name: "index_configuraciones_entidades_cuentas_on_cuenta_contable_id"
   end
 
+  create_table "configuraciones_fiscales", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "rnc", null: false
+    t.string "regimen", null: false
+    t.string "modo_emisor", null: false
+    t.boolean "usa_itbis", null: false
+    t.boolean "presenta_606", null: false
+    t.boolean "presenta_607", null: false
+    t.jsonb "cuentas", default: {}, null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_configuraciones_fiscales_on_actor_id"
+    t.index ["version"], name: "index_configuraciones_fiscales_on_version", unique: true
+    t.index ["vigente_desde"], name: "index_configuraciones_fiscales_on_vigente_desde", unique: true
+  end
+
   create_table "configuraciones_flujos_efectivos", force: :cascade do |t|
     t.integer "version", null: false
     t.date "vigente_desde", null: false
@@ -1068,6 +1282,23 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["user_creacion_id"], name: "index_configuraciones_monedas_extranjeras_on_user_creacion_id"
     t.index ["version"], name: "idx_config_moneda_extranjera_version_unica", unique: true
     t.index ["vigente_desde"], name: "idx_config_moneda_extranjera_vigencia_unica", unique: true
+  end
+
+  create_table "configuraciones_revaluacion_auxiliares_fx", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "fuente_tasa", null: false
+    t.string "politica_reversa", null: false
+    t.bigint "cuenta_ganancia_id", null: false
+    t.bigint "cuenta_perdida_id", null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_configuraciones_revaluacion_auxiliares_fx_on_actor_id"
+    t.index ["cuenta_ganancia_id"], name: "idx_on_cuenta_ganancia_id_74b60d50c5"
+    t.index ["cuenta_perdida_id"], name: "idx_on_cuenta_perdida_id_0859dc8618"
+    t.index ["version"], name: "index_configuraciones_revaluacion_auxiliares_fx_on_version", unique: true
+    t.index ["vigente_desde"], name: "idx_on_vigente_desde_3c1702ea5a", unique: true
   end
 
   create_table "configuraciones_sistema", force: :cascade do |t|
@@ -1312,6 +1543,23 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["cuenta_contable_id"], name: "index_cuentas_nominales_cierre_anual_on_cuenta_contable_id"
   end
 
+  create_table "declaraciones_fiscales", force: :cascade do |t|
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "configuracion_fiscal_id", null: false
+    t.integer "mes", null: false
+    t.integer "version", null: false
+    t.jsonb "snapshot", null: false
+    t.string "huella", null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_declaraciones_fiscales_on_actor_id"
+    t.index ["configuracion_fiscal_id"], name: "index_declaraciones_fiscales_on_configuracion_fiscal_id"
+    t.index ["periodo_fiscal_id", "mes", "version"], name: "idx_declaracion_fiscal_version", unique: true
+    t.index ["periodo_fiscal_id"], name: "index_declaraciones_fiscales_on_periodo_fiscal_id"
+    t.check_constraint "mes >= 1 AND mes <= 12", name: "declaracion_fiscal_mes_valido"
+  end
+
   create_table "depositos", force: :cascade do |t|
     t.bigint "cuenta_bancaria_id", null: false
     t.bigint "divisa_id", null: false
@@ -1399,9 +1647,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.decimal "total_funcional_decimal", precision: 20, scale: 6
     t.decimal "itbis_funcional_decimal", precision: 20, scale: 6
     t.decimal "descuento_funcional_decimal", precision: 20, scale: 6
+    t.boolean "es_cargo_indirecto", default: false, null: false
+    t.decimal "cargo_indirecto_asignado_divisa", precision: 20, scale: 6
     t.index ["articulo_id"], name: "index_detalle_facturas_on_articulo_id"
     t.index ["cabecera_factura_id"], name: "index_detalle_facturas_on_cabecera_factura_id"
     t.check_constraint "(total_divisa_decimal IS NULL OR total_divisa_decimal >= 0::numeric) AND (total_funcional_decimal IS NULL OR total_funcional_decimal >= 0::numeric)", name: "detalle_factura_snapshot_fx_consistente"
+    t.check_constraint "cargo_indirecto_asignado_divisa IS NULL OR cargo_indirecto_asignado_divisa >= 0::numeric", name: "detalle_cargo_indirecto_no_negativo"
   end
 
   create_table "detalle_recibos", force: :cascade do |t|
@@ -1417,6 +1668,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.float "mora"
+    t.bigint "apertura_auxiliar_documento_id"
+    t.index ["apertura_auxiliar_documento_id"], name: "idx_recibo_ap_aux"
     t.index ["cabecera_factura_id"], name: "index_detalle_recibos_on_cabecera_factura_id"
     t.index ["recibos_ingreso_id"], name: "index_detalle_recibos_on_recibos_ingreso_id"
   end
@@ -1545,6 +1798,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.string "medida"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
+    t.decimal "costo_conversion_funcional", precision: 24, scale: 8
+    t.string "tratamiento_desperdicio", limit: 20
     t.index ["articulo_id"], name: "index_detalles_produccion_on_articulo_id"
     t.index ["produccion_id"], name: "index_detalles_produccion_on_produccion_id"
   end
@@ -1556,8 +1811,26 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.string "medida", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.decimal "cantidad_desperdicio", precision: 20, scale: 6
+    t.decimal "valor_desperdicio_funcional", precision: 24, scale: 8
     t.index ["articulo_id"], name: "index_detalles_produccion_ingredientes_on_articulo_id"
     t.index ["detalle_produccion_id"], name: "idx_det_prod_ing_detalle"
+  end
+
+  create_table "devoluciones_anticipos_contables", force: :cascade do |t|
+    t.bigint "anticipo_contable_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "monto", precision: 18, scale: 2, null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["anticipo_contable_id"], name: "index_devoluciones_anticipos_contables_on_anticipo_contable_id"
+    t.index ["request_key"], name: "idx_devolucion_anticipo_request", unique: true
+    t.index ["usuario_id"], name: "index_devoluciones_anticipos_contables_on_usuario_id"
+    t.check_constraint "monto > 0::numeric", name: "chk_devolucion_anticipo_monto"
   end
 
   create_table "dgii_send_job_attempts", force: :cascade do |t|
@@ -1637,6 +1910,27 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.jsonb "dgii_service_status_snapshot"
     t.boolean "dgii_contingency_mode", default: false, null: false
     t.datetime "dgii_queue_drained_at"
+  end
+
+  create_table "diferencias_cuadre_caja", force: :cascade do |t|
+    t.bigint "cuadre_caja_id", null: false
+    t.bigint "usuario_id", null: false
+    t.bigint "cuenta_contable_caja_id", null: false
+    t.bigint "diferencia_original_id"
+    t.integer "revision", null: false
+    t.string "clase", null: false
+    t.decimal "diferencia", precision: 18, scale: 2, null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo"
+    t.jsonb "evidencia", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuadre_caja_id", "revision", "clase"], name: "idx_dif_caja_revision", unique: true
+    t.index ["cuadre_caja_id"], name: "index_diferencias_cuadre_caja_on_cuadre_caja_id"
+    t.index ["cuenta_contable_caja_id"], name: "idx_dif_caja_cuenta"
+    t.index ["diferencia_original_id"], name: "idx_dif_caja_reversa", unique: true
+    t.index ["usuario_id"], name: "index_diferencias_cuadre_caja_on_usuario_id"
+    t.check_constraint "revision > 0 AND diferencia <> 0::numeric AND (clase::text = 'aprobacion'::text AND diferencia_original_id IS NULL OR clase::text = 'reversa'::text AND diferencia_original_id IS NOT NULL AND motivo IS NOT NULL AND length(TRIM(BOTH FROM motivo)) > 0)", name: "chk_dif_caja_clase"
   end
 
   create_table "disposiciones_notas_credito_compras", force: :cascade do |t|
@@ -1772,6 +2066,23 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["regla_flujo_efectivo_id"], name: "idx_on_regla_flujo_efectivo_id_9c6ef09274"
     t.index ["usuario_id"], name: "idx_on_usuario_id_fe9374e497"
     t.check_constraint "(accion::text = ANY (ARRAY['asignada'::character varying, 'reclasificada'::character varying, 'retirada'::character varying, 'eliminada'::character varying]::text[])) AND ((accion::text <> ALL (ARRAY['asignada'::character varying, 'reclasificada'::character varying]::text[])) OR regla_flujo_efectivo_id IS NOT NULL)", name: "evento_clasificacion_manual_efe_valido"
+  end
+
+  create_table "evidencias_fiscales", force: :cascade do |t|
+    t.string "documento_type", null: false
+    t.bigint "documento_id", null: false
+    t.integer "version", null: false
+    t.string "formato", null: false
+    t.jsonb "datos", null: false
+    t.jsonb "detalle_itbis_ids", default: [], null: false
+    t.string "motivo_exclusion"
+    t.jsonb "documento_snapshot", null: false
+    t.string "huella_documento", null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_evidencias_fiscales_on_actor_id"
+    t.index ["documento_type", "documento_id", "version"], name: "idx_evidencia_fiscal_documento_version", unique: true
   end
 
   create_table "evidencias_moneda_detalles_asientos", force: :cascade do |t|
@@ -1927,7 +2238,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["movimiento_inventario_valorizado_id"], name: "idx_on_movimiento_inventario_valorizado_id_4c7025ab58", unique: true
     t.index ["request_key"], name: "idx_fuentes_asiento_inv_compra_request", unique: true
     t.index ["tasa_cambio_id"], name: "index_fuentes_asiento_inventario_compras_on_tasa_cambio_id"
-    t.check_constraint "(plantilla_key::text = ANY (ARRAY['factura_compra'::character varying, 'factura_compra_contado_efectivo'::character varying, 'factura_compra_credito_extranjera'::character varying]::text[])) AND plantilla_version > 0 AND revision = 1", name: "fuente_asiento_inv_compra_template_valida"
+    t.check_constraint "(plantilla_key::text = ANY (ARRAY['factura_compra'::character varying, 'factura_compra_contado'::character varying, 'factura_compra_contado_efectivo'::character varying, 'factura_compra_credito_extranjera'::character varying]::text[])) AND plantilla_version > 0 AND revision = 1", name: "fuente_asiento_inv_compra_template_valida"
     t.check_constraint "configuracion_costeo_revision_snapshot > 0", name: "fuente_asiento_inv_compra_revision_config_valida"
     t.check_constraint "itbis_recuperable_snapshot IS NULL AND itbis_moneda_factura_snapshot = 0::numeric AND itbis_incluido_en_costo_snapshot = false OR (itbis_recuperable_snapshot::text = ANY (ARRAY['separar_credito_fiscal'::character varying, 'incluir_en_costo'::character varying]::text[])) AND itbis_moneda_factura_snapshot > 0::numeric", name: "fuente_asiento_inv_compra_itbis_valido"
     t.check_constraint "valor_wac_snapshot > 0::numeric AND valor_funcional_contable_snapshot > 0::numeric AND valor_funcional_contable_snapshot = round(valor_wac_snapshot, 6)", name: "fuente_asiento_inv_compra_importes_validos"
@@ -2010,6 +2321,23 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["origen_type", "origen_id"], name: "index_incidencias_on_origen"
   end
 
+  create_table "intentos_reproceso_contable", force: :cascade do |t|
+    t.bigint "contabilizacion_automatica_id"
+    t.bigint "usuario_id", null: false
+    t.bigint "cabeza_asiento_contable_id"
+    t.string "resultado", null: false
+    t.text "detalle"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "solicitud_contable_pendiente_id"
+    t.index ["cabeza_asiento_contable_id"], name: "idx_reproceso_asiento"
+    t.index ["contabilizacion_automatica_id"], name: "idx_reproceso_evento"
+    t.index ["solicitud_contable_pendiente_id"], name: "idx_intento_solicitud"
+    t.index ["usuario_id"], name: "index_intentos_reproceso_contable_on_usuario_id"
+    t.check_constraint "(contabilizacion_automatica_id IS NULL) <> (solicitud_contable_pendiente_id IS NULL)", name: "chk_intento_origen"
+    t.check_constraint "resultado::text = ANY (ARRAY['procesado'::character varying, 'fallido'::character varying]::text[])", name: "chk_reproceso_resultado"
+  end
+
   create_table "inventario_idempotency_requests", force: :cascade do |t|
     t.string "entity_type", limit: 40, null: false
     t.string "action", limit: 20, null: false
@@ -2044,6 +2372,33 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["cuenta_contable_id"], name: "idx_on_cuenta_contable_id_ca73f501aa"
     t.index ["plantilla_asiento_automatico_id", "orden"], name: "idx_lineas_plantillas_asientos_auto_orden", unique: true
     t.index ["plantilla_asiento_automatico_id"], name: "idx_on_plantilla_asiento_automatico_id_dea2e7a4ee"
+  end
+
+  create_table "lineas_revaluacion_auxiliares_fx", force: :cascade do |t|
+    t.bigint "revaluacion_auxiliar_fx_id", null: false
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "divisa_id", null: false
+    t.bigint "tasa_cambio_id"
+    t.bigint "cuenta_contable_id", null: false
+    t.string "tipo", null: false
+    t.string "entidad_type", null: false
+    t.bigint "entidad_id", null: false
+    t.decimal "saldo_divisa", precision: 20, scale: 6, null: false
+    t.decimal "saldo_funcional_antes", precision: 20, scale: 6, null: false
+    t.decimal "saldo_funcional_despues", precision: 20, scale: 6, null: false
+    t.decimal "diferencia", precision: 20, scale: 6, null: false
+    t.decimal "tasa", precision: 20, scale: 10, null: false
+    t.date "fecha_tasa", null: false
+    t.text "motivo_tasa"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "idx_reval_fx_linea_doc"
+    t.index ["cuenta_contable_id"], name: "index_lineas_revaluacion_auxiliares_fx_on_cuenta_contable_id"
+    t.index ["divisa_id"], name: "index_lineas_revaluacion_auxiliares_fx_on_divisa_id"
+    t.index ["revaluacion_auxiliar_fx_id", "tipo", "cabecera_factura_id"], name: "idx_reval_fx_linea_doc_unica", unique: true
+    t.index ["revaluacion_auxiliar_fx_id"], name: "idx_reval_fx_linea_cab"
+    t.index ["tasa_cambio_id"], name: "index_lineas_revaluacion_auxiliares_fx_on_tasa_cambio_id"
+    t.check_constraint "(tipo::text = ANY (ARRAY['cxc'::character varying, 'cxp'::character varying]::text[])) AND saldo_divisa > 0::numeric AND tasa > 0::numeric AND saldo_funcional_antes > 0::numeric AND saldo_funcional_despues > 0::numeric AND saldo_funcional_despues = (saldo_funcional_antes + diferencia)", name: "reval_fx_linea_importes"
   end
 
   create_table "liquidaciones_contables_cheques", force: :cascade do |t|
@@ -2122,9 +2477,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.string "request_fingerprint", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "snapshot_monetario", default: {}, null: false
     t.bigint "recibo_ingreso_id"
     t.bigint "tender_recibo_divisa_id"
-    t.jsonb "snapshot_monetario"
     t.index ["cabeza_asiento_contable_id"], name: "index_liquidaciones_depositos_on_cabeza_asiento_contable_id"
     t.index ["configuracion_liquidacion_deposito_id"], name: "idx_on_configuracion_liquidacion_deposito_id_3d6f657c32"
     t.index ["contabilizacion_automatica_id"], name: "index_liquidaciones_depositos_on_contabilizacion_automatica_id"
@@ -2144,8 +2499,40 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.check_constraint "modo_contrapartida_snapshot::text = ANY (ARRAY['cuenta_fija'::character varying, 'cuenta_origen_vinculada'::character varying, 'seleccion_documento'::character varying]::text[])", name: "chk_liquidaciones_depositos_modo"
     t.check_constraint "monto_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND monto_funcional > 0::numeric", name: "chk_liquidaciones_depositos_importes"
     t.check_constraint "politica_fecha_reversa_snapshot::text = ANY (ARRAY['periodo_original'::character varying, 'siguiente_periodo_abierto'::character varying]::text[])", name: "chk_liquidaciones_depositos_reversa"
-    t.check_constraint "tipo_origen_snapshot::text = ANY (ARRAY['traslado_caja'::character varying, 'cobro_vinculado'::character varying, 'otro'::character varying]::text[])", name: "chk_liquidaciones_depositos_tipo"
     t.check_constraint "tipo_origen_snapshot::text = 'cobro_vinculado'::text AND recibo_ingreso_id IS NOT NULL AND tender_recibo_divisa_id IS NOT NULL OR tipo_origen_snapshot::text <> 'cobro_vinculado'::text AND recibo_ingreso_id IS NULL AND tender_recibo_divisa_id IS NULL", name: "liquidacion_deposito_fuente_recibo_coherente"
+    t.check_constraint "tipo_origen_snapshot::text = ANY (ARRAY['traslado_caja'::character varying, 'cobro_vinculado'::character varying, 'otro'::character varying]::text[])", name: "chk_liquidaciones_depositos_tipo"
+  end
+
+  create_table "liquidaciones_tarjetas", force: :cascade do |t|
+    t.string "origen_type", null: false
+    t.bigint "origen_id", null: false
+    t.bigint "detalle_asiento_origen_id", null: false
+    t.bigint "cuenta_bancaria_id", null: false
+    t.bigint "cuenta_contable_puente_id", null: false
+    t.bigint "cuenta_contable_banco_id", null: false
+    t.bigint "cuenta_contable_comision_id"
+    t.bigint "divisa_id", null: false
+    t.bigint "usuario_id", null: false
+    t.integer "revision", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "bruto", precision: 18, scale: 2, null: false
+    t.decimal "comision", precision: 18, scale: 2, null: false
+    t.decimal "neto", precision: 18, scale: 2, null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_bancaria_id"], name: "index_liquidaciones_tarjetas_on_cuenta_bancaria_id"
+    t.index ["cuenta_contable_banco_id"], name: "idx_tarjeta_cuenta_banco"
+    t.index ["cuenta_contable_comision_id"], name: "idx_tarjeta_cuenta_comision"
+    t.index ["cuenta_contable_puente_id"], name: "idx_tarjeta_cuenta_puente"
+    t.index ["detalle_asiento_origen_id", "revision"], name: "idx_tarjeta_origen_revision", unique: true
+    t.index ["detalle_asiento_origen_id"], name: "idx_tarjeta_detalle_origen"
+    t.index ["divisa_id"], name: "index_liquidaciones_tarjetas_on_divisa_id"
+    t.index ["request_key"], name: "index_liquidaciones_tarjetas_on_request_key", unique: true
+    t.index ["usuario_id"], name: "index_liquidaciones_tarjetas_on_usuario_id"
+    t.check_constraint "revision > 0 AND bruto > 0::numeric AND comision >= 0::numeric AND neto > 0::numeric AND bruto = (comision + neto) AND (origen_type::text = ANY (ARRAY['CabeceraFactura'::character varying, 'RecibosIngreso'::character varying]::text[]))", name: "chk_tarjeta_importes"
   end
 
   create_table "liquidaciones_transferencias", force: :cascade do |t|
@@ -2424,7 +2811,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.bigint "suplidor_id", null: false
     t.bigint "user_id", null: false
     t.bigint "divisa_id", null: false
-    t.bigint "tasa_cambio_id", null: false
+    t.bigint "tasa_cambio_id"
     t.string "numero_documento", limit: 100, null: false
     t.string "tipo_documento", limit: 20, null: false
     t.string "divisa_codigo_snapshot", limit: 30, null: false
@@ -2450,28 +2837,49 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.check_constraint "(tipo_documento::text = ANY (ARRAY['regular'::character varying, 'electronico'::character varying]::text[])) AND estado::text = 'pendiente_contabilizar'::text AND importe_divisa > 0::numeric AND tasa_factura_snapshot > 0::numeric AND importe_funcional_estimado > 0::numeric AND length(TRIM(BOTH FROM numero_documento)) > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) = 64", name: "nota_credito_compra_snapshot_pendiente_valido"
   end
 
+  create_table "notas_estados_financieros", force: :cascade do |t|
+    t.date "desde", null: false
+    t.date "hasta", null: false
+    t.date "anterior_desde", null: false
+    t.date "anterior_hasta", null: false
+    t.string "clave", null: false
+    t.integer "version", null: false
+    t.string "titulo", null: false
+    t.text "contenido", null: false
+    t.text "referencia", null: false
+    t.bigint "cuenta_contable_id"
+    t.bigint "user_id", null: false
+    t.string "huella", limit: 64, null: false
+    t.jsonb "estados_snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_contable_id"], name: "index_notas_estados_financieros_on_cuenta_contable_id"
+    t.index ["desde", "hasta", "anterior_desde", "anterior_hasta", "clave", "version"], name: "idx_notas_estados_version", unique: true
+    t.index ["user_id"], name: "index_notas_estados_financieros_on_user_id"
+  end
+
   create_table "origenes_configuracion_liquidaciones_depositos", force: :cascade do |t|
     t.bigint "configuracion_liquidacion_deposito_id", null: false
     t.string "tipo_origen", null: false
     t.boolean "habilitado", null: false
     t.string "modo_contrapartida", null: false
     t.bigint "cuenta_contable_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
     t.string "fuente_tasa_fx"
     t.string "tratamiento_valor_origen_fx"
     t.bigint "cuenta_ganancia_realizada_fx_id"
     t.bigint "cuenta_perdida_realizada_fx_id"
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index ["cuenta_ganancia_realizada_fx_id"], name: "idx_on_cuenta_ganancia_realizada_fx_id_442c5b2987"
-    t.index ["cuenta_perdida_realizada_fx_id"], name: "idx_on_cuenta_perdida_realizada_fx_id_05c4ab9b9d"
     t.index ["configuracion_liquidacion_deposito_id", "tipo_origen"], name: "idx_origenes_config_liq_depositos_unique", unique: true
     t.index ["configuracion_liquidacion_deposito_id"], name: "idx_on_configuracion_liquidacion_deposito_id_95590b2c29"
     t.index ["cuenta_contable_id"], name: "idx_on_cuenta_contable_id_02ce3a4fed"
+    t.index ["cuenta_ganancia_realizada_fx_id"], name: "idx_on_cuenta_ganancia_realizada_fx_id_442c5b2987"
+    t.index ["cuenta_perdida_realizada_fx_id"], name: "idx_on_cuenta_perdida_realizada_fx_id_05c4ab9b9d"
+    t.check_constraint "fuente_tasa_fx IS NULL AND tratamiento_valor_origen_fx IS NULL AND cuenta_ganancia_realizada_fx_id IS NULL AND cuenta_perdida_realizada_fx_id IS NULL OR (fuente_tasa_fx::text = ANY (ARRAY['snapshot_deposito'::character varying, 'tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying]::text[])) AND (tratamiento_valor_origen_fx::text = ANY (ARRAY['conservar_valor_libros'::character varying, 'reexpresar_a_tasa_liquidacion'::character varying]::text[])) AND cuenta_ganancia_realizada_fx_id IS NOT NULL AND cuenta_perdida_realizada_fx_id IS NOT NULL AND cuenta_ganancia_realizada_fx_id <> cuenta_perdida_realizada_fx_id", name: "chk_origen_config_liq_deposito_fx_policy"
     t.check_constraint "modo_contrapartida::text = 'cuenta_fija'::text AND (habilitado = false OR cuenta_contable_id IS NOT NULL) OR modo_contrapartida::text <> 'cuenta_fija'::text AND cuenta_contable_id IS NULL", name: "chk_origen_config_liq_depositos_cuenta"
     t.check_constraint "modo_contrapartida::text = ANY (ARRAY['cuenta_fija'::character varying, 'cuenta_origen_vinculada'::character varying, 'seleccion_documento'::character varying]::text[])", name: "chk_origen_config_liq_depositos_modo"
     t.check_constraint "tipo_origen::text = 'traslado_caja'::text AND modo_contrapartida::text = 'cuenta_fija'::text OR tipo_origen::text = 'cobro_vinculado'::text AND modo_contrapartida::text = 'cuenta_origen_vinculada'::text OR tipo_origen::text = 'otro'::text AND modo_contrapartida::text = 'seleccion_documento'::text", name: "chk_origen_config_liq_depositos_tipo_modo"
     t.check_constraint "tipo_origen::text = ANY (ARRAY['traslado_caja'::character varying, 'cobro_vinculado'::character varying, 'otro'::character varying]::text[])", name: "chk_origen_config_liq_depositos_tipo"
-    t.check_constraint "(fuente_tasa_fx IS NULL AND tratamiento_valor_origen_fx IS NULL AND cuenta_ganancia_realizada_fx_id IS NULL AND cuenta_perdida_realizada_fx_id IS NULL) OR (fuente_tasa_fx IN ('snapshot_deposito', 'tasa_cambio_por_fecha', 'captura_manual') AND tratamiento_valor_origen_fx IN ('conservar_valor_libros', 'reexpresar_a_tasa_liquidacion') AND cuenta_ganancia_realizada_fx_id IS NOT NULL AND cuenta_perdida_realizada_fx_id IS NOT NULL AND cuenta_ganancia_realizada_fx_id <> cuenta_perdida_realizada_fx_id)", name: "chk_origen_config_liq_deposito_fx_policy"
   end
 
   create_table "pago_factura_detalles", force: :cascade do |t|
@@ -2485,6 +2893,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.boolean "pago_a_tiempo"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "apertura_auxiliar_documento_id"
+    t.index ["apertura_auxiliar_documento_id"], name: "idx_pago_ap_aux"
     t.index ["cabecera_factura_id"], name: "index_pago_factura_detalles_on_cabecera_factura_id"
     t.index ["pago_factura_id"], name: "index_pago_factura_detalles_on_pago_factura_id"
   end
@@ -2506,6 +2916,26 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["suplidor_id"], name: "index_pago_facturas_on_suplidor_id"
     t.index ["tipo_factura_id"], name: "index_pago_facturas_on_tipo_factura_id"
     t.index ["user_id"], name: "index_pago_facturas_on_user_id"
+  end
+
+  create_table "pagos_suplidor_local_mixto", force: :cascade do |t|
+    t.bigint "pago_factura_id", null: false
+    t.bigint "cuenta_bancaria_id", null: false
+    t.bigint "cuenta_contable_banco_id", null: false
+    t.bigint "cuenta_contable_efectivo_id", null: false
+    t.bigint "divisa_id", null: false
+    t.decimal "monto_efectivo", precision: 18, scale: 2, null: false
+    t.decimal "monto_transferencia", precision: 18, scale: 2, null: false
+    t.date "fecha_efectiva", null: false
+    t.string "codigo_divisa", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_bancaria_id"], name: "index_pagos_suplidor_local_mixto_on_cuenta_bancaria_id"
+    t.index ["cuenta_contable_banco_id"], name: "idx_pago_mixto_banco_gl"
+    t.index ["cuenta_contable_efectivo_id"], name: "idx_pago_mixto_efectivo_gl"
+    t.index ["divisa_id"], name: "index_pagos_suplidor_local_mixto_on_divisa_id"
+    t.index ["pago_factura_id"], name: "index_pagos_suplidor_local_mixto_on_pago_factura_id", unique: true
+    t.check_constraint "monto_efectivo > 0::numeric AND monto_transferencia > 0::numeric AND cuenta_contable_banco_id <> cuenta_contable_efectivo_id", name: "chk_pago_suplidor_mixto_importes"
   end
 
   create_table "partidas_cuentas_cobrar_divisas", force: :cascade do |t|
@@ -2534,6 +2964,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.integer "revision", default: 1, null: false
+    t.bigint "apertura_auxiliar_documento_id"
+    t.bigint "linea_revaluacion_auxiliar_fx_id"
+    t.index ["apertura_auxiliar_documento_id"], name: "idx_cxc_ap_aux", unique: true
     t.index ["cabecera_factura_id", "evento", "revision"], name: "idx_partida_cxc_factura_evento_revision", unique: true
     t.index ["cabecera_factura_id", "fecha_operacion", "id"], name: "idx_cxc_divisas_factura_fecha"
     t.index ["cabecera_factura_id"], name: "index_partidas_cuentas_cobrar_divisas_on_cabecera_factura_id"
@@ -2544,10 +2977,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["detalle_asiento_contable_id"], name: "idx_on_detalle_asiento_contable_id_718d2fcd03"
     t.index ["divisa_id"], name: "index_partidas_cuentas_cobrar_divisas_on_divisa_id"
     t.index ["idempotency_key"], name: "idx_cxc_divisas_idempotencia_unica", unique: true
+    t.index ["linea_revaluacion_auxiliar_fx_id"], name: "idx_cxc_reval_fx_linea", unique: true
     t.index ["origen_type", "origen_id", "origen_detalle_type", "origen_detalle_id"], name: "idx_cxc_divisas_origen"
     t.index ["partida_origen_id"], name: "index_partidas_cuentas_cobrar_divisas_on_partida_origen_id"
     t.index ["tasa_cambio_id"], name: "index_partidas_cuentas_cobrar_divisas_on_tasa_cambio_id"
-    t.check_constraint "(evento::text = ANY (ARRAY['factura'::character varying, 'cobro'::character varying, 'nota_credito'::character varying, 'revaluacion'::character varying, 'reversa'::character varying]::text[])) AND (lado::text = ANY (ARRAY['debito'::character varying, 'credito'::character varying]::text[])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying, 'valor_en_libros'::character varying, 'reversa'::character varying]::text[])) AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND configuracion_moneda_extranjera_version > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (origen_detalle_type IS NULL) = (origen_detalle_id IS NULL)", name: "partida_cxc_divisa_snapshot_valido"
+    t.check_constraint "(evento::text = ANY (ARRAY['factura'::character varying::text, 'cobro'::character varying::text, 'nota_credito'::character varying::text, 'revaluacion'::character varying::text, 'reversa'::character varying::text])) AND (lado::text = ANY (ARRAY['debito'::character varying::text, 'credito'::character varying::text])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying::text, 'captura_manual'::character varying::text, 'valor_en_libros'::character varying::text, 'reversa'::character varying::text])) AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND configuracion_moneda_extranjera_version > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (origen_detalle_type IS NULL) = (origen_detalle_id IS NULL) OR evento::text = 'apertura'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'apertura'::text AND apertura_auxiliar_documento_id IS NOT NULL AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 OR (evento::text = ANY (ARRAY['revaluacion'::character varying, 'reversa_revaluacion'::character varying]::text[])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying, 'reversa'::character varying]::text[])) AND (lado::text = ANY (ARRAY['debito'::character varying, 'credito'::character varying]::text[])) AND importe_divisa = 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND linea_revaluacion_auxiliar_fx_id IS NOT NULL AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0", name: "partida_cxc_divisa_snapshot_valido"
     t.check_constraint "revision > 0", name: "partida_cxc_divisa_revision_positiva"
   end
 
@@ -2555,8 +2989,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.bigint "cabecera_factura_id", null: false
     t.bigint "suplidor_id", null: false
     t.bigint "divisa_id", null: false
-    t.bigint "tasa_cambio_id", null: false
-    t.bigint "detalle_asiento_contable_id", null: false
+    t.bigint "tasa_cambio_id"
+    t.bigint "detalle_asiento_contable_id"
     t.string "evento", limit: 30, null: false
     t.string "lado", limit: 10, null: false
     t.string "fuente_tasa", limit: 40, null: false
@@ -2578,6 +3012,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.bigint "reversion_pago_factura_divisa_id"
     t.bigint "nota_credito_compra_id"
     t.bigint "reversion_nota_credito_compra_id"
+    t.bigint "apertura_auxiliar_documento_id"
+    t.bigint "linea_revaluacion_auxiliar_fx_id"
+    t.index ["apertura_auxiliar_documento_id"], name: "idx_cxp_ap_aux", unique: true
     t.index ["aplicacion_pago_factura_divisa_id", "evento", "revision"], name: "idx_cxp_fx_aplicacion_evento_revision", unique: true, where: "((evento)::text = 'pago'::text)"
     t.index ["aplicacion_pago_factura_divisa_id"], name: "idx_partida_cxp_fx_aplicacion"
     t.index ["cabecera_factura_id", "evento", "revision"], name: "idx_cxp_fx_factura_evento_revision", unique: true, where: "((evento)::text = 'factura'::text)"
@@ -2586,10 +3023,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["detalle_asiento_contable_id"], name: "idx_on_detalle_asiento_contable_id_325addebfc"
     t.index ["divisa_id"], name: "index_partidas_cuentas_pagar_divisas_on_divisa_id"
     t.index ["idempotency_key"], name: "idx_cxp_divisas_idempotencia_unica", unique: true
+    t.index ["linea_revaluacion_auxiliar_fx_id"], name: "idx_cxp_reval_fx_linea", unique: true
     t.index ["nota_credito_compra_id", "evento", "revision"], name: "idx_cxp_fx_nota_evento_revision", unique: true, where: "((evento)::text = 'nota_credito_compra'::text)"
     t.index ["nota_credito_compra_id"], name: "idx_partida_cxp_fx_nota_compra"
     t.index ["pago_factura_detalle_id"], name: "idx_partida_cxp_fx_pago_detalle"
     t.index ["pago_factura_id"], name: "idx_partida_cxp_fx_pago"
+    t.index ["partida_origen_id"], name: "idx_cxp_fx_reversa_factura_unica", unique: true, where: "((evento)::text = 'reversa_factura'::text)"
     t.index ["partida_origen_id"], name: "idx_cxp_fx_reversa_nota_unica", unique: true, where: "((evento)::text = 'reversa_nota_credito_compra'::text)"
     t.index ["partida_origen_id"], name: "idx_cxp_fx_reversa_partida_unica", unique: true, where: "((evento)::text = 'reversa'::text)"
     t.index ["partida_origen_id"], name: "idx_partida_cxp_fx_origen"
@@ -2599,7 +3038,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["suplidor_id"], name: "index_partidas_cuentas_pagar_divisas_on_suplidor_id"
     t.index ["tasa_cambio_id"], name: "index_partidas_cuentas_pagar_divisas_on_tasa_cambio_id"
     t.index ["tender_pago_factura_divisa_id"], name: "idx_partida_cxp_fx_tender"
-    t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (evento::text = 'factura'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'tasa_cambio_por_fecha'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'pago'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NOT NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'nota_credito_compra'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NOT NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa_nota_credito_compra'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NOT NULL)", name: "partida_cxp_divisa_snapshot_valido"
+    t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (evento::text = 'factura'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'tasa_cambio_por_fecha'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'pago'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NOT NULL AND pago_factura_detalle_id IS NOT NULL AND aplicacion_pago_factura_divisa_id IS NOT NULL AND tender_pago_factura_divisa_id IS NOT NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NOT NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'nota_credito_compra'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'valor_en_libros'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NOT NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa_nota_credito_compra'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'reversa'::text AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NOT NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NOT NULL) OR evento::text = 'apertura'::text AND lado::text = 'credito'::text AND fuente_tasa::text = 'apertura'::text AND apertura_auxiliar_documento_id IS NOT NULL AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND partida_origen_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR evento::text = 'reversa_factura'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'reversa'::text AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND partida_origen_id IS NOT NULL AND pago_factura_id IS NULL AND pago_factura_detalle_id IS NULL AND aplicacion_pago_factura_divisa_id IS NULL AND tender_pago_factura_divisa_id IS NULL AND reversion_pago_factura_divisa_id IS NULL AND nota_credito_compra_id IS NULL AND reversion_nota_credito_compra_id IS NULL OR (evento::text = ANY (ARRAY['revaluacion'::character varying, 'reversa_revaluacion'::character varying]::text[])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying, 'reversa'::character varying]::text[])) AND (lado::text = ANY (ARRAY['debito'::character varying, 'credito'::character varying]::text[])) AND importe_divisa = 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND linea_revaluacion_auxiliar_fx_id IS NOT NULL AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0", name: "partida_cxp_divisa_snapshot_valido"
   end
 
   create_table "partidas_extractos_bancarios", force: :cascade do |t|
@@ -2782,6 +3221,93 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.check_constraint "selector_tipo::text = 'evento'::text AND cuenta_contable_id IS NULL AND length(TRIM(BOTH FROM COALESCE(fuente, ''::character varying))) > 0 AND length(TRIM(BOTH FROM COALESCE(evento, ''::character varying))) > 0 AND length(TRIM(BOTH FROM COALESCE(rol, ''::character varying))) > 0 AND (plantilla_key IS NULL AND plantilla_version IS NULL OR length(TRIM(BOTH FROM plantilla_key)) > 0 AND plantilla_version IS NOT NULL AND plantilla_version > 0) OR selector_tipo::text = 'cuenta_contable'::text AND cuenta_contable_id IS NOT NULL AND fuente IS NULL AND evento IS NULL AND rol IS NULL AND plantilla_key IS NULL AND plantilla_version IS NULL OR selector_tipo::text = 'manual'::text AND cuenta_contable_id IS NULL AND fuente IS NULL AND evento IS NULL AND rol IS NULL AND plantilla_key IS NULL AND plantilla_version IS NULL", name: "regla_flujo_efectivo_selector_exacto"
   end
 
+  create_table "retenciones_aplicadas_contables", force: :cascade do |t|
+    t.bigint "evidencia_fiscal_id", null: false
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "detalle_asiento_factura_id", null: false
+    t.bigint "cuenta_contable_documento_id", null: false
+    t.bigint "cuenta_contable_retencion_id", null: false
+    t.bigint "usuario_id", null: false
+    t.string "tipo_tercero", null: false
+    t.string "tipo", null: false
+    t.string "tercero_type", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.bigint "tercero_id", null: false
+    t.string "codigo_isr"
+    t.date "fecha_efectiva", null: false
+    t.decimal "monto", precision: 18, scale: 2, null: false
+    t.decimal "saldo_documento_anterior", precision: 18, scale: 2, null: false
+    t.decimal "saldo_documento_posterior", precision: 18, scale: 2, null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "index_retenciones_aplicadas_contables_on_cabecera_factura_id"
+    t.index ["cuenta_contable_documento_id"], name: "idx_retencion_cuenta_documento"
+    t.index ["cuenta_contable_retencion_id"], name: "idx_retencion_cuenta_fiscal"
+    t.index ["detalle_asiento_factura_id"], name: "idx_retencion_detalle_factura"
+    t.index ["evidencia_fiscal_id"], name: "index_retenciones_aplicadas_contables_on_evidencia_fiscal_id"
+    t.index ["request_key"], name: "idx_retencion_aplicada_request", unique: true
+    t.index ["usuario_id"], name: "index_retenciones_aplicadas_contables_on_usuario_id"
+    t.check_constraint "(tipo_tercero::text = ANY (ARRAY['cliente'::character varying, 'suplidor'::character varying]::text[])) AND (tipo::text = ANY (ARRAY['itbis'::character varying, 'isr'::character varying]::text[])) AND monto > 0::numeric AND (saldo_documento_anterior - monto) = saldo_documento_posterior AND saldo_documento_posterior >= 0::numeric", name: "chk_retencion_aplicada_importes"
+  end
+
+  create_table "retenciones_fiscales", force: :cascade do |t|
+    t.bigint "evidencia_fiscal_id", null: false
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.bigint "reversa_de_id"
+    t.string "tipo", null: false
+    t.string "codigo_isr"
+    t.date "fecha", null: false
+    t.decimal "monto", precision: 20, scale: 6, null: false
+    t.jsonb "linea_snapshot", null: false
+    t.text "motivo"
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_retenciones_fiscales_on_actor_id"
+    t.index ["detalle_asiento_contable_id"], name: "index_retenciones_fiscales_on_detalle_asiento_contable_id", unique: true
+    t.index ["evidencia_fiscal_id"], name: "index_retenciones_fiscales_on_evidencia_fiscal_id"
+    t.index ["reversa_de_id"], name: "index_retenciones_fiscales_on_reversa_de_id", unique: true
+  end
+
+  create_table "revaluaciones_auxiliares_fx", force: :cascade do |t|
+    t.bigint "configuracion_revaluacion_auxiliar_fx_id", null: false
+    t.bigint "periodo_fiscal_id", null: false
+    t.bigint "divisa_funcional_id", null: false
+    t.bigint "reversa_de_id"
+    t.bigint "actor_id", null: false
+    t.date "fecha", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "motivo"
+    t.jsonb "snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_revaluaciones_auxiliares_fx_on_actor_id"
+    t.index ["configuracion_revaluacion_auxiliar_fx_id"], name: "idx_reval_fx_config"
+    t.index ["divisa_funcional_id"], name: "idx_reval_fx_funcional"
+    t.index ["fecha"], name: "idx_reval_fx_fecha"
+    t.index ["periodo_fiscal_id"], name: "index_revaluaciones_auxiliares_fx_on_periodo_fiscal_id"
+    t.index ["request_key"], name: "idx_reval_fx_request", unique: true
+    t.index ["reversa_de_id"], name: "idx_reval_fx_reversa_unica", unique: true
+  end
+
+  create_table "reversiones_ajustes_cobros_contables", force: :cascade do |t|
+    t.bigint "ajuste_cobro_contable_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "motivo", null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["ajuste_cobro_contable_id"], name: "idx_reversion_ajuste_cobro", unique: true
+    t.index ["request_key"], name: "idx_reversion_ajuste_cobro_request", unique: true
+    t.index ["usuario_id"], name: "index_reversiones_ajustes_cobros_contables_on_usuario_id"
+  end
+
   create_table "reversiones_ajustes_existencia_iniciales", force: :cascade do |t|
     t.bigint "ajuste_existencia_inicial_id", null: false
     t.date "fecha_efectiva", null: false
@@ -2794,6 +3320,42 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["ajuste_existencia_inicial_id"], name: "idx_on_ajuste_existencia_inicial_id_e5fdf22fcf", unique: true
     t.index ["request_key"], name: "idx_reversiones_ajuste_inicial_request_key", unique: true
     t.index ["user_id"], name: "index_reversiones_ajustes_existencia_iniciales_on_user_id"
+  end
+
+  create_table "reversiones_ajustes_inventario", force: :cascade do |t|
+    t.bigint "ajuste_inventario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.bigint "user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["ajuste_inventario_id"], name: "index_reversiones_ajustes_inventario_on_ajuste_inventario_id", unique: true
+    t.index ["request_key"], name: "idx_reversion_ajuste_inv_request", unique: true
+    t.index ["user_id"], name: "index_reversiones_ajustes_inventario_on_user_id"
+  end
+
+  create_table "reversiones_anticipos_contables", force: :cascade do |t|
+    t.bigint "anticipo_contable_id", null: false
+    t.bigint "aplicacion_anticipo_contable_id"
+    t.bigint "devolucion_anticipo_contable_id"
+    t.boolean "revierte_origen", default: false, null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "motivo", null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["anticipo_contable_id"], name: "idx_reversion_anticipo_origen", unique: true, where: "revierte_origen"
+    t.index ["anticipo_contable_id"], name: "index_reversiones_anticipos_contables_on_anticipo_contable_id"
+    t.index ["aplicacion_anticipo_contable_id"], name: "idx_reversion_anticipo_aplicacion", unique: true
+    t.index ["devolucion_anticipo_contable_id"], name: "idx_reversion_anticipo_devolucion", unique: true
+    t.index ["request_key"], name: "idx_reversion_anticipo_request", unique: true
+    t.index ["usuario_id"], name: "index_reversiones_anticipos_contables_on_usuario_id"
+    t.check_constraint "(\nCASE\n    WHEN revierte_origen THEN 1\n    ELSE 0\nEND +\nCASE\n    WHEN aplicacion_anticipo_contable_id IS NOT NULL THEN 1\n    ELSE 0\nEND +\nCASE\n    WHEN devolucion_anticipo_contable_id IS NOT NULL THEN 1\n    ELSE 0\nEND) = 1", name: "chk_reversion_anticipo_destino"
   end
 
   create_table "reversiones_asignaciones_regularizacion_faltantes", force: :cascade do |t|
@@ -2907,14 +3469,29 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.string "evidencia_reverso_bancario", limit: 500, null: false
     t.string "request_key", null: false
     t.string "request_fingerprint", null: false
-    t.jsonb "snapshot_monetario"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "snapshot_monetario", default: {}, null: false
     t.index ["cabeza_asiento_contable_id"], name: "idx_on_cabeza_asiento_contable_id_87347bf13f"
     t.index ["contabilizacion_automatica_id"], name: "idx_on_contabilizacion_automatica_id_4871b69f6c"
     t.index ["liquidacion_deposito_id"], name: "idx_reversion_liq_deposito_unique", unique: true
     t.index ["request_key"], name: "idx_reversiones_liq_depositos_request_key", unique: true
     t.index ["user_id"], name: "index_reversiones_liquidaciones_depositos_on_user_id"
+  end
+
+  create_table "reversiones_liquidaciones_tarjetas", force: :cascade do |t|
+    t.bigint "liquidacion_tarjeta_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.text "evidencia", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["liquidacion_tarjeta_id"], name: "idx_on_liquidacion_tarjeta_id_1dd7071c42", unique: true
+    t.index ["request_key"], name: "idx_reversa_tarjeta_key", unique: true
+    t.index ["usuario_id"], name: "index_reversiones_liquidaciones_tarjetas_on_usuario_id"
   end
 
   create_table "reversiones_liquidaciones_transferencias", force: :cascade do |t|
@@ -2962,6 +3539,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.check_constraint "length(TRIM(BOTH FROM motivo)) > 0 AND length(TRIM(BOTH FROM request_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) > 0", name: "rev_ncc_fx_snapshot_valido"
   end
 
+  create_table "reversiones_pago_aperturas", force: :cascade do |t|
+    t.bigint "pago_factura_id", null: false
+    t.bigint "contabilizacion_automatica_original_id", null: false
+    t.bigint "cabeza_asiento_reverso_id", null: false
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabeza_asiento_reverso_id"], name: "idx_rev_ap_asiento", unique: true
+    t.index ["contabilizacion_automatica_original_id"], name: "idx_rev_ap_evento"
+    t.index ["pago_factura_id"], name: "idx_rev_ap_pago", unique: true
+    t.index ["request_key"], name: "index_reversiones_pago_aperturas_on_request_key", unique: true
+    t.index ["user_id"], name: "index_reversiones_pago_aperturas_on_user_id"
+  end
+
   create_table "reversiones_pago_factura_divisas", force: :cascade do |t|
     t.bigint "pago_factura_id", null: false
     t.bigint "contabilizacion_automatica_original_id", null: false
@@ -2983,6 +3578,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["request_key"], name: "idx_reversion_cxp_fx_request", unique: true
     t.index ["user_id"], name: "index_reversiones_pago_factura_divisas_on_user_id"
     t.check_constraint "length(TRIM(BOTH FROM motivo)) > 0 AND length(TRIM(BOTH FROM request_key)) > 0 AND length(TRIM(BOTH FROM request_fingerprint)) > 0", name: "reversion_cxp_fx_snapshot_valido"
+  end
+
+  create_table "reversiones_pagos_contables", force: :cascade do |t|
+    t.bigint "pago_factura_id", null: false
+    t.bigint "contabilizacion_original_id", null: false
+    t.bigint "cabeza_asiento_reverso_id", null: false
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabeza_asiento_reverso_id"], name: "idx_rev_pago_contable_asiento", unique: true
+    t.index ["contabilizacion_original_id"], name: "idx_rev_pago_contable_evento"
+    t.index ["pago_factura_id"], name: "idx_rev_pago_contable", unique: true
+    t.index ["request_key"], name: "index_reversiones_pagos_contables_on_request_key", unique: true
+    t.index ["user_id"], name: "index_reversiones_pagos_contables_on_user_id"
   end
 
   create_table "reversiones_producciones", force: :cascade do |t|
@@ -3017,6 +3630,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["recibos_ingreso_id"], name: "idx_reversiones_recibos_recibo", unique: true
     t.index ["request_key"], name: "idx_reversiones_recibos_request_key", unique: true
     t.index ["user_id"], name: "index_reversiones_recibos_ingresos_on_user_id"
+  end
+
+  create_table "reversiones_retenciones_aplicadas_contables", force: :cascade do |t|
+    t.bigint "retencion_aplicada_contable_id", null: false
+    t.bigint "usuario_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "motivo", null: false
+    t.text "evidencia", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["request_key"], name: "idx_reversion_retencion_request", unique: true
+    t.index ["retencion_aplicada_contable_id"], name: "idx_reversion_retencion_origen", unique: true
+    t.index ["usuario_id"], name: "idx_on_usuario_id_489da404e2"
   end
 
   create_table "roles", force: :cascade do |t|
@@ -3081,6 +3709,25 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.index ["tipo_factura_id"], name: "index_secuencia_facturas_on_tipo_factura_id"
+  end
+
+  create_table "solicitudes_contables_pendientes", force: :cascade do |t|
+    t.bigint "usuario_id", null: false
+    t.string "idempotency_key", null: false
+    t.string "fingerprint", null: false
+    t.string "payload_fingerprint", null: false
+    t.string "estado", null: false
+    t.jsonb "payload", null: false
+    t.date "fecha", null: false
+    t.text "ultimo_error"
+    t.bigint "cabecera_factura_id"
+    t.datetime "resuelta_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "index_solicitudes_contables_pendientes_on_cabecera_factura_id"
+    t.index ["idempotency_key"], name: "idx_solicitud_contable_key", unique: true
+    t.index ["usuario_id"], name: "index_solicitudes_contables_pendientes_on_usuario_id"
+    t.check_constraint "estado::text = ANY (ARRAY['pendiente'::character varying, 'resuelta'::character varying]::text[])", name: "chk_solicitud_contable_estado"
   end
 
   create_table "sub_tipo_articulos", force: :cascade do |t|
@@ -3290,10 +3937,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.datetime "fecha", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "mes"
     t.index ["actor_id"], name: "index_transiciones_mensuales_periodos_fiscales_on_actor_id"
     t.index ["detalle_periodo_fiscal_id"], name: "idx_on_detalle_periodo_fiscal_id_c7a463656a"
     t.index ["periodo_fiscal_id", "fecha"], name: "idx_transiciones_mensuales_periodo_fecha"
     t.index ["periodo_fiscal_id"], name: "idx_on_periodo_fiscal_id_2d6ee2cc41"
+    t.check_constraint "mes IS NULL OR mes >= 1 AND mes <= 12", name: "transicion_fiscal_mes_valido"
   end
 
   create_table "users", force: :cascade do |t|
@@ -3356,10 +4005,34 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
     t.index ["user_id"], name: "index_vehiculos_on_user_id"
   end
 
+  add_foreign_key "ajustes_cobros_contables", "cabecera_facturas"
+  add_foreign_key "ajustes_cobros_contables", "clientes"
+  add_foreign_key "ajustes_cobros_contables", "cuentas_contables", column: "cuenta_contable_descuento_id"
+  add_foreign_key "ajustes_cobros_contables", "cuentas_contables", column: "cuenta_contable_documento_id"
+  add_foreign_key "ajustes_cobros_contables", "detalles_asientos_contables", column: "detalle_asiento_factura_id"
+  add_foreign_key "ajustes_cobros_contables", "divisas"
+  add_foreign_key "ajustes_cobros_contables", "users", column: "usuario_id"
   add_foreign_key "ajustes_existencia_iniciales", "articulos"
   add_foreign_key "ajustes_existencia_iniciales", "users", column: "user_actualizador_id"
   add_foreign_key "ajustes_existencia_iniciales", "users", column: "user_aprobador_id"
   add_foreign_key "ajustes_existencia_iniciales", "users", column: "user_creador_id"
+  add_foreign_key "ajustes_inventario", "articulos"
+  add_foreign_key "ajustes_inventario", "movimientos_inventario_valorizados", column: "ultimo_movimiento_wac_id"
+  add_foreign_key "ajustes_inventario", "users", column: "user_aprobador_id"
+  add_foreign_key "ajustes_inventario", "users", column: "user_creador_id"
+  add_foreign_key "anticipos_contables", "cuentas_contables", column: "cuenta_contable_anticipo_id"
+  add_foreign_key "anticipos_contables", "cuentas_contables", column: "cuenta_contable_efectivo_id"
+  add_foreign_key "anticipos_contables", "divisas"
+  add_foreign_key "anticipos_contables", "users", column: "usuario_id"
+  add_foreign_key "apertura_auxiliar_aplicaciones", "apertura_auxiliar_aplicaciones", column: "aplicacion_origen_id"
+  add_foreign_key "apertura_auxiliar_aplicaciones", "apertura_auxiliar_documentos"
+  add_foreign_key "apertura_auxiliar_aplicaciones", "detalles_asientos_contables"
+  add_foreign_key "apertura_auxiliar_documentos", "apertura_contable_lineas"
+  add_foreign_key "apertura_auxiliar_documentos", "cabecera_facturas"
+  add_foreign_key "apertura_auxiliar_documentos", "divisas"
+  add_foreign_key "apertura_auxiliar_documentos", "divisas", column: "divisa_funcional_id"
+  add_foreign_key "apertura_contable_lineas", "aperturas_contables", column: "apertura_contable_id"
+  add_foreign_key "apertura_contable_lineas", "detalles_asientos_contables"
   add_foreign_key "apertura_efectivo_divisa_detalles", "aperturas_efectivo_divisas", column: "apertura_efectivo_divisa_id", on_delete: :restrict
   add_foreign_key "apertura_efectivo_divisa_detalles", "cuentas_contables", on_delete: :restrict
   add_foreign_key "apertura_efectivo_divisa_detalles", "detalles_asientos_contables", on_delete: :restrict
@@ -3369,16 +4042,26 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "apertura_inventarios", "users", column: "user_actualizador_id"
   add_foreign_key "apertura_inventarios", "users", column: "user_aprobador_id"
   add_foreign_key "apertura_inventarios", "users", column: "user_creador_id"
+  add_foreign_key "aperturas_contables", "periodos_fiscales"
+  add_foreign_key "aperturas_contables", "users", column: "user_aprobador_id"
+  add_foreign_key "aperturas_contables", "users", column: "user_creador_id"
+  add_foreign_key "aperturas_contables", "users", column: "user_descartador_id"
   add_foreign_key "aperturas_efectivo_divisas", "configuraciones_flujos_efectivos", column: "configuracion_flujo_efectivo_id", on_delete: :restrict
   add_foreign_key "aperturas_efectivo_divisas", "periodos_fiscales", on_delete: :restrict
   add_foreign_key "aperturas_efectivo_divisas", "users", column: "user_actualizador_id", on_delete: :restrict
   add_foreign_key "aperturas_efectivo_divisas", "users", column: "user_aprobador_id", on_delete: :restrict
   add_foreign_key "aperturas_efectivo_divisas", "users", column: "user_creador_id", on_delete: :restrict
   add_foreign_key "aperturas_efectivo_divisas", "users", column: "user_descartador_id", on_delete: :restrict
-  add_foreign_key "atestaciones_monetarias_depositos", "depositos", on_delete: :restrict
-  add_foreign_key "atestaciones_monetarias_depositos", "divisas", column: "moneda_funcional_id", on_delete: :restrict
-  add_foreign_key "atestaciones_monetarias_depositos", "divisas", on_delete: :restrict
-  add_foreign_key "atestaciones_monetarias_depositos", "users", on_delete: :restrict
+  add_foreign_key "aplicaciones_anticipos_contables", "anticipos_contables", column: "anticipo_contable_id"
+  add_foreign_key "aplicaciones_anticipos_contables", "cabecera_facturas"
+  add_foreign_key "aplicaciones_anticipos_contables", "cuentas_contables", column: "cuenta_contable_documento_id"
+  add_foreign_key "aplicaciones_anticipos_contables", "detalles_asientos_contables", column: "detalle_asiento_factura_id"
+  add_foreign_key "aplicaciones_anticipos_contables", "users", column: "usuario_id"
+  add_foreign_key "aplicaciones_notas_credito_compra_locales", "cabecera_facturas"
+  add_foreign_key "aplicaciones_notas_credito_compra_locales", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id"
+  add_foreign_key "aplicaciones_notas_credito_compra_locales", "detalles_asientos_contables", column: "detalle_asiento_cxp_id"
+  add_foreign_key "aplicaciones_notas_credito_compra_locales", "notas_credito_compras", column: "nota_credito_compra_id"
+  add_foreign_key "aplicaciones_notas_credito_compra_locales", "users", column: "usuario_id"
   add_foreign_key "aplicaciones_pago_factura_divisas", "cabecera_facturas", on_delete: :restrict
   add_foreign_key "aplicaciones_pago_factura_divisas", "divisas", on_delete: :restrict
   add_foreign_key "aplicaciones_pago_factura_divisas", "pago_factura_detalles", on_delete: :restrict
@@ -3425,6 +4108,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "asignaciones_regularizacion_faltantes", "movimientos_inventario_valorizados", column: "movimiento_wac_id", on_delete: :restrict
   add_foreign_key "asignaciones_regularizacion_faltantes", "movimientos_inventarios", column: "movimiento_fisico_id", on_delete: :restrict
   add_foreign_key "asignaciones_regularizacion_faltantes", "users"
+  add_foreign_key "atestaciones_monetarias_depositos", "depositos", on_delete: :restrict
+  add_foreign_key "atestaciones_monetarias_depositos", "divisas", column: "moneda_funcional_id", on_delete: :restrict
+  add_foreign_key "atestaciones_monetarias_depositos", "divisas", on_delete: :restrict
+  add_foreign_key "atestaciones_monetarias_depositos", "users", on_delete: :restrict
   add_foreign_key "cabecera_conduces", "clientes"
   add_foreign_key "cabecera_conduces", "users"
   add_foreign_key "cabecera_facturas", "clientes"
@@ -3462,6 +4149,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "cierres_anuales", "users", column: "actor_id"
   add_foreign_key "clasificaciones_financieras_cuentas", "cuentas_contables", on_delete: :restrict
   add_foreign_key "clasificaciones_financieras_cuentas", "users", column: "actor_id", on_delete: :restrict
+  add_foreign_key "clasificaciones_patrimonio", "cuentas_contables"
+  add_foreign_key "clasificaciones_patrimonio", "users"
   add_foreign_key "clientes", "imagenes"
   add_foreign_key "clientes", "municipios"
   add_foreign_key "commertial_approval_receptions", "cabecera_facturas"
@@ -3488,12 +4177,16 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_puente_id"
   add_foreign_key "configuraciones_cierres_anuales", "users", column: "user_actualizacion_id"
   add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables"
+  add_foreign_key "configuraciones_fiscales", "users", column: "actor_id"
   add_foreign_key "configuraciones_flujos_efectivos", "users", column: "user_creacion_id", on_delete: :restrict
   add_foreign_key "configuraciones_inventario_costeo", "users", column: "user_actualizacion_id"
   add_foreign_key "configuraciones_liquidaciones_depositos", "users", column: "user_creacion_id", on_delete: :restrict
   add_foreign_key "configuraciones_liquidaciones_transferencias", "cuentas_contables", column: "cuenta_contable_transito_id", on_delete: :restrict
   add_foreign_key "configuraciones_liquidaciones_transferencias", "users", column: "user_creacion_id", on_delete: :restrict
   add_foreign_key "configuraciones_monedas_extranjeras", "users", column: "user_creacion_id", on_delete: :restrict
+  add_foreign_key "configuraciones_revaluacion_auxiliares_fx", "cuentas_contables", column: "cuenta_ganancia_id"
+  add_foreign_key "configuraciones_revaluacion_auxiliares_fx", "cuentas_contables", column: "cuenta_perdida_id"
+  add_foreign_key "configuraciones_revaluacion_auxiliares_fx", "users", column: "actor_id"
   add_foreign_key "contabilizaciones_automaticas", "cabezas_asientos_contables"
   add_foreign_key "contenido_articulos", "articulos"
   add_foreign_key "costo_fletes", "municipios"
@@ -3522,6 +4215,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "cuentas_efectivo_configuradas", "cuentas_contables", on_delete: :restrict
   add_foreign_key "cuentas_nominales_cierre_anual", "configuraciones_cierres_anuales", column: "configuracion_cierre_anual_id"
   add_foreign_key "cuentas_nominales_cierre_anual", "cuentas_contables"
+  add_foreign_key "declaraciones_fiscales", "configuraciones_fiscales", column: "configuracion_fiscal_id"
+  add_foreign_key "declaraciones_fiscales", "periodos_fiscales"
+  add_foreign_key "declaraciones_fiscales", "users", column: "actor_id"
   add_foreign_key "depositos", "cuentas_bancarias"
   add_foreign_key "depositos", "cuentas_contables", column: "cuenta_contable_contrapartida_id", on_delete: :restrict
   add_foreign_key "depositos", "divisas"
@@ -3534,6 +4230,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "detalle_conduces", "detalle_facturas"
   add_foreign_key "detalle_facturas", "articulos"
   add_foreign_key "detalle_facturas", "cabecera_facturas"
+  add_foreign_key "detalle_recibos", "apertura_auxiliar_documentos"
   add_foreign_key "detalle_recibos", "cabecera_facturas"
   add_foreign_key "detalle_recibos", "recibos_ingresos"
   add_foreign_key "detalles_asientos_contables", "cabezas_asientos_contables"
@@ -3551,7 +4248,13 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "detalles_produccion", "producciones"
   add_foreign_key "detalles_produccion_ingredientes", "articulos"
   add_foreign_key "detalles_produccion_ingredientes", "detalles_produccion"
+  add_foreign_key "devoluciones_anticipos_contables", "anticipos_contables", column: "anticipo_contable_id"
+  add_foreign_key "devoluciones_anticipos_contables", "users", column: "usuario_id"
   add_foreign_key "dgii_send_job_attempts", "dgii_send_jobs"
+  add_foreign_key "diferencias_cuadre_caja", "cuadre_cajas"
+  add_foreign_key "diferencias_cuadre_caja", "cuentas_contables", column: "cuenta_contable_caja_id"
+  add_foreign_key "diferencias_cuadre_caja", "diferencias_cuadre_caja", column: "diferencia_original_id"
+  add_foreign_key "diferencias_cuadre_caja", "users", column: "usuario_id"
   add_foreign_key "disposiciones_notas_credito_compras", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
   add_foreign_key "disposiciones_notas_credito_compras", "users", on_delete: :restrict
   add_foreign_key "distribuciones_tenders_aplicaciones_divisas", "aplicaciones_recibo_divisas", column: "aplicacion_recibo_divisa_id", on_delete: :restrict
@@ -3567,6 +4270,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "eventos_clasificacion_manual_flujo_efectivo", "detalles_asientos_contables", on_delete: :nullify
   add_foreign_key "eventos_clasificacion_manual_flujo_efectivo", "reglas_flujo_efectivo", column: "regla_flujo_efectivo_id", on_delete: :restrict
   add_foreign_key "eventos_clasificacion_manual_flujo_efectivo", "users", column: "usuario_id", on_delete: :restrict
+  add_foreign_key "evidencias_fiscales", "users", column: "actor_id"
   add_foreign_key "evidencias_moneda_detalles_asientos", "detalles_asientos_contables", on_delete: :restrict
   add_foreign_key "evidencias_moneda_detalles_asientos", "divisas", on_delete: :restrict
   add_foreign_key "evidencias_moneda_detalles_asientos", "lineas_plantillas_asientos_automaticos", column: "linea_plantilla_asiento_automatico_id", on_delete: :restrict
@@ -3601,10 +4305,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "historico_produccion_ingredientes", "historico_producciones"
   add_foreign_key "historico_producciones", "articulos"
   add_foreign_key "historico_producciones", "users"
+  add_foreign_key "intentos_reproceso_contable", "cabezas_asientos_contables"
+  add_foreign_key "intentos_reproceso_contable", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id"
+  add_foreign_key "intentos_reproceso_contable", "solicitudes_contables_pendientes", column: "solicitud_contable_pendiente_id"
+  add_foreign_key "intentos_reproceso_contable", "users", column: "usuario_id"
   add_foreign_key "inventario_idempotency_requests", "users", column: "actor_id"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "configuraciones_entidades_cuentas"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "cuentas_contables"
   add_foreign_key "lineas_plantillas_asientos_automaticos", "plantillas_asientos_automaticos", column: "plantilla_asiento_automatico_id"
+  add_foreign_key "lineas_revaluacion_auxiliares_fx", "cabecera_facturas"
+  add_foreign_key "lineas_revaluacion_auxiliares_fx", "cuentas_contables"
+  add_foreign_key "lineas_revaluacion_auxiliares_fx", "divisas"
+  add_foreign_key "lineas_revaluacion_auxiliares_fx", "revaluaciones_auxiliares_fx", column: "revaluacion_auxiliar_fx_id"
+  add_foreign_key "lineas_revaluacion_auxiliares_fx", "tasas_de_cambio"
   add_foreign_key "liquidaciones_contables_cheques", "cabezas_asientos_contables", column: "asiento_original_id", on_delete: :restrict
   add_foreign_key "liquidaciones_contables_cheques", "cabezas_asientos_contables", on_delete: :restrict
   add_foreign_key "liquidaciones_contables_cheques", "cheques", on_delete: :restrict
@@ -3631,6 +4344,13 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "liquidaciones_depositos", "recibos_ingresos", column: "recibo_ingreso_id"
   add_foreign_key "liquidaciones_depositos", "tenders_recibo_divisas", column: "tender_recibo_divisa_id"
   add_foreign_key "liquidaciones_depositos", "users", on_delete: :restrict
+  add_foreign_key "liquidaciones_tarjetas", "cuentas_bancarias"
+  add_foreign_key "liquidaciones_tarjetas", "cuentas_contables", column: "cuenta_contable_banco_id"
+  add_foreign_key "liquidaciones_tarjetas", "cuentas_contables", column: "cuenta_contable_comision_id"
+  add_foreign_key "liquidaciones_tarjetas", "cuentas_contables", column: "cuenta_contable_puente_id"
+  add_foreign_key "liquidaciones_tarjetas", "detalles_asientos_contables", column: "detalle_asiento_origen_id"
+  add_foreign_key "liquidaciones_tarjetas", "divisas"
+  add_foreign_key "liquidaciones_tarjetas", "users", column: "usuario_id"
   add_foreign_key "liquidaciones_transferencias", "cabezas_asientos_contables", on_delete: :restrict
   add_foreign_key "liquidaciones_transferencias", "configuraciones_liquidaciones_transferencias", column: "configuracion_liquidacion_transferencia_id", on_delete: :restrict
   add_foreign_key "liquidaciones_transferencias", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
@@ -3672,26 +4392,38 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "notas_credito_compras", "suplidores", on_delete: :restrict
   add_foreign_key "notas_credito_compras", "tasas_de_cambio", on_delete: :restrict
   add_foreign_key "notas_credito_compras", "users", on_delete: :restrict
+  add_foreign_key "notas_estados_financieros", "cuentas_contables"
+  add_foreign_key "notas_estados_financieros", "users"
   add_foreign_key "origenes_configuracion_liquidaciones_depositos", "configuraciones_liquidaciones_depositos", column: "configuracion_liquidacion_deposito_id", on_delete: :restrict
-  add_foreign_key "origenes_configuracion_liquidaciones_depositos", "cuentas_contables", on_delete: :restrict
   add_foreign_key "origenes_configuracion_liquidaciones_depositos", "cuentas_contables", column: "cuenta_ganancia_realizada_fx_id", on_delete: :restrict
   add_foreign_key "origenes_configuracion_liquidaciones_depositos", "cuentas_contables", column: "cuenta_perdida_realizada_fx_id", on_delete: :restrict
+  add_foreign_key "origenes_configuracion_liquidaciones_depositos", "cuentas_contables", on_delete: :restrict
+  add_foreign_key "pago_factura_detalles", "apertura_auxiliar_documentos"
   add_foreign_key "pago_factura_detalles", "cabecera_facturas"
   add_foreign_key "pago_factura_detalles", "pago_facturas"
   add_foreign_key "pago_facturas", "suplidores"
   add_foreign_key "pago_facturas", "tipo_facturas"
   add_foreign_key "pago_facturas", "users"
+  add_foreign_key "pagos_suplidor_local_mixto", "cuentas_bancarias"
+  add_foreign_key "pagos_suplidor_local_mixto", "cuentas_contables", column: "cuenta_contable_banco_id"
+  add_foreign_key "pagos_suplidor_local_mixto", "cuentas_contables", column: "cuenta_contable_efectivo_id"
+  add_foreign_key "pagos_suplidor_local_mixto", "divisas"
+  add_foreign_key "pagos_suplidor_local_mixto", "pago_facturas"
+  add_foreign_key "partidas_cuentas_cobrar_divisas", "apertura_auxiliar_documentos"
   add_foreign_key "partidas_cuentas_cobrar_divisas", "cabecera_facturas", on_delete: :restrict
   add_foreign_key "partidas_cuentas_cobrar_divisas", "clientes", on_delete: :restrict
   add_foreign_key "partidas_cuentas_cobrar_divisas", "configuraciones_monedas_extranjeras", column: "configuracion_moneda_extranjera_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_cobrar_divisas", "detalles_asientos_contables", on_delete: :restrict
   add_foreign_key "partidas_cuentas_cobrar_divisas", "divisas", on_delete: :restrict
+  add_foreign_key "partidas_cuentas_cobrar_divisas", "lineas_revaluacion_auxiliares_fx", column: "linea_revaluacion_auxiliar_fx_id"
   add_foreign_key "partidas_cuentas_cobrar_divisas", "partidas_cuentas_cobrar_divisas", column: "partida_origen_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_cobrar_divisas", "tasas_de_cambio", on_delete: :restrict
+  add_foreign_key "partidas_cuentas_pagar_divisas", "apertura_auxiliar_documentos"
   add_foreign_key "partidas_cuentas_pagar_divisas", "aplicaciones_pago_factura_divisas", column: "aplicacion_pago_factura_divisa_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "cabecera_facturas", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "detalles_asientos_contables", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "divisas", on_delete: :restrict
+  add_foreign_key "partidas_cuentas_pagar_divisas", "lineas_revaluacion_auxiliares_fx", column: "linea_revaluacion_auxiliar_fx_id"
   add_foreign_key "partidas_cuentas_pagar_divisas", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "pago_factura_detalles", on_delete: :restrict
   add_foreign_key "partidas_cuentas_pagar_divisas", "pago_facturas", on_delete: :restrict
@@ -3718,8 +4450,31 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "recibos_ingresos", "vehiculos"
   add_foreign_key "reglas_flujo_efectivo", "configuraciones_flujos_efectivos", column: "configuracion_flujo_efectivo_id", on_delete: :restrict
   add_foreign_key "reglas_flujo_efectivo", "cuentas_contables", on_delete: :restrict
+  add_foreign_key "retenciones_aplicadas_contables", "cabecera_facturas"
+  add_foreign_key "retenciones_aplicadas_contables", "cuentas_contables", column: "cuenta_contable_documento_id"
+  add_foreign_key "retenciones_aplicadas_contables", "cuentas_contables", column: "cuenta_contable_retencion_id"
+  add_foreign_key "retenciones_aplicadas_contables", "detalles_asientos_contables", column: "detalle_asiento_factura_id"
+  add_foreign_key "retenciones_aplicadas_contables", "evidencias_fiscales", column: "evidencia_fiscal_id"
+  add_foreign_key "retenciones_aplicadas_contables", "users", column: "usuario_id"
+  add_foreign_key "retenciones_fiscales", "detalles_asientos_contables"
+  add_foreign_key "retenciones_fiscales", "evidencias_fiscales", column: "evidencia_fiscal_id"
+  add_foreign_key "retenciones_fiscales", "retenciones_fiscales", column: "reversa_de_id"
+  add_foreign_key "retenciones_fiscales", "users", column: "actor_id"
+  add_foreign_key "revaluaciones_auxiliares_fx", "configuraciones_revaluacion_auxiliares_fx", column: "configuracion_revaluacion_auxiliar_fx_id"
+  add_foreign_key "revaluaciones_auxiliares_fx", "divisas", column: "divisa_funcional_id"
+  add_foreign_key "revaluaciones_auxiliares_fx", "periodos_fiscales"
+  add_foreign_key "revaluaciones_auxiliares_fx", "revaluaciones_auxiliares_fx", column: "reversa_de_id"
+  add_foreign_key "revaluaciones_auxiliares_fx", "users", column: "actor_id"
+  add_foreign_key "reversiones_ajustes_cobros_contables", "ajustes_cobros_contables", column: "ajuste_cobro_contable_id"
+  add_foreign_key "reversiones_ajustes_cobros_contables", "users", column: "usuario_id"
   add_foreign_key "reversiones_ajustes_existencia_iniciales", "ajustes_existencia_iniciales", column: "ajuste_existencia_inicial_id"
   add_foreign_key "reversiones_ajustes_existencia_iniciales", "users"
+  add_foreign_key "reversiones_ajustes_inventario", "ajustes_inventario", column: "ajuste_inventario_id"
+  add_foreign_key "reversiones_ajustes_inventario", "users"
+  add_foreign_key "reversiones_anticipos_contables", "anticipos_contables", column: "anticipo_contable_id"
+  add_foreign_key "reversiones_anticipos_contables", "aplicaciones_anticipos_contables", column: "aplicacion_anticipo_contable_id"
+  add_foreign_key "reversiones_anticipos_contables", "devoluciones_anticipos_contables", column: "devolucion_anticipo_contable_id"
+  add_foreign_key "reversiones_anticipos_contables", "users", column: "usuario_id"
   add_foreign_key "reversiones_asignaciones_regularizacion_faltantes", "asignaciones_faltantes_notas_credito", column: "asignacion_faltante_nota_credito_id", on_delete: :restrict
   add_foreign_key "reversiones_asignaciones_regularizacion_faltantes", "asignaciones_regularizacion_faltantes", column: "asignacion_regularizacion_faltante_id", on_delete: :restrict
   add_foreign_key "reversiones_asignaciones_regularizacion_faltantes", "cabezas_asientos_contables", on_delete: :restrict
@@ -3743,6 +4498,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "reversiones_liquidaciones_depositos", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_depositos", "liquidaciones_depositos", column: "liquidacion_deposito_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_depositos", "users", on_delete: :restrict
+  add_foreign_key "reversiones_liquidaciones_tarjetas", "liquidaciones_tarjetas", column: "liquidacion_tarjeta_id"
+  add_foreign_key "reversiones_liquidaciones_tarjetas", "users", column: "usuario_id"
   add_foreign_key "reversiones_liquidaciones_transferencias", "cabezas_asientos_contables", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_transferencias", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_transferencias", "liquidaciones_transferencias", column: "liquidacion_transferencia_id", on_delete: :restrict
@@ -3753,12 +4510,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "reversiones_notas_credito_compras", "contabilizaciones_automaticas", column: "contabilizacion_automatica_reversa_id", on_delete: :restrict
   add_foreign_key "reversiones_notas_credito_compras", "notas_credito_compras", column: "nota_credito_compra_id", on_delete: :restrict
   add_foreign_key "reversiones_notas_credito_compras", "users", on_delete: :restrict
+  add_foreign_key "reversiones_pago_aperturas", "cabezas_asientos_contables", column: "cabeza_asiento_reverso_id"
+  add_foreign_key "reversiones_pago_aperturas", "contabilizaciones_automaticas", column: "contabilizacion_automatica_original_id"
+  add_foreign_key "reversiones_pago_aperturas", "pago_facturas"
+  add_foreign_key "reversiones_pago_aperturas", "users"
   add_foreign_key "reversiones_pago_factura_divisas", "cabezas_asientos_contables", column: "cabeza_asiento_original_id", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "cabezas_asientos_contables", column: "cabeza_asiento_reverso_id", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "contabilizaciones_automaticas", column: "contabilizacion_automatica_original_id", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "contabilizaciones_automaticas", column: "contabilizacion_automatica_reversa_id", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "pago_facturas", on_delete: :restrict
   add_foreign_key "reversiones_pago_factura_divisas", "users", on_delete: :restrict
+  add_foreign_key "reversiones_pagos_contables", "cabezas_asientos_contables", column: "cabeza_asiento_reverso_id"
+  add_foreign_key "reversiones_pagos_contables", "contabilizaciones_automaticas", column: "contabilizacion_original_id"
+  add_foreign_key "reversiones_pagos_contables", "pago_facturas"
+  add_foreign_key "reversiones_pagos_contables", "users"
   add_foreign_key "reversiones_producciones", "producciones", on_delete: :restrict
   add_foreign_key "reversiones_producciones", "users", on_delete: :restrict
   add_foreign_key "reversiones_recibos_ingresos", "cabezas_asientos_contables", column: "cabeza_asiento_original_id"
@@ -3766,11 +4531,15 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "reversiones_recibos_ingresos", "contabilizaciones_automaticas", column: "contabilizacion_automatica_original_id"
   add_foreign_key "reversiones_recibos_ingresos", "recibos_ingresos"
   add_foreign_key "reversiones_recibos_ingresos", "users"
+  add_foreign_key "reversiones_retenciones_aplicadas_contables", "retenciones_aplicadas_contables", column: "retencion_aplicada_contable_id"
+  add_foreign_key "reversiones_retenciones_aplicadas_contables", "users", column: "usuario_id"
   add_foreign_key "roles_permisos_acciones", "permisos_acciones"
   add_foreign_key "roles_permisos_acciones", "roles"
   add_foreign_key "saldos_inventario_valorizados", "articulos"
   add_foreign_key "secuencia_comprobantes", "tipo_facturas"
   add_foreign_key "secuencia_facturas", "tipo_facturas"
+  add_foreign_key "solicitudes_contables_pendientes", "cabecera_facturas"
+  add_foreign_key "solicitudes_contables_pendientes", "users", column: "usuario_id"
   add_foreign_key "sub_tipo_articulos", "tipo_articulos"
   add_foreign_key "tasas_de_cambio", "divisas"
   add_foreign_key "tasas_de_cambio", "users"
@@ -3800,27 +4569,13 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_11_170000) do
   add_foreign_key "transferencias", "divisas"
   add_foreign_key "transferencias", "users", column: "last_user_update_id"
   add_foreign_key "transferencias", "users", column: "user_anulador_id"
-  add_foreign_key "apertura_contable_lineas", "aperturas_contables", column: "apertura_contable_id"
-  add_foreign_key "apertura_contable_lineas", "detalles_asientos_contables", column: "detalle_asiento_contable_id"
-  add_foreign_key "aperturas_contables", "periodos_fiscales", column: "periodo_fiscal_id"
-  add_foreign_key "aperturas_contables", "users", column: "user_creador_id"
-  add_foreign_key "aperturas_contables", "users", column: "user_aprobador_id"
-  add_foreign_key "aperturas_contables", "users", column: "user_descartador_id"
   add_foreign_key "transferencias", "users", column: "user_creador_id"
   add_foreign_key "transiciones_mensuales_periodos_fiscales", "detalles_periodos_fiscales"
   add_foreign_key "transiciones_mensuales_periodos_fiscales", "periodos_fiscales"
   add_foreign_key "transiciones_mensuales_periodos_fiscales", "users", column: "actor_id"
   add_foreign_key "users", "imagenes"
   add_foreign_key "vehiculos", "users"
+  # Rails no exporta funciones y triggers PostgreSQL al schema.rb.
+  execute File.read(Rails.root.join('db/schema_support.sql'))
 
-  execute <<~SQL
-    CREATE OR REPLACE FUNCTION rechazar_mutacion_atestacion_monetaria_deposito() RETURNS trigger AS $$
-    BEGIN
-      RAISE EXCEPTION 'atestaciones_monetarias_depositos es append-only';
-    END;
-    $$ LANGUAGE plpgsql;
-    CREATE TRIGGER atestacion_monetaria_deposito_append_only
-    BEFORE UPDATE OR DELETE ON atestaciones_monetarias_depositos
-    FOR EACH ROW EXECUTE FUNCTION rechazar_mutacion_atestacion_monetaria_deposito();
-  SQL
 end

@@ -7,7 +7,7 @@ module Contabilidad
 
       TENDER_PERMITIDOS = %w[Cheque Tarjeta Transferencia].freeze
 
-      def procesar!(recibo:, pagos_fx:)
+      def procesar!(recibo:, pagos_fx:, distribuciones_fx: nil)
         FeatureGateMonedaExtranjera.asegurar_recibo_fx_habilitado!
         FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: 'cobro')
         raise Error, 'El recibo FX debe estar persistido.' unless recibo.is_a?(RecibosIngreso) && recibo.persisted?
@@ -15,91 +15,47 @@ module Contabilidad
         ActiveRecord::Base.transaction(requires_new: true) do
           detalles = recibo.detalle_recibos.includes(:cabecera_factura).order(:id).lock.to_a
           pagos = recibo.metodos_de_pago.order(:id).lock.to_a
-          validar_operacion!(recibo, detalles, pagos, pagos_fx)
-          factura_id = detalles.first.cabecera_factura_id
-          Contabilidad::AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{factura_id}")
-          factura = CabeceraFactura.lock.find(factura_id)
-          moneda = moneda_funcional!(factura)
-          configuracion, politica = politica_recibo!(recibo.fecha_equivalente.to_date)
-          divisa = divisa_fx!(factura)
-          saldo = saldo_en_libros!(factura, recibo.fecha_equivalente.to_date)
-          importe_aplicado = decimal!(detalles.first.deposito, 'El importe aplicado')
-          raise Error, 'El importe aplicado supera el saldo actual de la factura.' if importe_aplicado > saldo[:divisa]
-
-          importe_liberado = if importe_aplicado.round(6, BigDecimal::ROUND_HALF_UP) == saldo[:divisa].round(6, BigDecimal::ROUND_HALF_UP)
-            saldo[:funcional].round(6, BigDecimal::ROUND_HALF_UP)
-          else
-            (importe_aplicado / saldo[:divisa] * saldo[:funcional]).round(6, BigDecimal::ROUND_HALF_UP)
-          end
-          raise Error, 'El valor funcional liberado debe ser mayor que cero.' unless importe_liberado.positive?
-          tasa_carrying = (importe_liberado / importe_aplicado).round(10, BigDecimal::ROUND_HALF_UP)
-          metodo_pago = pagos.first
-          input_pago = Array(pagos_fx).first
-          tender = crear_tender_snapshot!(recibo, metodo_pago, input_pago, divisa, moneda, configuracion, politica)
-          importe_recibido = BigDecimal(tender.importe_funcional.to_s).round(6, BigDecimal::ROUND_HALF_UP)
-          diferencia = (importe_recibido - importe_liberado).round(6, BigDecimal::ROUND_HALF_UP)
-
-          plantilla = plantilla_vigente!(recibo.fecha_equivalente.to_date)
-          validar_roles_fx!(plantilla)
-          por_detalle = {
-            "DetalleRecibo:#{detalles.first.id}" => {
-              deposito: BigDecimal('0'), mora: BigDecimal('0'),
-              valor_funcional_cxc_liberado: importe_liberado
-            }
-          }
-          contexto = {
-            recibo: recibo, recibo_fx: true, tercero: recibo.cliente, entidad: recibo.cliente,
-            detalles: detalles, pagos: pagos, tender_recibo_divisa: tender,
-            cuenta_bancaria: tender.cuenta_bancaria,
-            configuracion_moneda_extranjera: configuracion,
-            politica_moneda_extranjera: politica,
-            evidencia_moneda_por_rol: {
-              'banco_recibo_fx' => evidencia_tender(tender),
-              'cuenta_por_cobrar_fx' => evidencia_cxc(divisa, importe_aplicado, tasa_carrying, recibo.fecha_equivalente.to_date)
-            }
-          }
-          propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(
-            plantilla: plantilla, fecha: recibo.fecha_equivalente.to_date, evento_key: 'recibo_ingreso',
-            origen_type: 'RecibosIngreso', origen_id: recibo.id, revision: 1,
-            importes: {
-              total: recibo.total, valor_funcional_recibido: importe_recibido,
-              diferencia_realizada: diferencia, deposito: 0, mora: 0
-            }, contexto: contexto, importes_por_detalle: por_detalle,
-            conversion_factor: BigDecimal('1')
-          )
+          factura_ids = detalles.map(&:cabecera_factura_id).sort
+          factura_ids.each { |id| Contabilidad::AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{id}") }
+          facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.index_by(&:id)
+          plan = preparar!(recibo: recibo, detalles: detalles, pagos: pagos, pagos_fx: pagos_fx,
+            distribuciones_fx: distribuciones_fx, facturas: facturas, persistir: true)
+          factura, divisa, configuracion, aplicaciones, tenders, matriz = plan.values_at(
+            :factura, :divisa, :configuracion, :aplicaciones, :tenders, :matriz)
+          importe_liberado = aplicaciones.sum { |a| a[:liberado] }
+          propuesta = propuesta!(recibo, detalles, pagos, plan)
           asiento = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(
             propuesta: propuesta, usuario_creador_id: recibo.user_id,
             comentario: "Cobro FX del recibo de ingreso ##{recibo.id}"
           )
-          detalle_gl = detalle_cxc_asiento!(asiento, factura, recibo.cliente)
-          partida = PartidaCuentaCobrarDivisa.create!(
-            cabecera_factura: factura, cliente: recibo.cliente, divisa: divisa,
-            configuracion_moneda_extranjera: configuracion,
-            configuracion_moneda_extranjera_version: configuracion.version,
-            detalle_asiento_contable: detalle_gl, evento: 'cobro', lado: 'credito',
-            fuente_tasa: 'valor_en_libros', divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
-            idempotency_key: "recibo_fx:#{recibo.id}:cxc:#{detalles.first.id}",
-            origen: recibo, origen_detalle: detalles.first,
-            revision: siguiente_revision_cobro(factura),
-            fecha_operacion: recibo.fecha_equivalente.to_date, fecha_tasa: recibo.fecha_equivalente.to_date,
-            importe_divisa: importe_aplicado, tasa_aplicada: tasa_carrying, importe_funcional: importe_liberado
-          )
-          aplicacion = AplicacionReciboDivisa.create!(
-            detalle_recibo: detalles.first, recibos_ingreso: recibo, cabecera_factura: factura,
-            cliente: recibo.cliente, divisa: divisa, partida_cuenta_cobrar_divisa: partida,
-            divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
-            fecha_operacion: recibo.fecha_equivalente.to_date,
-            importe_aplicado_divisa: importe_aplicado, tasa_carrying_aplicada: tasa_carrying,
-            importe_funcional_liberado: importe_liberado,
-            idempotency_key: "recibo_fx:#{recibo.id}:aplicacion:#{detalles.first.id}"
-          )
-          DistribucionTenderAplicacionDivisa.create!(
-            recibos_ingreso: recibo, tender_recibo_divisa: tender, aplicacion_recibo_divisa: aplicacion,
-            divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
-            importe_tender_divisa: importe_aplicado, importe_aplicado_divisa: importe_aplicado,
-            importe_funcional_recibido: importe_recibido, importe_funcional_liberado: importe_liberado,
-            idempotency_key: "recibo_fx:#{recibo.id}:distribucion:#{detalles.first.id}"
-          )
+          aplicaciones.each do |a|
+            detalle_gl = detalle_cxc_asiento!(asiento, a[:detalle], recibo.cliente)
+            partida = PartidaCuentaCobrarDivisa.create!(
+              cabecera_factura: a[:factura], cliente: recibo.cliente, divisa: divisa,
+              configuracion_moneda_extranjera: configuracion, configuracion_moneda_extranjera_version: configuracion.version,
+              detalle_asiento_contable: detalle_gl, evento: 'cobro', lado: 'credito', fuente_tasa: 'valor_en_libros',
+              divisa_codigo_snapshot: factura.divisa_codigo_snapshot, idempotency_key: "recibo_fx:#{recibo.id}:cxc:#{a[:detalle].id}",
+              origen: recibo, origen_detalle: a[:detalle], revision: siguiente_revision_cobro(a[:factura]),
+              fecha_operacion: recibo.fecha_equivalente.to_date, fecha_tasa: recibo.fecha_equivalente.to_date,
+              importe_divisa: a[:importe], tasa_aplicada: a[:carrying], importe_funcional: a[:liberado]
+            )
+            a[:registro] = AplicacionReciboDivisa.create!(
+              detalle_recibo: a[:detalle], recibos_ingreso: recibo, cabecera_factura: a[:factura],
+              cliente: recibo.cliente, divisa: divisa, partida_cuenta_cobrar_divisa: partida,
+              divisa_codigo_snapshot: factura.divisa_codigo_snapshot, fecha_operacion: recibo.fecha_equivalente.to_date,
+              importe_aplicado_divisa: a[:importe], tasa_carrying_aplicada: a[:carrying], importe_funcional_liberado: a[:liberado],
+              idempotency_key: "recibo_fx:#{recibo.id}:aplicacion:#{a[:detalle].id}"
+            )
+          end
+          matriz.each do |fila|
+            DistribucionTenderAplicacionDivisa.create!(
+              recibos_ingreso: recibo, tender_recibo_divisa: fila[:tender], aplicacion_recibo_divisa: fila[:aplicacion][:registro],
+              divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
+              importe_tender_divisa: fila[:importe], importe_aplicado_divisa: fila[:importe],
+              importe_funcional_recibido: fila[:recibido], importe_funcional_liberado: fila[:liberado],
+              idempotency_key: "recibo_fx:#{recibo.id}:distribucion:#{fila[:tender].id}:#{fila[:aplicacion][:detalle].id}"
+            )
+          end
           ajustar_balance_cliente!(recibo.cliente_id, importe_liberado)
           asiento
         end
@@ -111,24 +67,170 @@ module Contabilidad
         raise Error, 'El cobro FX ya fue registrado por otra solicitud. Recargue el recibo para revisar su estado.'
       end
 
+      # El borrador usa las mismas fuentes y cálculos del writer, sin guardar snapshots ni saldos.
+      def previsualizar!(recibo:, pagos_fx:, distribuciones_fx: nil)
+        FeatureGateMonedaExtranjera.asegurar_recibo_fx_habilitado!
+        FeatureGateMonedaExtranjera.asegurar_partida_cxc_fx_habilitada!(evento: 'cobro')
+        raise Error, 'La vista previa requiere un borrador de recibo.' unless recibo.is_a?(RecibosIngreso) && recibo.new_record?
+
+        detalles = recibo.detalle_recibos.to_a
+        pagos = recibo.metodos_de_pago.to_a
+        facturas = CabeceraFactura.where(id: detalles.map(&:cabecera_factura_id)).index_by(&:id)
+        plan = preparar!(recibo: recibo, detalles: detalles, pagos: pagos, pagos_fx: pagos_fx,
+          distribuciones_fx: distribuciones_fx, facturas: facturas, persistir: false)
+        propuesta!(recibo, detalles, pagos, plan, previsualizacion: true)
+      rescue FeatureGateMonedaExtranjera::Error => error
+        raise Error, error.message
+      rescue KeyError, ArgumentError, TypeError, FloatDomainError
+        raise Error, 'El borrador FX contiene datos inválidos.'
+      end
+
       private
 
-      def validar_operacion!(recibo, detalles, pagos, pagos_fx)
-        raise Error, 'El primer flujo de cobro FX admite una factura, una aplicación y un tender.' unless detalles.one? && pagos.one? && Array(pagos_fx).one?
-        factura = detalles.first.cabecera_factura
-        unless factura&.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('crédito').zero? &&
-            factura.estado? && factura.cliente_id.to_s == recibo.cliente_id.to_s && factura.divisa&.estado? && !factura.divisa.is_principal
-          raise Error, 'El cobro FX requiere una factura de venta a crédito, activa y en moneda extranjera del mismo cliente.'
+      def preparar!(recibo:, detalles:, pagos:, pagos_fx:, distribuciones_fx:, facturas:, persistir:)
+        validar_operacion!(recibo, detalles, pagos, pagos_fx)
+        factura = facturas.fetch(detalles.first.cabecera_factura_id)
+        moneda = moneda_funcional!(factura)
+        configuracion, politica = politica_recibo!(recibo.fecha_equivalente.to_date)
+        divisa = divisa_fx!(factura)
+        aplicaciones = detalles.map do |detalle|
+          f = facturas.fetch(detalle.cabecera_factura_id)
+          saldo = saldo_en_libros!(f, recibo.fecha_equivalente.to_date, bloquear: persistir)
+          importe = decimal!(detalle.deposito, 'El importe aplicado').round(6, BigDecimal::ROUND_HALF_UP)
+          raise Error, 'El cobro supera el saldo actual de una factura.' if importe > saldo[:divisa]
+          liberado = if importe == saldo[:divisa].round(6, BigDecimal::ROUND_HALF_UP)
+            saldo[:funcional].round(6, BigDecimal::ROUND_HALF_UP)
+          else
+            (importe / saldo[:divisa] * saldo[:funcional]).round(6, BigDecimal::ROUND_HALF_UP)
+          end
+          raise Error, 'El valor funcional liberado debe ser mayor que cero.' unless liberado.positive?
+          { detalle: detalle, factura: f, importe: importe, liberado: liberado,
+            carrying: (liberado / importe).round(10, BigDecimal::ROUND_HALF_UP) }
         end
-        detalle = detalles.first
-        deposito = decimal!(detalle.deposito, 'El importe aplicado')
-        mora = decimal_no_negativo!(detalle.mora || 0, 'La mora')
-        raise Error, 'El primer flujo FX no admite mora.' unless mora.zero?
-        raise Error, 'El primer flujo FX no admite sobrepago, devuelta ni anticipos.' unless
-          deposito.positive? && deposito.round(6) == BigDecimal(recibo.total.to_s).round(6) &&
-            BigDecimal(pagos.first.monto.to_s).round(6) == deposito.round(6) && BigDecimal((recibo.devuelta || 0).to_s).zero?
-        raise Error, 'El tender FX debe ser un cheque, tarjeta o transferencia.' unless TENDER_PERMITIDOS.include?(pagos.first.forma_pago)
-        raise Error, 'El recibo ya tiene snapshots FX.' if recibo.tenders_recibo_divisas.exists? || recibo.aplicaciones_recibo_divisas.exists?
+        tenders = pagos.zip(Array(pagos_fx)).each_with_index.map do |(metodo, input), indice|
+          tender = preparar_tender!(recibo, metodo, input, divisa, moneda, configuracion, politica, bloquear: persistir)
+          if persistir
+            tender.save!
+          else
+            tender.id = -1_000_000 - indice
+          end
+          tender
+        end
+        matriz = distribuir!(aplicaciones, tenders, distribuciones_fx)
+        plantilla = plantilla_vigente!(recibo.fecha_equivalente.to_date)
+        validar_roles_fx!(plantilla)
+        { factura: factura, divisa: divisa, configuracion: configuracion, politica: politica,
+          aplicaciones: aplicaciones, tenders: tenders, matriz: matriz, plantilla: plantilla }
+      end
+
+      def propuesta!(recibo, detalles, pagos, plan, previsualizacion: false)
+        divisa, configuracion, politica, aplicaciones, tenders, matriz, plantilla = plan.values_at(
+          :divisa, :configuracion, :politica, :aplicaciones, :tenders, :matriz, :plantilla)
+        importe_recibido = tenders.sum(&:importe_funcional)
+        importe_liberado = aplicaciones.sum { |a| a[:liberado] }
+        # Cada cruce conserva el valor recibido y liberado después de asignar el residuo.
+        # Separar los signos evita compensar ganancias de unas facturas con pérdidas de otras.
+        ganancias = matriz.sum { |fila| [fila[:recibido] - fila[:liberado], 0.to_d].max }
+        perdidas = matriz.sum { |fila| [fila[:liberado] - fila[:recibido], 0.to_d].max }
+        diferencia = (importe_recibido - importe_liberado).round(6, BigDecimal::ROUND_HALF_UP)
+        raise Error, 'La diferencia FX no concilia con las distribuciones.' unless ganancias - perdidas == diferencia
+        por_detalle = aplicaciones.to_h do |a|
+          ["DetalleRecibo:#{a[:detalle].id}", { deposito: 0.to_d, mora: 0.to_d, valor_funcional_cxc_liberado: a[:liberado] }]
+        end
+        evidencia_detalle = aplicaciones.to_h do |a|
+          [a[:detalle].id.to_s, evidencia_cxc(divisa, a[:importe], a[:carrying], recibo.fecha_equivalente.to_date)]
+        end
+        contexto = { recibo: recibo, recibo_fx: true, tercero: recibo.cliente, entidad: recibo.cliente,
+          detalles: detalles, pagos: pagos, tenders_recibo_fx: tenders,
+          configuracion_moneda_extranjera: configuracion, politica_moneda_extranjera: politica,
+          evidencia_moneda_por_detalle: evidencia_detalle }
+        if previsualizacion
+          contexto.merge!(borrador_recibo: true, recibo_borrador: recibo, recibo_fx_borrador: true)
+        end
+        Contabilidad::AsientosAutomaticos::Generador.new.proponer(
+          plantilla: plantilla, fecha: recibo.fecha_equivalente.to_date, evento_key: 'recibo_ingreso',
+          origen_type: 'RecibosIngreso', origen_id: previsualizacion ? 'borrador' : recibo.id, revision: 1,
+          importes: { total: recibo.total, valor_funcional_recibido: importe_recibido,
+            diferencia_realizada: diferencia, ganancia_realizada: ganancias, perdida_realizada: perdidas, deposito: 0, mora: 0 },
+          contexto: contexto, importes_por_detalle: por_detalle, conversion_factor: BigDecimal('1'),
+          previsualizacion: previsualizacion
+        )
+      end
+
+      def validar_operacion!(recibo, detalles, pagos, pagos_fx)
+        raise Error, 'Indique aplicaciones y los datos FX de cada tender.' if detalles.empty? || pagos.empty? || Array(pagos_fx).length != pagos.length
+        factura_base = detalles.first.cabecera_factura
+        detalles.each do |detalle|
+          factura = detalle.cabecera_factura
+          unless factura&.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('crédito').zero? &&
+              factura.estado? && factura.cliente_id.to_s == recibo.cliente_id.to_s && factura.divisa&.estado? &&
+              !factura.divisa.is_principal && factura.divisa_id == factura_base.divisa_id &&
+              factura.divisa_funcional_id == factura_base.divisa_funcional_id &&
+              factura.divisa_codigo_snapshot.present? && factura.divisa_codigo_snapshot == factura_base.divisa_codigo_snapshot &&
+              factura.divisa_funcional_codigo_snapshot == factura_base.divisa_funcional_codigo_snapshot
+            raise Error, 'Las facturas FX deben ser ventas a crédito activas del mismo cliente y moneda.'
+          end
+          decimal!(detalle.deposito, 'El importe aplicado')
+          raise Error, 'El cobro FX no admite mora.' unless decimal_no_negativo!(detalle.mora || 0, 'La mora').zero?
+        end
+        aplicado = detalles.sum { |d| decimal!(d.deposito, 'El importe aplicado').round(6) }
+        recibido = pagos.sum { |p| decimal!(p.monto, 'El tender').round(6) }
+        raise Error, 'El cobro FX no admite sobrepago, devuelta ni anticipos.' unless
+          aplicado == recibido && aplicado == BigDecimal(recibo.total.to_s).round(6) && BigDecimal((recibo.devuelta || 0).to_s).zero?
+        raise Error, 'Los tenders FX deben ser cheques, tarjetas o transferencias.' unless pagos.all? { |p| TENDER_PERMITIDOS.include?(p.forma_pago) }
+        if recibo.persisted? && (recibo.tenders_recibo_divisas.exists? || recibo.aplicaciones_recibo_divisas.exists?)
+          raise Error, 'El recibo ya tiene snapshots FX.'
+        end
+      end
+
+      def distribuir!(aplicaciones, tenders, entradas)
+        filas = if entradas.blank? && aplicaciones.one? && tenders.one?
+          [{ aplicacion: aplicaciones.first, tender: tenders.first, importe: aplicaciones.first[:importe] }]
+        else
+          Array(entradas).map do |entrada|
+            e = entrada.respond_to?(:to_unsafe_h) ? entrada.to_unsafe_h : entrada.to_h
+            e = e.with_indifferent_access
+            aplicacion = aplicaciones.find { |a| a[:factura].id.to_s == e[:cabecera_factura_id].to_s }
+            indice = Integer(e[:metodo_pago_indice].to_s, 10) rescue nil
+            tender = indice && indice >= 0 ? tenders[indice] : nil
+            raise Error, 'La distribución referencia una factura o tender inválido.' unless aplicacion && tender
+            importe = decimal!(e[:importe_divisa], 'El importe distribuido')
+            raise Error, 'El importe distribuido admite seis decimales.' unless importe == importe.round(6)
+            { aplicacion: aplicacion, tender: tender, importe: importe }
+          end
+        end
+        claves = filas.map { |f| [f[:aplicacion][:factura].id, f[:tender].id] }
+        raise Error, 'Indique una sola distribución por factura y tender.' if filas.empty? || claves.uniq.length != claves.length
+        aplicaciones.each do |a|
+          grupo = filas.select { |f| f[:aplicacion] == a }
+          raise Error, 'La distribución no cubre exactamente una aplicación.' unless grupo.sum { |f| f[:importe] } == a[:importe]
+          acumulado = 0.to_d
+          grupo.each_with_index do |f, i|
+            f[:liberado] = if i == grupo.length - 1
+              a[:liberado] - acumulado
+            else
+              (f[:importe] * a[:carrying]).round(6, BigDecimal::ROUND_HALF_UP)
+            end
+            acumulado += f[:liberado]
+          end
+        end
+        tenders.each do |t|
+          grupo = filas.select { |f| f[:tender] == t }
+          raise Error, 'La distribución no cubre exactamente un tender.' unless grupo.sum { |f| f[:importe] } == t.importe_divisa
+          acumulado = 0.to_d
+          grupo.each_with_index do |f, i|
+            f[:recibido] = if i == grupo.length - 1
+              t.importe_funcional - acumulado
+            else
+              (f[:importe] * t.tasa_aplicada).round(6, BigDecimal::ROUND_HALF_UP)
+            end
+            acumulado += f[:recibido]
+            raise Error, 'Una distribución redondea a cero o a un importe negativo.' unless f[:recibido].positive? && f[:liberado].positive?
+          end
+        end
+        filas
+      rescue ArgumentError, TypeError, NoMethodError
+        raise Error, 'La distribución FX no es válida.'
       end
 
       def moneda_funcional!(factura)
@@ -156,12 +258,16 @@ module Contabilidad
       def divisa_fx!(factura)
         divisa = Divisa.find_by(id: factura.divisa_id, estado: true)
         raise Error, 'La divisa extranjera de la factura está inactiva o no existe.' unless divisa && !divisa.is_principal
+        raise Error, 'La divisa actual ya no coincide con el snapshot de la factura.' unless
+          codigo_divisa(divisa).to_s == factura.divisa_codigo_snapshot.to_s
         divisa
       end
 
-      def saldo_en_libros!(factura, fecha)
+      def saldo_en_libros!(factura, fecha, bloquear: true)
         partidas = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id)
-          .where('fecha_operacion <= ?', fecha).order(:fecha_operacion, :id).lock.to_a
+          .where('fecha_operacion <= ?', fecha).order(:fecha_operacion, :id)
+        partidas = partidas.lock if bloquear
+        partidas = partidas.to_a
         raise Error, 'La factura tiene eventos posteriores al recibo; no se puede registrar un cobro retroactivo.' if
           PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id).where('fecha_operacion > ?', fecha).exists?
         inicial = partidas.select { |partida| %w[factura apertura].include?(partida.evento) }
@@ -177,14 +283,17 @@ module Contabilidad
         saldos
       end
 
-      def crear_tender_snapshot!(recibo, metodo, input, divisa, moneda, configuracion, politica)
+      def preparar_tender!(recibo, metodo, input, divisa, moneda, configuracion, politica, bloquear: true)
         attrs = input.respond_to?(:to_h) ? input.to_h.symbolize_keys : {}
         raise Error, 'La divisa del tender debe coincidir con la factura FX.' unless attrs[:divisa_id].to_s == divisa.id.to_s
-        banco = CuentaBancaria.lock.includes(:divisa, :cuenta_contable).find_by(id: attrs[:cuenta_bancaria_id])
+        bancos = CuentaBancaria.includes(:divisa, :cuenta_contable)
+        bancos = bancos.lock if bloquear
+        banco = bancos.find_by(id: attrs[:cuenta_bancaria_id])
         unless banco&.estado? && banco.divisa_id.to_s == divisa.id.to_s && banco.cuenta_contable&.estado? &&
             banco.cuenta_contable.is_control == false && banco.cuenta_contable.tipo == 'R' &&
             banco.cuenta_contable.origen == 'D' && banco.cuenta_contable.grupo_cuenta&.grupo.to_i == 1 &&
-            banco.cuenta_contable.cuenta_control&.estado? && banco.cuenta_contable.cuenta_control.is_control
+            banco.cuenta_contable.cuenta_control&.estado? && banco.cuenta_contable.cuenta_control.is_control &&
+            banco.cuenta_contable.cuenta_control.grupo_cuenta_id == banco.cuenta_contable.grupo_cuenta_id
           raise Error, 'Seleccione una cuenta bancaria activa en la misma divisa del tender.'
         end
         tasa, tasa_id = tasa_tender!(attrs, metodo, divisa, recibo.fecha_equivalente.to_date, politica)
@@ -192,7 +301,7 @@ module Contabilidad
         funcional = (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP)
         codigo = codigo_divisa(divisa)
         funcional_codigo = codigo_divisa(moneda)
-        TenderReciboDivisa.create!(
+        TenderReciboDivisa.new(
           metodo_de_pago: metodo, recibos_ingreso: recibo, divisa: divisa,
           tasa_cambio_id: tasa_id, configuracion_moneda_extranjera: configuracion,
           configuracion_moneda_extranjera_version: configuracion.version,
@@ -245,9 +354,10 @@ module Contabilidad
         raise Error, 'La plantilla vigente no tiene las cuatro líneas requeridas para cobros FX.' unless roles.all? { |rol| encontrados[rol]&.one? }
       end
 
-      def detalle_cxc_asiento!(asiento, factura, cliente)
+      def detalle_cxc_asiento!(asiento, detalle, cliente)
         detalles = asiento.detalles_asientos_contables.where(rol_contable: 'cuenta_por_cobrar',
-          tercero_type: 'Cliente', tercero_id: cliente.id, origen_type: 'RecibosIngreso').to_a
+          tercero_type: 'Cliente', tercero_id: cliente.id, origen_type: 'RecibosIngreso',
+          origen_detalle_type: 'DetalleRecibo', origen_detalle_id: detalle.id).to_a
         raise Error, 'El asiento FX no generó una línea única para la CxC histórica.' unless detalles.one?
         detalles.first
       end

@@ -136,7 +136,7 @@ module Contabilidad
       secuencia_pago = SecuenciaFactura.lock.find_by!(tipo_factura_id: tipo_factura_id)
       @pago = PagoFactura.create!(
         user_id: get_current_user[:id], suplidor: @suplidor, tipo_factura_id: tipo_factura_id,
-        fecha_equivalente: @fecha, numero: secuencia_pago.secuencia + 1, forma_pago: 'Cheque',
+        fecha_equivalente: FechaOperativa.en_zona(@fecha), numero: secuencia_pago.secuencia + 1, forma_pago: 'Cheque',
         total: @total.to_f, estado: true, idempotency_key: @params[:idempotency_key], request_fingerprint: fingerprint
       )
       secuencia_pago.update!(secuencia: secuencia_pago.secuencia + 1)
@@ -171,7 +171,7 @@ module Contabilidad
       @cheque = Cheque.create!(
         pago_factura: @pago, cuenta_bancaria: @banco, divisa: @banco.divisa,
         tasa: 1.0, monto: @total.to_f, monto_local: @total.to_f, balance: @total.to_f,
-        comentario: "Pago a suplidor #{@suplidor.nombre}", fecha_equivalente: @fecha,
+        comentario: "Pago a suplidor #{@suplidor.nombre}", fecha_equivalente: FechaOperativa.en_zona(@fecha),
         user_creador_id: get_current_user[:id], secuencia: @secuencia_cheque.secuencia,
         estado: STATUS.active, estado_liquidacion: @estado_liquidacion
       )

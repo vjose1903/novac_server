@@ -10,10 +10,6 @@ module Inventario
         raise Error, 'No se puede valorizar la compra: complete la configuración de costeo de inventario antes de registrar facturas de compra.'
       end
 
-      unless configuracion.cargos_indirectos == 'registrar_como_gasto'
-        raise Error, 'No se puede valorizar la compra: el prorrateo de cargos indirectos aún no está implementado. Configure esos cargos como gasto.'
-      end
-
       if requiere_itbis && configuracion.itbis_recuperable.blank?
         raise Error, 'La factura contiene ITBIS en una línea inventariable. Configure si ese ITBIS se separa como crédito fiscal o se incluye en el costo.'
       end
@@ -87,6 +83,11 @@ module Inventario
       importe_neto = (costo_comercial * cantidad_comercial) - descuento
       raise Error, 'El descuento de la línea de compra no puede superar su costo bruto.' unless importe_neto.positive?
       importe_neto += itbis if configuracion.itbis_recuperable == 'incluir_en_costo'
+      cargo = decimal!(detalle.cargo_indirecto_asignado_divisa || 0, 'La asignación del cargo no es válida.')
+      if cargo.negative? || (cargo.positive? && factura.cargos_indirectos_politica_snapshot != 'capitalizar_prorrateados')
+        raise Error, 'La asignación de cargos no coincide con la política histórica de la compra.'
+      end
+      importe_neto += cargo
 
       if factura.divisa_id.blank? || factura.divisa_codigo_snapshot.blank?
         raise Error, 'La factura no conserva la divisa histórica necesaria para valorizar la compra.'

@@ -8,6 +8,23 @@ module Contabilidad
     FECHA_FORMATO = /\A\d{4}-\d{2}-\d{2}\z/.freeze
     MENSAJE_DIAGNOSTICO = 'Diagnóstico del mayor GL; no confirma conciliación ni liquidación bancaria.'.freeze
     POLITICAS_REQUERIDAS = PoliticaFlujoEfectivo::REQUERIDAS
+    REVERSAS_SELECTORES = {
+      ['ReversionReciboIngreso', 'recibo_ingreso_reversion'] => %w[recibo_ingreso],
+      ['ReversionPagoContable', 'pago_suplidor_contable_reversa'] => %w[pago_suplidor_cheque],
+      ['ReversionPagoContable', 'pago_suplidor_local_mixto_reversa'] => %w[pago_suplidor_local_mixto],
+      ['PagoFactura', 'pago_suplidor_fx_reversa'] => %w[pago_suplidor_fx],
+      ['ReversionLiquidacionTarjeta', 'reversa_liquidacion_tarjeta'] => %w[liquidacion_tarjeta],
+      ['DiferenciaCuadreCaja', 'reversa_cuadre_caja_diferencia'] => %w[cuadre_caja_diferencia],
+      ['LiquidacionContableCheque', 'liquidacion_suplidor_cheque_reversion'] => %w[liquidacion_suplidor_cheque],
+      ['LiquidacionDeposito', 'deposito_liquidacion_reversion'] => %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro],
+      ['Nota', 'nota_credito_venta_reversion'] => %w[nota_credito_venta],
+      ['Nota', 'nota_debito_venta_reversion'] => %w[nota_debito_venta],
+      ['ReversionAjusteCobroContable', 'reversa_descuento_cobro_cliente'] => %w[descuento_cobro_cliente],
+      ['NotaCreditoCompra', 'nota_credito_compra_fx_reversa'] => %w[nota_credito_compra_fx],
+      ['NotaCreditoCompra', 'nota_credito_compra_local_reversa'] => %w[nota_credito_compra_local],
+      **LineaPlantillaAsientoAutomatico::EVENTOS_ANTICIPO.to_h { |evento| [['ReversionAnticipoContable', "reversa_#{evento}"], [evento]] },
+      **LineaPlantillaAsientoAutomatico::REGLAS_RETENCION.keys.to_h { |evento| [['ReversionRetencionAplicadaContable', "reversa_#{evento}"], [evento]] }
+    }.freeze
 
     def consultar(fecha:)
       fecha = normalizar_fecha!(fecha, 'fecha')
@@ -461,11 +478,23 @@ module Contabilidad
         .where.not(publicada_at: nil).distinct.pluck(:key, :version).each do |key, version|
         identidades << ['LiquidacionTransferencia', "#{key}_reversion", key, version]
       end
+      claves_reversa = REVERSAS_SELECTORES.values.flatten.uniq
+      PlantillaAsientoAutomatico.where(key: claves_reversa).where.not(publicada_at: nil)
+        .distinct.pluck(:key, :version).each do |key, version|
+        REVERSAS_SELECTORES.each do |(fuente, evento), claves|
+          identidades << [fuente, evento, key, version] if claves.include?(key)
+        end
+      end
       identidades.flat_map do |fuente, evento, key, version|
         plantilla = PlantillaAsientoAutomatico.includes(:lineas_plantillas_asientos_automaticos)
           .find_by(key: key, version: version)
         next [] unless plantilla&.publicada_at.present?
         evento_semantico = evento
+        # Las reversas conservan los roles de la plantilla histórica.
+        if (claves = REVERSAS_SELECTORES[[fuente, evento]])
+          next [] unless claves.include?(key)
+          evento_semantico = key
+        end
         if fuente == 'LiquidacionTransferencia'
           evento_base = evento.to_s.delete_suffix('_reversion')
           next [] unless %w[transferencia_salida transferencia_entrada].include?(evento_base) &&

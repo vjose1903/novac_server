@@ -11,6 +11,10 @@ class MetodoDePago < ApplicationRecord
   validates :monto, numericality: { greater_than_or_equal_to: 0 }
   before_update :proteger_tender_fx
   before_destroy :proteger_tender_fx
+  before_create :proteger_alta_pago_mixto
+  before_create :proteger_origen_liquidacion_tarjeta
+  before_update :proteger_origen_liquidacion_tarjeta
+  before_destroy :proteger_origen_liquidacion_tarjeta
 
   def self.normalizar(pagos, total, forma_pago_legacy)
     source = Array(pagos).presence || [{ forma_pago: forma_pago_legacy, monto: total }]
@@ -49,10 +53,30 @@ class MetodoDePago < ApplicationRecord
 
   private
 
-  def proteger_tender_fx
-    return unless TenderReciboDivisa.exists?(metodo_de_pago_id: id) || TenderPagoFacturaDivisa.exists?(metodo_de_pago_id: id)
+  def proteger_origen_liquidacion_tarjeta
+    tipo = persisted? ? metodo_de_pago_able_type_in_database : metodo_de_pago_able_type
+    origen_id = persisted? ? metodo_de_pago_able_id_in_database : metodo_de_pago_able_id
+    return unless %w[CabeceraFactura RecibosIngreso].include?(tipo) && origen_id
 
-    errors.add(:base, 'El método de pago tiene un snapshot FX append-only y no se puede editar ni eliminar.')
+    LiquidacionTarjeta.bloquear_origen!(tipo, origen_id)
+  rescue ArgumentError => error
+    errors.add(:base, error.message)
+    throw(:abort)
+  end
+
+  def proteger_alta_pago_mixto
+    return unless metodo_de_pago_able_type == 'PagoFactura' && PagoSuplidorLocalMixto.exists?(pago_factura_id: metodo_de_pago_able_id)
+
+    errors.add(:base, 'Los medios del pago mixto contabilizado son inmutables.')
+    throw(:abort)
+  end
+
+  def proteger_tender_fx
+    mixto = metodo_de_pago_able_type_in_database == 'PagoFactura' &&
+      PagoSuplidorLocalMixto.exists?(pago_factura_id: metodo_de_pago_able_id_in_database)
+    return unless mixto || TenderReciboDivisa.exists?(metodo_de_pago_id: id) || TenderPagoFacturaDivisa.exists?(metodo_de_pago_id: id)
+
+    errors.add(:base, 'El método de pago tiene evidencia contable inmutable y no se puede editar ni eliminar.')
     throw(:abort)
   end
 

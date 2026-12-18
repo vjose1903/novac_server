@@ -48,6 +48,9 @@ module Contabilidad
         AdvisoryLock.acquire!("#{LOCK_PREFIX}:#{invoice.id}")
         supplier = Suplidor.find_by(id: @params[:suplidor_id])
         validar_factura!(invoice, supplier)
+        if invoice.cargos_indirectos_politica_snapshot == 'capitalizar_prorrateados' && invoice.cargo_indirecto_total_divisa.to_d.positive?
+          raise Error, 'La compra capitalizó cargos indirectos. La nota requiere una distribución compensatoria de esos cargos aún no disponible.'
+        end
         numero_normalizado = normalizar_numero(payload[:numero_documento])
         raise Error, 'El número de documento es obligatorio.' if numero_normalizado.blank?
         AdvisoryLock.acquire!("nota-credito-compra-documento:#{supplier.id}:#{numero_normalizado}")
@@ -57,10 +60,16 @@ module Contabilidad
 
         date = Date.iso8601(@params[:fecha_equivalente].to_s)
         PeriodoFiscal.with_open_period_for!(date)
-        source = PartidaCuentaPagarDivisa.where(cabecera_factura_id: invoice.id, evento: 'factura').order(:id).last
-        asiento = source&.detalle_asiento_contable&.cabeza_asiento_contable
-        raise Error, 'La factura no tiene una partida CxP FX histórica contabilizada y validada.' unless
-          source && asiento&.estado? && asiento.is_validated?
+        local = invoice.divisa&.is_principal?
+        if local
+          NotaCreditoCompraLocal.validar_origen!(invoice, fecha: date)
+          source = nil
+        else
+          source = PartidaCuentaPagarDivisa.where(cabecera_factura_id: invoice.id, evento: 'factura').order(:id).last
+          asiento = source&.detalle_asiento_contable&.cabeza_asiento_contable
+          raise Error, 'La factura no tiene una partida CxP FX histórica contabilizada y validada.' unless
+            source && asiento&.estado? && asiento.is_validated?
+        end
 
         line_details, detail_amount = prepare_detail_rows(invoice: invoice)
         amount = detail_amount || decimal!(@params[:importe_divisa], 'El importe de la nota')
@@ -68,21 +77,22 @@ module Contabilidad
             decimal!(@params[:importe_divisa], 'El importe de la nota').round(6, BigDecimal::ROUND_HALF_UP) != detail_amount
           raise Error, 'El importe indicado no coincide con el total derivado del desglose.'
         end
-        available_fx, available_functional = saldo_disponible(invoice, source)
+        available_fx, available_functional = local ? [invoice.balance.to_d, invoice.balance.to_d] : saldo_disponible(invoice, source)
         raise Error, 'El importe debe ser mayor que cero.' unless amount.positive?
         raise Error, 'El importe de la nota excede el saldo FX disponible de la factura.' if amount > available_fx
-        carrying = amount == available_fx ? available_functional : (amount * source.tasa_aplicada).round(6, BigDecimal::ROUND_HALF_UP)
+        tasa = local ? 1.to_d : source.tasa_aplicada
+        carrying = amount == available_fx ? available_functional : (amount * tasa).round(6, BigDecimal::ROUND_HALF_UP)
         raise Error, 'El importe funcional calculado no es válido para el saldo de la factura.' unless carrying.positive? && carrying <= available_functional
         supplier_rate = optional_rate!(@params[:tasa_documento_suplidor])
 
         nota = NotaCreditoCompra.create!(
           cabecera_factura: invoice, suplidor: supplier, user: @actor,
-          divisa: source.divisa, tasa_cambio: source.tasa_cambio,
+          divisa: local ? invoice.divisa : source.divisa, tasa_cambio: local ? invoice.tasa_cambio : source.tasa_cambio,
           numero_documento: payload[:numero_documento], tipo_documento: payload[:tipo_documento],
-          divisa_codigo_snapshot: source.divisa_codigo_snapshot, estado: 'pendiente_contabilizar',
+          divisa_codigo_snapshot: local ? invoice.divisa_codigo_snapshot : source.divisa_codigo_snapshot, estado: 'pendiente_contabilizar',
           idempotency_key: key, request_fingerprint: fingerprint,
           fecha_documento: Date.iso8601(payload[:fecha_documento]), fecha_equivalente: date,
-          importe_divisa: amount, tasa_factura_snapshot: source.tasa_aplicada,
+          importe_divisa: amount, tasa_factura_snapshot: tasa,
           tasa_documento_suplidor_snapshot: supplier_rate,
           importe_funcional_estimado: carrying, descripcion: payload[:descripcion].presence
         )
@@ -94,7 +104,7 @@ module Contabilidad
         )
         nota
       end
-    rescue Inventario::Idempotency::Error, ArgumentError, ActiveRecord::RecordInvalid,
+    rescue NotaCreditoCompraLocal::Error, Inventario::Idempotency::Error, ArgumentError, ActiveRecord::RecordInvalid,
       ActiveRecord::RecordNotUnique, PeriodoFiscal::PeriodoCerradoError => error
       raise Error, 'Ya existe una nota de crédito con ese número para el suplidor.' if error.is_a?(ActiveRecord::RecordNotUnique)
       raise Error, error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message
@@ -107,7 +117,7 @@ module Contabilidad
         invoice.tipo.to_s.casecmp('compra').zero? && invoice.condicion.to_s.downcase == 'crédito'
       raise Error, 'La factura debe estar activa.' unless invoice.estado?
       raise Error, 'La factura no corresponde al suplidor seleccionado.' unless supplier && invoice.suplidor_id == supplier.id
-      raise Error, 'La nota recibida debe usar una divisa extranjera.' unless invoice.divisa && invoice.divisa.is_principal == false
+      raise Error, 'La factura debe conservar su divisa.' unless invoice.divisa
     end
 
     def saldo_disponible(invoice, source)

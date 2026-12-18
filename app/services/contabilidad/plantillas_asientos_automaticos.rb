@@ -3,6 +3,26 @@ module Contabilidad
     class ErrorOperacion < StandardError; end
 
     BORRADORES_INICIALES = [
+      { key: 'descuento_cobro_cliente', version: 1, nombre: 'Descuento financiero concedido al cobrar',
+        descripcion: 'Configure la cuenta nominal de descuento aprobada y la CxC histórica. Este ajuste no modifica impuestos ni la factura fiscal.' },
+      *%w[retencion_cliente retencion_suplidor].map do |key|
+        { key: key, version: 1, nombre: key.humanize,
+          descripcion: 'Configure los roles de la retención fiscal y de la cuenta histórica del documento. Las cuentas se resuelven al registrar la retención.' }
+      end,
+      *%w[anticipo_cliente anticipo_suplidor aplicacion_anticipo_cliente aplicacion_anticipo_suplidor devolucion_anticipo_cliente devolucion_anticipo_suplidor].map do |key|
+        { key: key, version: 1, nombre: key.humanize,
+          descripcion: 'Configure las cuentas de efectivo, anticipo y documentos históricos según los roles del evento. Sin cuentas predeterminadas.' }
+      end,
+      {
+        key: 'liquidacion_tarjeta', version: 1, nombre: 'Liquidación local de tarjeta',
+        descripcion: 'Configure el banco receptor, la comisión como gasto y el crédito a la cuenta histórica de fondos pendientes de tarjeta.'
+      },
+      {
+        key: 'cuadre_caja_diferencia',
+        version: 1,
+        nombre: 'Diferencia aprobada de caja',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure la misma cuenta auxiliar de efectivo en ambos lados y las contrapartidas de sobrante y faltante. Las líneas de importe cero se omiten.'
+      },
       {
         key: 'factura_venta_credito',
         version: 1,
@@ -20,6 +40,11 @@ module Contabilidad
         version: 1,
         nombre: 'Recibo de ingreso',
         descripcion: 'Borrador inicial. Configure los medios recibidos, la liquidación de la CxC histórica y la cuenta de mora antes de publicar.'
+      },
+      {
+        key: 'pago_suplidor_local_mixto', version: 1,
+        nombre: 'Pago local mixto a suplidor',
+        descripcion: 'Configure el débito de CxP histórica, el crédito de efectivo en una cuenta fija y el crédito al banco de la transferencia. Sin cuentas predeterminadas.'
       },
       {
         key: 'pago_suplidor_cheque',
@@ -64,6 +89,18 @@ module Contabilidad
         descripcion: 'Borrador inicial para revertir roles y cuentas históricas de una factura de venta a crédito. No configura reembolsos ni devoluciones valorizadas; publique solo después de revisar el alcance admitido.'
       },
       {
+        key: 'nota_debito_venta',
+        version: 1,
+        nombre: 'Nota de débito de venta',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure los roles históricos de ingreso, CxC y, cuando correspondan, descuento e ITBIS para ajustes monetarios.'
+      },
+      {
+        key: 'nota_credito_compra_local',
+        version: 1,
+        nombre: 'Nota de crédito de compra local',
+        descripcion: 'Borrador sin cuentas predeterminadas. Configure CxP y componentes históricos de la factura, y las diferencias WAC aplicables.'
+      },
+      {
         key: 'nota_credito_compra_fx',
         version: 1,
         nombre: 'Nota de crédito de compra en moneda extranjera',
@@ -76,10 +113,26 @@ module Contabilidad
         descripcion: 'Borrador inicial para despachos al_facturar cuyo snapshot no tenía contabilidad activa. Configure débito a costo de ventas y crédito a inventario por artículo antes de publicar.'
       },
       {
+        key: 'conduce_independiente_costo_diferido', version: 1,
+        nombre: 'Costo de conduce independiente al despachar',
+        descripcion: 'Configure el débito a mercancía entregada no facturada (activo) y el crédito al inventario del artículo. Sin cuentas predeterminadas.'
+      },
+      {
+        key: 'factura_venta_costo_conduce_independiente', version: 1,
+        nombre: 'Reclasificación del conduce independiente al facturar',
+        descripcion: 'Configure débito a costo de ventas del artículo y crédito a la cuenta transitoria histórica del despacho. Sin cuentas predeterminadas.'
+      },
+      {
         key: 'factura_compra',
         version: 1,
         nombre: 'Factura de compra',
         descripcion: 'Borrador inicial. El contador debe completar y revisar las cuentas antes de publicar.'
+      },
+      {
+        key: 'factura_compra_contado',
+        version: 1,
+        nombre: 'Factura de compra de contado',
+        descripcion: 'Configure las cuentas receptoras de cada forma de pago, compras e ITBIS. Los pagos locales deben sumar el total exacto.'
       },
       {
         key: 'factura_compra_contado_efectivo',

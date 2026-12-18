@@ -541,13 +541,16 @@ module Inventario
               factura.evento_salida_factura_adelantada == 'al_conducir' &&
               origen_detalle.detalle_factura_id.present? && origen_detalle.detalle_factura.articulo_id == articulo.id
           end
+        conduce_independiente = origen.is_a?(CabeceraConduce) && origen_detalle.is_a?(DetalleConduce) &&
+          origen_detalle.cabecera_conduce_id == origen.id && origen_detalle.articulo_id == articulo.id &&
+          ConducesIndependientesDisponibles.fuente_fisica_exacta?(origen_detalle, fecha: origen.fecha_equivalente)
         factura_normal_o_al_facturar = origen.is_a?(CabeceraFactura) && origen.tipo.to_s.downcase == 'venta' &&
           (!origen.is_adelantada? || adelantada_al_facturar) && !origen.is_nota? && origen.pre_factura.blank? &&
           origen_detalle.is_a?(DetalleFactura) && origen_detalle.cabecera_factura_id == origen.id &&
           origen_detalle.articulo_id == articulo.id
-        consistente = direccion == 'salida' && (factura_normal_o_al_facturar || factura_adelantada_al_conducir) &&
+        consistente = direccion == 'salida' && (factura_normal_o_al_facturar || factura_adelantada_al_conducir || conduce_independiente) &&
           apertura_detalle.nil? && reversa_de.nil?
-        raise Error, 'La identidad del movimiento valorizado de venta no coincide con una línea de factura elegible o conduce al conducir verificable.' unless consistente
+        raise Error, 'La identidad de la salida valorizada no coincide con una factura o conduce y su salida física verificable.' unless consistente
       elsif tipo == 'ajuste_inventario'
         consistente = origen.is_a?(AjusteInventario) && origen.estado == 'aprobada' &&
           origen.articulo_id == articulo.id && origen_detalle == origen && apertura_detalle.nil? && reversa_de.nil? &&

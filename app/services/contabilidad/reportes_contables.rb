@@ -255,7 +255,7 @@ module Contabilidad
       filtros = normalizar_filtros_flujo_efectivo!(params)
       desde = filtros[:desde]
       hasta = filtros[:hasta]
-      configuraciones = ConfiguracionFlujoEfectivo.where.not(publicada_at: nil)
+      configuraciones = ::ConfiguracionFlujoEfectivo.where.not(publicada_at: nil)
         .order(vigente_desde: :asc, version: :asc).to_a
       configuracion = configuraciones.select { |item| item.vigente_desde <= desde }.max_by { |item| [item.vigente_desde, item.version] }
       cambios_en_rango = configuraciones.select { |item| item.vigente_desde > desde && item.vigente_desde <= hasta }
@@ -407,7 +407,7 @@ module Contabilidad
       filtros = normalizar_filtros_flujo_efectivo!(params)
       desde = filtros[:desde]
       hasta = filtros[:hasta]
-      configuraciones = ConfiguracionFlujoEfectivo.where.not(publicada_at: nil)
+      configuraciones = ::ConfiguracionFlujoEfectivo.where.not(publicada_at: nil)
         .order(vigente_desde: :asc, version: :asc).to_a
       configuracion = configuraciones.select { |item| item.vigente_desde <= desde }
         .max_by { |item| [item.vigente_desde, item.version] }
@@ -425,7 +425,7 @@ module Contabilidad
         }
       end
 
-      configuracion = ConfiguracionFlujoEfectivo.includes(
+      configuracion = ::ConfiguracionFlujoEfectivo.includes(
         cuentas_efectivo_configuradas: :cuenta_contable,
         politicas_flujo_efectivo: :cuenta_contable,
         reglas_flujo_efectivo: :cuenta_contable
@@ -1103,7 +1103,7 @@ module Contabilidad
       bancos_fx = CuentaBancaria.includes(:divisa).to_a.select { |banco| banco.divisa && !banco.divisa.is_principal }
       bancos_fx_configurados = bancos_fx.select { |banco| ids_configurados.include?(banco.cuenta_contable_id) }
       bancos_fx_omitidos = bancos_fx.reject { |banco| ids_configurados.include?(banco.cuenta_contable_id) }
-      apertura = AperturaEfectivoDivisa.includes(:periodo_fiscal, :configuracion_flujo_efectivo, detalles: :divisa)
+      apertura = ::AperturaEfectivoDivisa.includes(:periodo_fiscal, :configuracion_flujo_efectivo, detalles: :divisa)
         .find_by(estado: 'aprobada')
 
       if bancos_fx_omitidos.any?
@@ -1304,7 +1304,7 @@ module Contabilidad
 
     def diagnosticar_atestacion_sin_saldos_fx(cuentas_ids:, desde:, hasta:)
       bloqueos = []
-      apertura = AperturaEfectivoDivisa.includes(:periodo_fiscal, detalles: :divisa)
+      apertura = ::AperturaEfectivoDivisa.includes(:periodo_fiscal, detalles: :divisa)
         .find_by(estado: 'aprobada')
       posiciones_efe = apertura&.detalles&.select do |detalle|
         cuentas_ids.include?(detalle.cuenta_contable_id) && apertura.periodo_fiscal.fecha_inicio <= hasta

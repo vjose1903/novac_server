@@ -77,7 +77,7 @@ module Contabilidad
         secuencia = SecuenciaFactura.lock.find_by!(tipo_factura_id: tipo_factura_id)
         @pago = PagoFactura.create!(
           user_id: @actor.id, suplidor: @suplidor, tipo_factura_id: tipo_factura_id,
-          fecha_equivalente: @fecha, numero: secuencia.secuencia + 1,
+          fecha_equivalente: FechaOperativa.en_zona(@fecha), numero: secuencia.secuencia + 1,
           forma_pago: 'Transferencia', total: @total.to_f, estado: true,
           idempotency_key: @params[:idempotency_key], request_fingerprint: fingerprint
         )
@@ -387,7 +387,7 @@ module Contabilidad
         raise Error, 'El importe aplicado supera el saldo extranjero o funcional de la factura.' unless
           saldo[:divisa].positive? && saldo[:funcional].positive? && importe <= saldo[:divisa]
         final = importe == saldo[:divisa]
-        carrying = (decimal!(origen.importe_funcional, 'Valor inicial') / decimal!(origen.importe_divisa, 'Saldo inicial')).round(10, BigDecimal::ROUND_HALF_UP)
+        carrying = (saldo[:funcional] / saldo[:divisa]).round(10, BigDecimal::ROUND_HALF_UP)
         liberado = final ? saldo[:funcional] : (importe * carrying).round(6, BigDecimal::ROUND_HALF_UP)
         raise Error, 'El importe funcional liberado supera el saldo abierto de CxP.' unless liberado.positive? && liberado <= saldo[:funcional]
         anterior_operativo = decimal!(factura.balance, 'Balance operativo')

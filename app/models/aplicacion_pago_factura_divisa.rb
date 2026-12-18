@@ -67,8 +67,10 @@ class AplicacionPagoFacturaDivisa < ApplicationRecord
       partida.origen_inicial_coincide? && partida.lado == 'credito' && partida.cabecera_factura_id == cabecera_factura_id
     errors.add(:fecha_operacion, 'debe coincidir con la fecha efectiva del pago.') unless
       pago_factura.fecha_equivalente&.to_date == fecha_operacion&.to_date
-    carrying = (decimal(partida.importe_funcional, 6) / decimal(partida.importe_divisa, 6)).round(10, BigDecimal::ROUND_HALF_UP)
-    errors.add(:tasa_carrying_aplicada, 'debe conservar el carrying rate de la partida inicial de CxP.') unless
+    saldo_divisa, saldo_funcional = saldos_abiertos
+    return errors.add(:base, 'El saldo histórico de CxP debe ser positivo.') unless saldo_divisa.positive? && saldo_funcional.positive?
+    carrying = (saldo_funcional / saldo_divisa).round(10, BigDecimal::ROUND_HALF_UP)
+    errors.add(:tasa_carrying_aplicada, 'debe reflejar el saldo funcional abierto de CxP.') unless
       decimal(tasa_carrying_aplicada, 10) == carrying
     errors.add(:partida_cuenta_pagar_divisa, 'debe conservar divisa y código de la partida inicial.') unless
       partida.divisa_id == divisa_id && partida.divisa_codigo_snapshot.to_s == divisa_codigo_snapshot.to_s

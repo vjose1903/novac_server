@@ -78,24 +78,29 @@ class NotasCreditoComprasController < ApplicationController
 
   def procesar
     nota = NotaCreditoCompra.find(params[:id])
-    asiento = Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new.procesar!(
-      nota: nota, usuario_creador_id: current_user.id
-    )
+    asiento = if nota.local_contable?
+      Contabilidad::NotaCreditoCompraLocal.new.procesar!(nota: nota, actor: current_user)
+    else
+      Contabilidad::AsientosAutomaticos::NotaCreditoCompraFx.new.procesar!(nota: nota, usuario_creador_id: current_user.id)
+    end
     nota.reload
     render json: { data: serializar(nota), msg: ['La nota de crédito se contabilizó correctamente.'], asiento_id: asiento&.id }, status: :ok
-  rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ActiveRecord::RecordNotFound => error
+  rescue Contabilidad::NotaCreditoCompraLocal::Error, Contabilidad::AsientosAutomaticos::ReglaIncompletaError, ActiveRecord::RecordNotFound => error
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 
   def revertir
     body = params.require(:reversion)
     atributos = body.permit(:request_key, :fecha_efectiva, :motivo)
-    partida = Contabilidad::RevertirNotaCreditoCompraCxpFx.call(
-      nota_id: params[:id], params: atributos, actor: current_user
-    )
-    nota = partida.nota_credito_compra
+    nota = NotaCreditoCompra.find(params[:id])
+    if nota.local_contable?
+      Contabilidad::NotaCreditoCompraLocal.new.revertir!(nota_id: nota.id, params: atributos, actor: current_user)
+    else
+      Contabilidad::RevertirNotaCreditoCompraCxpFx.call(nota_id: nota.id, params: atributos, actor: current_user)
+    end
+    nota.reload
     render json: { data: serializar(nota), msg: ['La nota de crédito se revirtió correctamente.'] }, status: :ok
-  rescue ActionController::ParameterMissing, Contabilidad::RevertirNotaCreditoCompraCxpFx::Error,
+  rescue ActionController::ParameterMissing, Contabilidad::RevertirNotaCreditoCompraCxpFx::Error, Contabilidad::NotaCreditoCompraLocal::Error,
     ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => error
     status = error.is_a?(ActionController::ParameterMissing) ? :bad_request : :unprocessable_entity
     render json: { data: nil, msg: [error.message] }, status: status

@@ -29,11 +29,11 @@ class ReversionNotaCreditoCompra < ApplicationRecord
   def eventos_procesados_coinciden
     original = contabilizacion_automatica_original
     reversa = contabilizacion_automatica_reversa
-    valido_original = original&.estado == 'procesada' && original.evento_key == 'nota_credito_compra_fx' &&
+    valido_original = original&.estado == 'procesada' && %w[nota_credito_compra_fx nota_credito_compra_local].include?(original.evento_key) &&
       original.origen_type == 'NotaCreditoCompra' && original.origen_id.to_s == nota_credito_compra_id.to_s &&
       original.cabeza_asiento_contable_id.to_s == cabeza_asiento_original_id.to_s &&
       cabeza_asiento_original&.estado == true && cabeza_asiento_original&.is_validated == true
-    valido_reverso = reversa&.estado == 'procesada' && reversa.evento_key == 'nota_credito_compra_fx_reversa' &&
+    valido_reverso = reversa&.estado == 'procesada' && reversa.evento_key == "#{original&.evento_key}_reversa" &&
       reversa.origen_type == 'NotaCreditoCompra' && reversa.origen_id.to_s == nota_credito_compra_id.to_s &&
       reversa.cabeza_asiento_contable_id.to_s == cabeza_asiento_reverso_id.to_s &&
       cabeza_asiento_reverso&.estado == true && cabeza_asiento_reverso&.is_validated == true

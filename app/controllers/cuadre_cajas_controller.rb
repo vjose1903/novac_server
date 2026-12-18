@@ -94,7 +94,14 @@ class CuadreCajasController < ApplicationController
   private
 
   def transition(status)
-    resultado = @cuadre_caja.transition_to!(status, get_current_user, params[:reason] || params[:motivo])
+    if system_has_contabilidad == true && %w[approved reopened].include?(status)
+      accion = status == 'approved' ? 'approve' : 'reopen'
+      autorizado = current_user && current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+        .where(permisos: { descripcion: 'cuadre_caja' }, acciones: { descripcion: accion }).exists?
+      return render json: { data: nil, msg: ['No tiene permiso para esta acción del cuadre.'] }, status: :forbidden unless autorizado
+    end
+    resultado = @cuadre_caja.transition_to!(status, get_current_user, params[:reason] || params[:motivo],
+      fecha_efectiva: params[:fecha_efectiva])
     resultado.send_response self
   end
 

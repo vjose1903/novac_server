@@ -51,8 +51,22 @@ class DistribucionTenderAplicacionDivisa < ApplicationRecord
     return unless tender_recibo_divisa && aplicacion_recibo_divisa
     return if importe_tender_divisa.blank? || importe_aplicado_divisa.blank?
 
-    recibido = (BigDecimal(importe_tender_divisa.to_s) * BigDecimal(tender_recibo_divisa.tasa_aplicada.to_s)).round(6, BigDecimal::ROUND_HALF_UP)
-    aplicado = (BigDecimal(importe_aplicado_divisa.to_s) * BigDecimal(aplicacion_recibo_divisa.tasa_carrying_aplicada.to_s)).round(6, BigDecimal::ROUND_HALF_UP)
+    previo_tender = self.class.where(tender_recibo_divisa_id: tender_recibo_divisa_id)
+    previo_aplicacion = self.class.where(aplicacion_recibo_divisa_id: aplicacion_recibo_divisa_id)
+    if persisted?
+      previo_tender = previo_tender.where.not(id: id)
+      previo_aplicacion = previo_aplicacion.where.not(id: id)
+    end
+    recibido = if previo_tender.sum(:importe_tender_divisa).to_d + importe_tender_divisa.to_d == tender_recibo_divisa.importe_divisa
+      tender_recibo_divisa.importe_funcional - previo_tender.sum(:importe_funcional_recibido).to_d
+    else
+      (importe_tender_divisa.to_d * tender_recibo_divisa.tasa_aplicada).round(6, BigDecimal::ROUND_HALF_UP)
+    end
+    aplicado = if previo_aplicacion.sum(:importe_aplicado_divisa).to_d + importe_aplicado_divisa.to_d == aplicacion_recibo_divisa.importe_aplicado_divisa
+      aplicacion_recibo_divisa.importe_funcional_liberado - previo_aplicacion.sum(:importe_funcional_liberado).to_d
+    else
+      (importe_aplicado_divisa.to_d * aplicacion_recibo_divisa.tasa_carrying_aplicada).round(6, BigDecimal::ROUND_HALF_UP)
+    end
     errors.add(:importe_tender_divisa, 'debe ser igual al importe aplicado cuando tender y factura comparten divisa.') unless
       decimales_iguales?(importe_tender_divisa, importe_aplicado_divisa)
     errors.add(:importe_funcional_recibido, 'no coincide con el tender convertido a moneda funcional.') unless

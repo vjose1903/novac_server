@@ -28,7 +28,6 @@ module Contabilidad
           end
 
           recibo, detalle_solicitado = cargar_recibo_bloqueado!(tipo, recibo_id)
-          recibo.lock!
           existente = ReversionReciboIngreso.lock.find_by(request_key: request_key)
           if existente
             raise Error, 'La clave de reversa ya fue utilizada con otros datos.' unless existente.request_fingerprint == fingerprint
@@ -104,7 +103,13 @@ module Contabilidad
           end
           restaurar_aplicaciones!(detalles_recibo)
           deposito_total = detalles_recibo.sum { |detalle| decimal(detalle.deposito) }
-          importe_cliente_restaurado = contexto_fx ? contexto_fx.fetch(:aplicacion).importe_funcional_liberado : deposito_total
+          importe_cliente_restaurado = if contexto_fx&.dig(:multiple)
+            contexto_fx.fetch(:aplicaciones).sum { |a| a.fetch(:aplicacion).importe_funcional_liberado }
+          elsif contexto_fx
+            contexto_fx.fetch(:aplicacion).importe_funcional_liberado
+          else
+            deposito_total
+          end
           actualizar_balance_cliente!(cliente, importe_cliente_restaurado) if decimal(importe_cliente_restaurado).positive?
           recibo.update!(estado: false)
 
@@ -122,17 +127,24 @@ module Contabilidad
       def cargar_recibo_bloqueado!(tipo, id)
         case tipo.to_s
         when 'by_id'
-          [RecibosIngreso.lock.find(id), nil]
+          [bloquear_origen_tarjeta!(id), nil]
         when 'by_factura'
           detalle = DetalleRecibo.joins(:recibos_ingreso)
             .where(cabecera_factura_id: id, recibos_ingresos: { estado: true })
             .order(created_at: :desc, id: :desc).first
           raise Error, 'No existe una aplicación activa para esa factura.' unless detalle
 
-          [RecibosIngreso.lock.find(detalle.recibos_ingreso_id), detalle]
+          [bloquear_origen_tarjeta!(detalle.recibos_ingreso_id), detalle]
         else
           raise Error, 'El tipo de reversión debe ser by_id o by_factura.'
         end
+      end
+
+      def bloquear_origen_tarjeta!(id)
+        LiquidacionTarjeta.bloquear_origen!('RecibosIngreso', id)
+        RecibosIngreso.lock.find(id)
+      rescue ArgumentError => error
+        raise Error, error.message
       end
 
       def contexto_fx_recibo!(recibo, detalles_recibo, detalles_originales)
@@ -148,7 +160,7 @@ module Contabilidad
         return nil if aplicaciones.empty? && tenders.empty? && distribuciones.empty? && partidas.empty? && !tiene_evidencia_gl_fx
 
         unless detalles_recibo.one? && aplicaciones.one? && tenders.one? && distribuciones.one? && partidas.one?
-          raise Error, 'El recibo FX no conserva exactamente una aplicación, un tender, una distribución y una partida CxC; la reversa se bloqueó.'
+          return contexto_fx_multiple!(recibo, detalles_recibo, aplicaciones, tenders, distribuciones, partidas, detalles_originales)
         end
 
         detalle = detalles_recibo.first
@@ -179,6 +191,77 @@ module Contabilidad
         validar_lineas_fx_originales!(recibo, partida, tender, aplicacion, distribucion, detalles_originales)
         { factura_id: detalle.cabecera_factura_id, detalle: detalle, partida: partida, tender: tender,
           aplicacion: aplicacion, distribucion: distribucion }
+      end
+
+      def contexto_fx_multiple!(recibo, detalles_recibo, aplicaciones, tenders, distribuciones, partidas, lineas)
+        raise Error, 'El recibo no conserva todas sus aplicaciones y tenders FX.' unless
+          detalles_recibo.any? && tenders.any? && aplicaciones.length == detalles_recibo.length &&
+          partidas.length == aplicaciones.length && distribuciones.any?
+        por_detalle = aplicaciones.index_by(&:detalle_recibo_id)
+        por_tender = tenders.index_by(&:id)
+        raise Error, 'El recibo contiene aplicaciones duplicadas o ajenas.' unless
+          por_detalle.keys.sort == detalles_recibo.map(&:id).sort && partidas.map(&:id).sort == aplicaciones.map(&:partida_cuenta_cobrar_divisa_id).sort
+        contexto = detalles_recibo.map do |detalle|
+          a = por_detalle.fetch(detalle.id)
+          p = a.partida_cuenta_cobrar_divisa
+          gl = lineas.select { |l| l.rol_contable == 'cuenta_por_cobrar' && l.origen_detalle_type == 'DetalleRecibo' && l.origen_detalle_id == detalle.id }
+          valido = gl.one? && a.recibos_ingreso_id == recibo.id && a.cliente_id == recibo.cliente_id &&
+            a.cabecera_factura_id == detalle.cabecera_factura_id && p.cabecera_factura_id == a.cabecera_factura_id &&
+            p.cliente_id == recibo.cliente_id && p.divisa_id == a.divisa_id && p.origen_type == 'RecibosIngreso' &&
+            p.origen_id == recibo.id && p.origen_detalle_type == 'DetalleRecibo' && p.origen_detalle_id == detalle.id &&
+            p.detalle_asiento_contable_id == gl.first.id && p.evento == 'cobro' && p.lado == 'credito' &&
+            p.fuente_tasa == 'valor_en_libros' && p.importe_divisa == a.importe_aplicado_divisa &&
+            p.importe_funcional == a.importe_funcional_liberado && p.tasa_aplicada == a.tasa_carrying_aplicada &&
+            decimal(detalle.deposito) == a.importe_aplicado_divisa && decimal(detalle.mora || 0).zero? &&
+            decimal(gl.first.valor_credito) == p.importe_funcional && decimal(gl.first.valor_debito).zero? &&
+            gl.first.evidencia_moneda_detalle_asiento&.fuente_tasa == 'valor_en_libros'
+          raise Error, 'Una aplicación CxC FX no coincide con su evidencia histórica.' unless valido
+          { factura_id: a.cabecera_factura_id, detalle: detalle, partida: p, aplicacion: a }
+        end
+        aplicaciones.each do |a|
+          filas = distribuciones.select { |d| d.aplicacion_recibo_divisa_id == a.id }
+          raise Error, 'La distribución FX no concilia con la aplicación.' unless filas.any? &&
+            filas.all? { |d| por_tender[d.tender_recibo_divisa_id]&.divisa_id == a.divisa_id &&
+              d.importe_tender_divisa == d.importe_aplicado_divisa } &&
+            filas.sum(&:importe_aplicado_divisa) == a.importe_aplicado_divisa &&
+            filas.sum(&:importe_funcional_liberado) == a.importe_funcional_liberado
+        end
+        tenders.each do |t|
+          filas = distribuciones.select { |d| d.tender_recibo_divisa_id == t.id }
+          banco = lineas.select { |l| l.rol_contable == 'banco_recibo_fx' && l.origen_detalle_type == 'TenderReciboDivisa' && l.origen_detalle_id == t.id }
+          evidencia = banco.first&.evidencia_moneda_detalle_asiento
+          raise Error, 'El tender FX no concilia con su distribución y banco históricos.' unless
+            filas.any? && filas.sum(&:importe_tender_divisa) == t.importe_divisa &&
+            filas.sum(&:importe_funcional_recibido) == t.importe_funcional && banco.one? &&
+            banco.first.cuenta_contable_auxiliar_id == t.cuenta_contable_id &&
+            banco.first.entidad_type == 'CuentaBancaria' && banco.first.entidad_id == t.cuenta_bancaria_id &&
+            decimal(banco.first.valor_debito) == t.importe_funcional && decimal(banco.first.valor_credito).zero? &&
+            evidencia&.fuente_tasa == 'recibo_fx' && evidencia.divisa_id == t.divisa_id &&
+            evidencia.importe_divisa == t.importe_divisa && evidencia.tasa_aplicada == t.tasa_aplicada
+        end
+        diferencia_lineas = lineas.select { |l| %w[ganancia_realizada perdida_realizada].include?(l.rol_contable) }
+        ganancias = distribuciones.sum { |d| [d.importe_funcional_recibido - d.importe_funcional_liberado, 0.to_d].max }
+        perdidas = distribuciones.sum { |d| [d.importe_funcional_liberado - d.importe_funcional_recibido, 0.to_d].max }
+        politica_ids = tenders.map(&:configuracion_moneda_extranjera_id).uniq
+        politica = if politica_ids.one?
+          PoliticaMonedaExtranjera.find_by(configuracion_moneda_extranjera_id: politica_ids.first, evento_key: 'recibo_ingreso')
+        end
+        raise Error, 'La política histórica FX del recibo no es única o no existe.' unless politica
+        { 'ganancia_realizada' => [ganancias, :valor_credito, politica.cuenta_ganancia_realizada_id],
+          'perdida_realizada' => [perdidas, :valor_debito, politica.cuenta_perdida_realizada_id] }.each do |rol, (importe, lado, cuenta)|
+          candidatas = diferencia_lineas.select { |l| l.rol_contable == rol }
+          valida = if importe.zero?
+            candidatas.empty?
+          else
+            candidatas.one? && candidatas.first.cuenta_contable_auxiliar_id == cuenta &&
+              decimal(candidatas.first.public_send(lado)) == importe
+          end
+          raise Error, 'El diferencial FX no coincide con el asiento y la política históricos.' unless valida
+        end
+        raise Error, 'El asiento FX contiene líneas adicionales.' unless
+          lineas.length == aplicaciones.length + tenders.length + diferencia_lineas.length &&
+          distribuciones.all? { |d| por_tender.key?(d.tender_recibo_divisa_id) && aplicaciones.any? { |a| a.id == d.aplicacion_recibo_divisa_id } }
+        { multiple: true, aplicaciones: contexto }
       end
 
       def validar_lineas_fx_originales!(recibo, partida, tender, aplicacion, distribucion, detalles)
@@ -258,6 +341,12 @@ module Contabilidad
       end
 
       def bloquear_subledger_fx!(contexto)
+        if contexto[:multiple]
+          contexto.fetch(:aplicaciones).sort_by { |a| a[:factura_id] }.each do |a|
+            bloquear_subledger_fx!(a)
+          end
+          return
+        end
         factura_id = contexto.fetch(:factura_id)
         AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{factura_id}")
         partidas = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura_id).order(:id).lock.to_a
@@ -282,6 +371,10 @@ module Contabilidad
       end
 
       def crear_partida_reversa_fx!(reversion, contexto, asiento, fecha)
+        if contexto[:multiple]
+          contexto.fetch(:aplicaciones).each { |a| crear_partida_reversa_fx!(reversion, a, asiento, fecha) }
+          return
+        end
         original = contexto.fetch(:partida)
         detalle_gl = asiento.detalles_asientos_contables.find do |detalle|
           detalle.rol_contable.to_s == 'cuenta_por_cobrar' &&
@@ -303,7 +396,7 @@ module Contabilidad
           lado: 'debito',
           fuente_tasa: 'reversa',
           divisa_codigo_snapshot: original.divisa_codigo_snapshot,
-          idempotency_key: "recibo_fx_reversa:#{reversion.recibos_ingreso_id}:cxc",
+          idempotency_key: "recibo_fx_reversa:#{reversion.recibos_ingreso_id}:cxc:#{original.id}",
           origen: reversion,
           origen_detalle: contexto.fetch(:detalle),
           revision: PartidaCuentaCobrarDivisa.where(

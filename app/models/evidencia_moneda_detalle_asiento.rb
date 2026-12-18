@@ -18,6 +18,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
   validate :tasa_funcional_es_uno
   validate :reversa_recibo_snapshot_coincide, if: -> { fuente_tasa == 'reversa' && detalle_asiento_contable&.origen_type == 'ReversionReciboIngreso' }
   validate :reversa_pago_suplidor_fx_snapshot_coincide, if: -> { fuente_tasa == 'reversa' && detalle_asiento_contable&.origen_type == 'PagoFactura' }
+  validate :reversa_nota_venta_fx_snapshot_coincide, if: -> { fuente_tasa == 'reversa' && detalle_asiento_contable&.origen_type == 'Nota' }
   validate :importe_funcional_coincide_con_detalle
   before_update :rechazar_mutacion
   before_destroy :rechazar_mutacion
@@ -131,6 +132,29 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
     end
   rescue ArgumentError, TypeError, FloatDomainError, NoMethodError
     errors.add(:base, 'La evidencia monetaria de reversa no contiene un snapshot válido del recibo original.')
+  end
+
+  def reversa_nota_venta_fx_snapshot_coincide
+    reverso = detalle_asiento_contable
+    evento = ContabilizacionAutomatica.find_by(evento_key: 'nota_credito_venta', origen_type: 'Nota',
+      origen_id: reverso.origen_id, revision: 1, estado: 'procesada')
+    originales = evento&.cabeza_asiento_contable&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
+      rol_contable: reverso.rol_contable, cuenta_contable_auxiliar_id: reverso.cuenta_contable_auxiliar_id,
+      cuenta_contable_control_id: reverso.cuenta_contable_control_id,
+      origen_detalle_type: reverso.origen_detalle_type, origen_detalle_id: reverso.origen_detalle_id
+    )&.to_a || []
+    original = originales.one? ? originales.first : nil
+    evidencia = original&.evidencia_moneda_detalle_asiento
+    coincide = evento&.procesada_historicamente? && original && evidencia &&
+      reverso.valor_debito.to_d == original.valor_credito.to_d && reverso.valor_credito.to_d == original.valor_debito.to_d &&
+      reverso.tercero_type == original.tercero_type && reverso.tercero_id == original.tercero_id &&
+      reverso.entidad_type == original.entidad_type && reverso.entidad_id == original.entidad_id &&
+      linea_plantilla_asiento_automatico_id == evidencia.linea_plantilla_asiento_automatico_id &&
+      divisa_id == evidencia.divisa_id && es_moneda_funcional_snapshot == evidencia.es_moneda_funcional_snapshot &&
+      tasa_cambio_id == evidencia.tasa_cambio_id && divisa_codigo_snapshot == evidencia.divisa_codigo_snapshot &&
+      fecha_tasa == evidencia.fecha_tasa && importe_divisa == evidencia.importe_divisa &&
+      tasa_aplicada == evidencia.tasa_aplicada && ajuste_redondeo_funcional == evidencia.ajuste_redondeo_funcional
+    errors.add(:base, 'La reversa FX debe conservar exactamente la evidencia de la nota original.') unless coincide
   end
 
   def reversa_pago_suplidor_fx_snapshot_coincide

@@ -2,7 +2,8 @@ class ConfiguracionFiscal < ApplicationRecord
   self.table_name = 'configuraciones_fiscales'
   include HistorialFiscalInmutable
 
-  ROLES = %w[itbis_compras itbis_ventas retencion_itbis retencion_isr].freeze
+  ROLES_RETENCION = %w[retencion_itbis_cobrar retencion_isr_cobrar retencion_itbis_pagar retencion_isr_pagar].freeze
+  ROLES = (%w[itbis_compras itbis_ventas retencion_itbis retencion_isr] + ROLES_RETENCION).freeze
   REGIMENES = %w[general rst exento].freeze
   MODOS = %w[electronico no_electronico mixto].freeze
 
@@ -32,6 +33,18 @@ class ConfiguracionFiscal < ApplicationRecord
     end
     validas = CuentaContable.where(id: ids, estado: true, is_control: false, tipo: 'R').count
     errors.add(:cuentas, 'requiere cuentas reales auxiliares activas.') unless validas == ids.size
+    ROLES_RETENCION.each do |rol|
+      next if cuentas[rol].blank?
+
+      cobrar = rol.end_with?('_cobrar')
+      cuenta = CuentaContable.find_by(id: cuentas[rol])
+      control = cuenta&.cuenta_control
+      unless cuenta&.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == (cobrar ? 1 : 2) &&
+          cuenta.origen == (cobrar ? 'D' : 'C') && control&.estado? && control.is_control &&
+          control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+        errors.add(:cuentas, "requiere un auxiliar de #{cobrar ? 'activo débito' : 'pasivo crédito'} para #{rol}.")
+      end
+    end
     if usa_itbis && %w[itbis_compras itbis_ventas].any? { |rol| cuentas[rol].blank? }
       errors.add(:cuentas, 'requiere las cuentas de ITBIS de compras y ventas cuando usa ITBIS.')
     end

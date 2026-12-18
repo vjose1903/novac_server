@@ -77,7 +77,7 @@ module Contabilidad
 
           {
             orden: index + 1,
-            concepto: "Reversa COGS conduce: #{original.concepto}"[0, 255],
+            concepto: "Reversa COGS conduce: #{original.rol_contable || original.id}"[0, 255],
             cuenta_contable_auxiliar_id: cuenta.id,
             cuenta_contable_control_id: control.id,
             valor_debito: original.valor_credito,
@@ -94,7 +94,7 @@ module Contabilidad
             entidad_id: original.entidad_id
           }
         end
-        identidad = { evento_key: EVENTO_REVERSA_KEY, origen_type: 'ReversionCabeceraConduce', origen_id: reversion.id, revision: 1 }
+        identidad = { evento_key: evento_reversa_key, origen_type: 'ReversionCabeceraConduce', origen_id: reversion.id, revision: 1 }
         propuesta = identidad.merge(
           plantilla_key: eventos.first.plantilla_key,
           plantilla_version: eventos.first.plantilla_version,
