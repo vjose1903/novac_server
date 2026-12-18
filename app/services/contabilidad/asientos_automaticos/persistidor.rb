@@ -423,7 +423,7 @@ module Contabilidad
           originales = originales.where(origen_detalle_type: 'DetalleFactura', origen_detalle_id: origen.detalle_factura_id)
         end
         historico = originales.one? ? originales.first : nil
-        monto = importe && (importe * tasa).round(6, BigDecimal::ROUND_HALF_UP)
+        monto = plan.fetch(:montos_funcionales).fetch(rol)
         coincide = importe&.positive? && historico && detalle.origen_type == 'Nota' && detalle.origen_id == nota.id &&
           detalle.origen_detalle_type == 'DetalleFacturaNota' && detalle.origen_detalle_id == origen.id &&
           detalle.cuenta_contable_auxiliar_id == historico.cuenta_contable_auxiliar_id &&

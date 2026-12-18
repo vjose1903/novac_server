@@ -138,6 +138,84 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     end
   end
 
+  test 'QA notas FX parciales conservan el residual y revierten en orden inverso' do
+    qa_assert_database_contable!
+    %i[@credito @credito_electronica @debito @debito_electronica].each do |ivar|
+      TiposNotasId.remove_instance_variable(ivar) if TiposNotasId.instance_variable_defined?(ivar)
+    end
+    gates = Contabilidad::FeatureGateMonedaExtranjera
+    keys = %i[VENTAS_FX_HABILITADAS PARTIDAS_CXC_FX_HABILITADAS PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      PARTIDAS_CXC_COBROS_FX_HABILITADAS RECIBOS_FX_HABILITADOS]
+    anteriores = keys.to_h { |key| [key, gates.const_get(key)] }
+    begin
+      keys.each { |key| gates.send(:remove_const, key); gates.const_set(key, true) }
+      tipo = tipo_factura!('nota_de_credito', 'Nota crédito QA')
+      tipo.update_columns(serie: 'normal', referencia: '04')
+      insert_test_row(SecuenciaComprobante, tipo_factura_id: tipo.id, secuencia: 90_000_000, referencia: '04',
+        desde: 90_000_000, hasta: 90_000_010, fecha_compra: Date.new(2026, 1, 1),
+        fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
+      create_template!('nota_credito_venta', [
+        { orden: 1, concepto: 'Ingreso', lado: 'debito', importe_key: 'valor_funcional', ambito: 'detalle',
+          selector_tipo: 'cuenta_origen', selector_key: 'ingreso_ventas', omitir_si_cero: false },
+        { orden: 2, concepto: 'CxC', lado: 'credito', importe_key: 'valor_funcional', ambito: 'detalle',
+          selector_tipo: 'cuenta_origen', selector_key: 'cuenta_por_cobrar', omitir_si_cero: false }
+      ]).validar_completa!
+      venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_params(SecureRandom.uuid), true) } }
+      assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+      factura = CabeceraFactura.find(venta.get_data[:id] || venta.get_data['id'])
+      detalle = factura.detalle_facturas.sole
+      crear_nota = lambda do |monto, key = SecureRandom.uuid, fecha = '2026-12-11'|
+        params = ActionController::Parameters.new(
+          idempotency_key: key, cliente_id: factura.cliente_id, tipo_factura_id: tipo.id,
+          serie: 'normal', fecha_equivalente: fecha, bruto: monto, itbis: 0, total: monto,
+          facturas_aplicadas: [{ cabecera_factura_id: factura.id, total: monto, detalles_facturas_notas: [{
+            articulo_id: detalle.articulo_id, detalle_factura_id: detalle.id, codigo: detalle.codigo, unidad: 'Unidad',
+            cantidad: 0, cantidad_origin: 0, cantidad_en_unidades: 0, itbis: 0, itbis_real: 0,
+            descuento: 0, descuento_real: 0, precio: monto, precio_real: monto, costo: 0, total: monto
+          }] }])
+        with_actor { with_open_period { Nota.create_nota(params) } }
+      end
+      keys_notas = Array.new(3) { SecureRandom.uuid }
+      notas = %w[33.33 33.33 33.34].map.with_index do |monto, index|
+        respuesta = crear_nota.call(monto, keys_notas[index])
+        assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+        Nota.find(respuesta.get_data[:id] || respuesta.get_data['id'])
+      end
+      replay = crear_nota.call('33.33', keys_notas.first)
+      assert replay.status_valid, replay.get_msgs.to_a.join(' | ')
+      assert_equal notas.first.id, replay.get_data[:id] || replay.get_data['id']
+      refute crear_nota.call('33.34', keys_notas.first).status_valid
+      assert_equal [0, 0, 0], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      notas.each do |nota|
+        gl = ContabilizacionAutomatica.find_by!(evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: nota.id)
+          .cabeza_asiento_contable.detalles_asientos_contables
+        assert_equal gl.sum(:valor_debito_decimal), gl.sum(:valor_credito_decimal)
+        assert gl.all? { |linea| linea.evidencia_moneda_detalle_asiento&.fuente_tasa == 'valor_en_libros' }
+      end
+      anular = lambda do |nota|
+        params = ActionController::Parameters.new(id: nota.id, idempotency_key: SecureRandom.uuid, motivo_anulacion: 'QA')
+        with_actor { with_open_period { Nota.anular_nota(params) } }
+      end
+      fuera_de_orden = anular.call(notas.first)
+      refute fuera_de_orden.status_valid
+      notas.reverse_each do |nota|
+        respuesta = anular.call(nota)
+        assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+      end
+      assert_equal [100, 100, 5800], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      assert_equal 7, PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id).count
+      exceso = crear_nota.call('100.01')
+      refute exceso.status_valid
+      refute crear_nota.call('1', SecureRandom.uuid, '2026-12-09').status_valid
+      assert_equal [100, 100, 5800], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+    ensure
+      anteriores.each { |key, value| gates.send(:remove_const, key); gates.const_set(key, value) }
+      %i[@credito @credito_electronica @debito @debito_electronica].each do |ivar|
+        TiposNotasId.remove_instance_variable(ivar) if TiposNotasId.instance_variable_defined?(ivar)
+      end
+    end
+  end
+
   test 'QA cobro FX múltiple conserva ganancias y pérdidas y revierte cada línea' do
     qa_assert_database_contable!
     gates = Contabilidad::FeatureGateMonedaExtranjera
