@@ -243,7 +243,7 @@ class DetalleConduce < ApplicationRecord
           return res
         end
       when 'al_facturar'
-        unless ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+        unless ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
           res.add_msg('La política al_facturar para conduces independientes sigue bloqueada hasta integrar factura, notas de crédito y sus reversas.')
           res.set_status(HTTP_STATUS_CODE[:conflict])
           return res

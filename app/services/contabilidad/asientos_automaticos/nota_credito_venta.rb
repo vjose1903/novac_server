@@ -250,7 +250,7 @@ module Contabilidad
       end
 
       def validar_gate_al_facturar!(nota)
-        return true if ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+        return true if ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
 
         allocations = AsignacionDespachoNotaCredito
           .joins(detalle_factura_nota: { factura_aplicada: :nota })

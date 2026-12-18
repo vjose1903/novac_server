@@ -156,7 +156,9 @@ module Contabilidad
           factura.pagada = true
           factura.fecha_completada = @fecha
         end
-        if factura.es_apertura_auxiliar?
+        if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+          factura.actualizar_saldo_desde_recepcion!(balance: nuevo, pagada: nuevo.zero?, fecha_completada: nuevo.zero? ? @fecha : nil)
+        elsif factura.es_apertura_auxiliar?
           # Se asignaron los mismos campos de saldo antes de guardar.
           factura.actualizar_saldo_apertura_auxiliar!(balance: nuevo, pagada: nuevo.zero?, fecha_completada: nuevo.zero? ? @fecha : nil)
         else

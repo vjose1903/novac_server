@@ -85,7 +85,13 @@ module Contabilidad
           plantilla_version: evento.plantilla_version, fecha: fecha, estado: 'procesada', intentos: 1,
           ultimo_intento_at: Time.current, procesado_at: Time.current, cabeza_asiento_contable: reverso))
         detalles.each do |d|
-          d.cabecera_factura.update!(balance: d.balance_anterior_factura, pagada: false, fecha_completada: nil)
+          factura = d.cabecera_factura
+          saldo = { balance: d.balance_anterior_factura, pagada: false, fecha_completada: nil }
+          if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+            factura.actualizar_saldo_desde_recepcion!(saldo)
+          else
+            factura.update!(saldo)
+          end
           d.update!(is_ultimo: false)
           anterior = PagoFacturaDetalle.joins(:pago_factura).where(cabecera_factura_id: d.cabecera_factura_id,
             pago_facturas: { estado: true }).where.not(pago_factura_id: pago.id).order(created_at: :desc, id: :desc).first

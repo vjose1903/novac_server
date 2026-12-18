@@ -8,9 +8,6 @@ module Contabilidad
     REVERSA = "#{EVENTO}_reversa".freeze
 
     def self.validar_origen!(factura, fecha:, nota_id: nil)
-      if factura&.cargos_indirectos_politica_snapshot == 'capitalizar_prorrateados' && factura.cargo_indirecto_total_divisa.to_d.positive?
-        raise Error, 'La compra capitalizó cargos indirectos; la nota requiere compensar su distribución histórica.'
-      end
       principal = Divisa.where(estado: true, is_principal: true).to_a
       unless factura&.estado? && factura.tipo.to_s.casecmp('compra').zero? &&
           factura.condicion.to_s.casecmp('crédito').zero? && !factura.is_external? &&
@@ -76,6 +73,7 @@ module Contabilidad
         wac = fisico.registrar_devoluciones!(nota, actor.id)
         diferencia = diferencia_wac!(nota, wac)
         fisico.send(:validar_roles_diferencia_wac!, plantilla, diferencia)
+        cargo_no_recuperado = CargoNoRecuperadoNotaCompra.calcular!(nota, plantilla)
         importes = nota.detalles.each_with_object({}) do |detalle, valores|
           valor = wac[detalle.id]&.valor_funcional || detalle.importe_base.to_d
           valores["DetalleNotaCreditoCompra:#{detalle.id}"] = {
@@ -85,7 +83,8 @@ module Contabilidad
         end
         propuesta = AsientosAutomaticos::Generador.new.proponer(plantilla: plantilla, fecha: nota.fecha_equivalente,
           evento_key: EVENTO, origen_type: nota.class.name, origen_id: nota.id, revision: 1,
-          importes: { total: monto, diferencia_wac_debito: [diferencia, 0.to_d].max, diferencia_wac_credito: [-diferencia, 0.to_d].max },
+          importes: { total: monto, cargo_no_recuperado_compra: cargo_no_recuperado,
+            diferencia_wac_debito: [diferencia, 0.to_d].max, diferencia_wac_credito: [-diferencia, 0.to_d].max },
           importes_por_detalle: importes, contexto: { nota_credito_compra: nota, factura_origen: factura,
             tercero: nota.suplidor, entidad: nota.suplidor, detalles: nota.detalles.to_a })
         asiento = AsientosAutomaticos::Persistidor.new.procesar(propuesta: propuesta, usuario_creador_id: actor.id,

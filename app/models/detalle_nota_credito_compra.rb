@@ -21,6 +21,7 @@ class DetalleNotaCreditoCompra < ApplicationRecord
     :cantidad_origen_snapshot, :cantidad_base_origen_snapshot, :tasa_factura_snapshot,
     numericality: { greater_than: 0 }
   validates :cantidad_documento, :cantidad_base, numericality: { greater_than: 0 }, allow_nil: true
+  validates :cargo_indirecto_origen_divisa_snapshot, numericality: { greater_than_or_equal_to: 0 }, allow_nil: true
   validates :importe_base, :importe_total, numericality: { greater_than: 0 }
   validate :validar_naturaleza_y_cantidad
   validate :validar_importe_total

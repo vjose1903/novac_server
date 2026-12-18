@@ -73,6 +73,10 @@ class NotaCreditoCompra < ApplicationRecord
   def validar_origen_compra
     return unless cabecera_factura && suplidor
 
+    if cabecera_factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+      errors.add(:cabecera_factura, 'proviene de recepción; revierta primero la factura por su flujo contable.')
+    end
+
     errors.add(:cabecera_factura, 'debe ser una factura de compra activa del suplidor seleccionado.') unless
       cabecera_factura.tipo.to_s.casecmp('compra').zero? && cabecera_factura.estado? && cabecera_factura.suplidor_id == suplidor_id
     errors.add(:suplidor, 'debe estar activo.') unless suplidor.estado?

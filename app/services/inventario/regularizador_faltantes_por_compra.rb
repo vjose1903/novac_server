@@ -9,6 +9,13 @@ module Inventario
     EVENTO_FISICO = 'regularizacion_faltante'.freeze
     TIPO_WAC = 'regularizacion_faltante'.freeze
 
+    # Requiere el bloqueo del ledger y del artículo antes de consultar.
+    def exigir_sin_faltantes_pendientes!(articulo)
+      return if faltantes_pendientes!(articulo).empty?
+
+      raise Error, 'El artículo tiene faltantes pendientes; la recepción previa a factura no puede regularizarlos.'
+    end
+
     def procesar_compra!(factura:, actor:)
       return [] unless factura.tipo.to_s.casecmp('compra').zero?
 

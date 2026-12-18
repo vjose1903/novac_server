@@ -190,6 +190,7 @@ class NotasCreditoComprasController < ApplicationController
       importe_descuento: detalle.importe_descuento,
       importe_itbis: detalle.importe_itbis,
       importe_otros: detalle.importe_otros,
+      cargo_indirecto_origen_divisa_snapshot: detalle.cargo_indirecto_origen_divisa_snapshot,
       importe_total: detalle.importe_total,
       divisa_codigo_snapshot: detalle.divisa_codigo_snapshot,
       tasa_factura_snapshot: detalle.tasa_factura_snapshot,

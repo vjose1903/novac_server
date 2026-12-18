@@ -123,6 +123,14 @@ module Contabilidad
         descripcion: 'Configure débito a costo de ventas del artículo y crédito a la cuenta transitoria histórica del despacho. Sin cuentas predeterminadas.'
       },
       {
+        key: 'recepcion_compra', version: 1, nombre: 'Recepción de compra',
+        descripcion: 'Configure el débito al inventario por artículo y el crédito a mercancía recibida no facturada. Sin cuentas predeterminadas.'
+      },
+      {
+        key: 'factura_compra_desde_recepcion', version: 1, nombre: 'Factura de compra desde recepción',
+        descripcion: 'Configure el débito a la cuenta transitoria histórica de la recepción y el crédito a CxP del suplidor.'
+      },
+      {
         key: 'factura_compra',
         version: 1,
         nombre: 'Factura de compra',

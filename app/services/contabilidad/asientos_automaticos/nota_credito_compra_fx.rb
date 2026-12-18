@@ -29,6 +29,7 @@ module Contabilidad
           movimientos_wac = registrar_devoluciones_fisicas!(nota, usuario_creador_id)
           diferencia_wac = diferencia_wac_historica!(nota, movimientos_wac)
           validar_roles_diferencia_wac!(plantilla, diferencia_wac)
+          cargo_no_recuperado = Contabilidad::CargoNoRecuperadoNotaCompra.calcular!(nota, plantilla)
           importes_por_detalle = nota.detalles.each_with_object({}) do |detalle, valores|
             tasa = BigDecimal(detalle.tasa_factura_snapshot.to_s)
             wac = movimientos_wac[detalle.id]
@@ -45,6 +46,7 @@ module Contabilidad
             origen_type: nota.class.name, origen_id: nota.id, revision: 1,
             importes: {
               total: nota.importe_funcional_estimado,
+              cargo_no_recuperado_compra: cargo_no_recuperado,
               diferencia_wac_debito: [diferencia_wac, BigDecimal('0')].max,
               diferencia_wac_credito: [-diferencia_wac, BigDecimal('0')].max
             },
@@ -115,9 +117,6 @@ module Contabilidad
         raise ReglaIncompletaError, ['La nota ya fue dispuesta localmente y no puede contabilizarse.'] if nota.dispuesta?
         raise ReglaIncompletaError, ['La nota debe conservar detalles completos para poder contabilizarse.'] if nota.detalles.empty?
         factura = nota.cabecera_factura
-        if factura&.cargos_indirectos_politica_snapshot == 'capitalizar_prorrateados' && factura.cargo_indirecto_total_divisa.to_d.positive?
-          raise ReglaIncompletaError, ['La compra capitalizó cargos indirectos; la nota requiere compensar su distribución histórica.']
-        end
         unless factura&.estado? && factura.tipo.to_s.casecmp('compra').zero? && factura.divisa&.estado? && !factura.divisa.is_principal
           raise ReglaIncompletaError, ['La nota requiere una factura FX activa como origen.']
         end
@@ -263,7 +262,23 @@ module Contabilidad
           sufijo = MovimientosInventario.where(articulo_id: articulo_id)
             .where('fecha_efectiva > :fecha OR (fecha_efectiva = :fecha AND id >= :id) OR (fecha_efectiva IS NULL AND id >= :id)',
               fecha: primero.fecha_efectiva, id: primero.id).order(:fecha_efectiva, :id).lock.to_a
-          unless sufijo.map(&:id) == fisicos.map(&:id)
+          ids_lote = fisicos.map(&:id)
+          por_id = sufijo.index_by(&:id)
+          compensados = sufijo.select { |m| m.evento == 'nota_credito_compra_reversa' }.filter_map do |reversa|
+            original = por_id[reversa.reversa_de_id]
+            detalle = original&.origen_detalle
+            wac = detalle&.respond_to?(:movimiento_wac_devolucion) && detalle.movimiento_wac_devolucion
+            next unless original && !ids_lote.include?(original.id) && original.evento == 'nota_credito_compra_devolucion' &&
+              original.origen_type == reversa.origen_type && original.origen_id == reversa.origen_id &&
+              original.origen_detalle_type == reversa.origen_detalle_type && original.origen_detalle_id == reversa.origen_detalle_id &&
+              original.cantidad_en_unidades.to_d == reversa.cantidad_en_unidades.to_d &&
+              OperadoresMovimiento.return_operador(original.accion) == '-' && OperadoresMovimiento.return_operador(reversa.accion) == '+' &&
+              wac && wac.reverso&.reversa_de_id == wac.id && reversa.fecha_efectiva >= original.fecha_efectiva
+
+            [original.id, reversa.id]
+          end.flatten
+          unless ids_lote.all? { |id| por_id[id] && por_id[id].reversa.blank? } &&
+              sufijo.all? { |m| ids_lote.include?(m.id) || compensados.include?(m.id) }
             raise ReglaIncompletaError, ['Hay movimientos físicos posteriores; reviértalos antes de revertir esta devolución.']
           end
         end

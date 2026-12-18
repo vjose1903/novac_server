@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_18_320000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -554,6 +554,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
     t.check_constraint "segmento::text = 'pendiente_no_entregado'::text AND valor_funcional_cogs_snapshot = 0::numeric AND cuenta_contable_inventario_id IS NULL AND cuenta_contable_costo_ventas_id IS NULL OR segmento::text <> 'pendiente_no_entregado'::text AND contabilidad_habilitada_snapshot = false AND valor_funcional_cogs_snapshot = 0::numeric AND cuenta_contable_inventario_id IS NULL AND cuenta_contable_costo_ventas_id IS NULL OR segmento::text <> 'pendiente_no_entregado'::text AND contabilidad_habilitada_snapshot = true AND valor_funcional_cogs_snapshot > 0::numeric AND cuenta_contable_inventario_id IS NOT NULL AND cuenta_contable_costo_ventas_id IS NOT NULL", name: "asig_faltante_nc_cuentas_contables_coherentes"
     t.check_constraint "segmento::text = ANY (ARRAY['cubierto_wac'::character varying, 'pendiente_no_entregado'::character varying, 'regularizado'::character varying]::text[])", name: "asig_faltante_nc_segmento_valido"
     t.check_constraint "tipo::text = ANY (ARRAY['asignacion'::character varying, 'reversa'::character varying]::text[])", name: "asig_faltante_nc_tipo_valido"
+  end
+
+  create_table "asignaciones_recepciones_compras", force: :cascade do |t|
+    t.bigint "recepcion_compra_detalle_id", null: false
+    t.bigint "detalle_factura_id", null: false
+    t.bigint "detalle_asiento_recepcion_id", null: false
+    t.bigint "cuenta_contable_recepcion_id", null: false
+    t.decimal "valor_funcional", precision: 24, scale: 8, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_contable_recepcion_id"], name: "idx_asignacion_recepcion_cuenta"
+    t.index ["detalle_asiento_recepcion_id"], name: "idx_asignacion_recepcion_asiento"
+    t.index ["detalle_factura_id"], name: "index_asignaciones_recepciones_compras_on_detalle_factura_id", unique: true
+    t.index ["recepcion_compra_detalle_id"], name: "idx_asignacion_recepcion_detalle"
   end
 
   create_table "asignaciones_regularizacion_faltantes", force: :cascade do |t|
@@ -1763,6 +1777,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.bigint "movimiento_wac_devolucion_id"
+    t.decimal "cargo_indirecto_origen_divisa_snapshot", precision: 20, scale: 6
+    t.check_constraint "cargo_indirecto_origen_divisa_snapshot IS NULL OR cargo_indirecto_origen_divisa_snapshot >= 0::numeric", name: "chk_nota_compra_cargo_origen_no_negativo"
     t.index ["detalle_factura_id"], name: "idx_det_ncc_factura_linea"
     t.index ["movimiento_inventario_valorizado_id"], name: "idx_det_ncc_wac_fuente"
     t.index ["movimiento_wac_devolucion_id"], name: "idx_det_ncc_wac_devolucion_unico", unique: true
@@ -3161,6 +3177,33 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
     t.string "codigo"
   end
 
+  create_table "recepciones_compras", force: :cascade do |t|
+    t.bigint "suplidor_id", null: false
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["request_key"], name: "index_recepciones_compras_on_request_key", unique: true
+    t.index ["suplidor_id"], name: "index_recepciones_compras_on_suplidor_id"
+    t.index ["user_id"], name: "index_recepciones_compras_on_user_id"
+  end
+
+  create_table "recepciones_compras_detalles", force: :cascade do |t|
+    t.bigint "recepcion_compra_id", null: false
+    t.bigint "articulo_id", null: false
+    t.decimal "cantidad_base", precision: 30, scale: 12, null: false
+    t.decimal "costo_unitario_funcional", precision: 41, scale: 27, null: false
+    t.decimal "valor_funcional", precision: 24, scale: 8, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["articulo_id"], name: "index_recepciones_compras_detalles_on_articulo_id"
+    t.index ["recepcion_compra_id", "articulo_id"], name: "idx_recepcion_compra_articulo", unique: true
+    t.index ["recepcion_compra_id"], name: "idx_recepcion_compra_detalles_recepcion"
+  end
+
   create_table "recibos_ingresos", force: :cascade do |t|
     t.bigint "user_id"
     t.bigint "tipo_factura_id"
@@ -3437,6 +3480,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
     t.index ["user_id"], name: "index_reversiones_conciliaciones_bancarias_on_user_id"
   end
 
+  create_table "reversiones_facturas_recepciones_compras", force: :cascade do |t|
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cabecera_factura_id"], name: "idx_rev_factura_recepcion", unique: true
+    t.index ["request_key"], name: "idx_rev_factura_recepcion_request", unique: true
+    t.index ["user_id"], name: "index_reversiones_facturas_recepciones_compras_on_user_id"
+  end
+
   create_table "reversiones_liquidaciones_contables_cheques", force: :cascade do |t|
     t.bigint "liquidacion_contable_cheque_id", null: false
     t.string "request_key", null: false
@@ -3610,6 +3667,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
     t.index ["produccion_id"], name: "index_reversiones_producciones_on_produccion_id", unique: true
     t.index ["request_key"], name: "index_reversiones_producciones_on_request_key", unique: true
     t.index ["user_id"], name: "index_reversiones_producciones_on_user_id"
+  end
+
+  create_table "reversiones_recepciones_compras", force: :cascade do |t|
+    t.bigint "recepcion_compra_id", null: false
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.text "motivo", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["recepcion_compra_id"], name: "idx_rev_recepcion_compra", unique: true
+    t.index ["request_key"], name: "idx_rev_recepcion_request", unique: true
+    t.index ["user_id"], name: "index_reversiones_recepciones_compras_on_user_id"
   end
 
   create_table "reversiones_recibos_ingresos", force: :cascade do |t|
@@ -4097,6 +4168,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
   add_foreign_key "asignaciones_faltantes_notas_credito", "movimientos_inventarios", column: "movimiento_fisico_id", on_delete: :restrict
   add_foreign_key "asignaciones_faltantes_notas_credito", "notas", on_delete: :restrict
   add_foreign_key "asignaciones_faltantes_notas_credito", "users"
+  add_foreign_key "asignaciones_recepciones_compras", "cuentas_contables", column: "cuenta_contable_recepcion_id"
+  add_foreign_key "asignaciones_recepciones_compras", "detalle_facturas"
+  add_foreign_key "asignaciones_recepciones_compras", "detalles_asientos_contables", column: "detalle_asiento_recepcion_id"
+  add_foreign_key "asignaciones_recepciones_compras", "recepciones_compras_detalles", column: "recepcion_compra_detalle_id"
   add_foreign_key "asignaciones_regularizacion_faltantes", "asignaciones_regularizacion_faltantes", column: "reversa_de_id", on_delete: :restrict
   add_foreign_key "asignaciones_regularizacion_faltantes", "cabezas_asientos_contables", on_delete: :restrict
   add_foreign_key "asignaciones_regularizacion_faltantes", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
@@ -4444,6 +4519,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
   add_foreign_key "politicas_monedas_extranjeras", "cuentas_contables", column: "cuenta_ganancia_realizada_id", on_delete: :restrict
   add_foreign_key "politicas_monedas_extranjeras", "cuentas_contables", column: "cuenta_perdida_realizada_id", on_delete: :restrict
   add_foreign_key "producciones", "users"
+  add_foreign_key "recepciones_compras", "suplidores"
+  add_foreign_key "recepciones_compras", "users"
+  add_foreign_key "recepciones_compras_detalles", "articulos"
+  add_foreign_key "recepciones_compras_detalles", "recepciones_compras", column: "recepcion_compra_id"
   add_foreign_key "recibos_ingresos", "clientes"
   add_foreign_key "recibos_ingresos", "tipo_facturas"
   add_foreign_key "recibos_ingresos", "users"
@@ -4490,6 +4569,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
   add_foreign_key "reversiones_conciliaciones_bancarias", "conciliaciones_bancarias", column: "conciliacion_bancaria_id", on_delete: :restrict
   add_foreign_key "reversiones_conciliaciones_bancarias", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
   add_foreign_key "reversiones_conciliaciones_bancarias", "users", on_delete: :restrict
+  add_foreign_key "reversiones_facturas_recepciones_compras", "cabecera_facturas"
+  add_foreign_key "reversiones_facturas_recepciones_compras", "users"
   add_foreign_key "reversiones_liquidaciones_contables_cheques", "cabezas_asientos_contables", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_contables_cheques", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id", on_delete: :restrict
   add_foreign_key "reversiones_liquidaciones_contables_cheques", "liquidaciones_contables_cheques", column: "liquidacion_contable_cheque_id", on_delete: :restrict
@@ -4526,6 +4607,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_290000) do
   add_foreign_key "reversiones_pagos_contables", "users"
   add_foreign_key "reversiones_producciones", "producciones", on_delete: :restrict
   add_foreign_key "reversiones_producciones", "users", on_delete: :restrict
+  add_foreign_key "reversiones_recepciones_compras", "recepciones_compras", column: "recepcion_compra_id"
+  add_foreign_key "reversiones_recepciones_compras", "users"
   add_foreign_key "reversiones_recibos_ingresos", "cabezas_asientos_contables", column: "cabeza_asiento_original_id"
   add_foreign_key "reversiones_recibos_ingresos", "cabezas_asientos_contables", column: "cabeza_asiento_reverso_id"
   add_foreign_key "reversiones_recibos_ingresos", "contabilizaciones_automaticas", column: "contabilizacion_automatica_original_id"

@@ -69,7 +69,7 @@ module Inventario
         %w[al_conducir al_facturar].include?(detalle.cogs_conduce_independiente_snapshot) &&
         detalle.evento_salida_factura_adelantada.blank?
       if independiente && detalle.cogs_conduce_independiente_snapshot == 'al_facturar' &&
-          !ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+          !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
         raise Error, 'La política al_facturar para conduces independientes sigue bloqueada hasta integrar factura, notas de crédito y sus reversas.'
       end
       adelantada = identidad_base &&

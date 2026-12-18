@@ -23,6 +23,26 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
   before_update :bloquear_mutacion, unless: :sellado_inicial_en_progreso?
   before_destroy :bloquear_mutacion
 
+  def self.fuente_independiente_valida?(detalle:, movimiento:, articulo_id:, cantidad:)
+    return false unless detalle.is_a?(DetalleFacturaNota) && movimiento&.persisted? &&
+      movimiento.tipo == 'venta' && movimiento.direccion == 'salida' && movimiento.articulo_id == articulo_id &&
+      movimiento.origen_type == 'CabeceraConduce' && movimiento.origen_detalle_type == 'DetalleConduce' &&
+      movimiento.reversa_de_id.nil? && movimiento.reverso.blank?
+
+    factura = detalle.factura_aplicada&.cabecera_factura
+    asignacion = find_by(detalle_factura_nota_id: detalle.id, detalle_conduce_id: movimiento.origen_detalle_id, cantidad_base: cantidad)
+    facturada = asignacion&.asignacion_conduce_factura
+    despacho = asignacion&.detalle_conduce
+    return false unless factura && !factura.is_adelantada? && facturada && despacho && facturada.detalle_factura_id == detalle.detalle_factura_id &&
+      facturada.detalle_conduce_id == despacho&.id && despacho&.cabecera_conduce_id == movimiento.origen_id &&
+      despacho.articulo_id == articulo_id
+
+    validar_snapshot_factura!(dispatch: despacho, asignacion_factura: facturada)
+    true
+  rescue Error
+    false
+  end
+
   # Completes a newly allocated snapshot from the exact movement written by the
   # valuation service. The assignment remains immutable after this one transition.
   def sellar_snapshot_contable!(movimiento_wac:)
@@ -133,7 +153,7 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
     when 'sin_contabilidad' then %w[al_conducir al_facturar].include?(dispatch.cogs_conduce_independiente_snapshot)
     else false
     end
-    expected_contabilidad = mode == 'sin_contabilidad' ? false : true
+    expected_contabilidad = !%w[sin_contabilidad al_facturar_directo].include?(mode)
     unless expected_policy && dispatch.contabilidad_habilitada_snapshot == expected_contabilidad
       raise Error, 'La política o el snapshot contable del despacho difiere de la asignación facturada.'
     end
@@ -485,7 +505,7 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
     end
     factura_adelantada_al_conducir = invoice.is_adelantada? && invoice.evento_salida_factura_adelantada == 'al_conducir'
     factura_normal_con_asignaciones = !invoice.is_adelantada? && note.tipo_factura_id.to_i == TiposNotasId.credito.to_i &&
-      note.serie.to_s != SerieFactura.electronica.to_s && self.class.factura_normal_tiene_despachos!(invoice_line)
+      note.serie.to_s != SerieFactura.electronica.to_s && factura_normal_tiene_despachos!(invoice_line)
     unless application.cabecera_factura_id == invoice.id && invoice_line.cabecera_factura_id == invoice.id &&
         (factura_adelantada_al_conducir || factura_normal_con_asignaciones) &&
         invoice.estado? && line.articulo_id == invoice_line.articulo_id
@@ -665,10 +685,10 @@ class AsignacionDespachoNotaCredito < ApplicationRecord
 
       cantidad_previa = previos.sum { |row| row.cantidad_base.to_d }
       cantidad_total = cantidad_previa + cantidad_base.to_d
-      cantidad_origen = decimal!(source.cantidad_base, 'cantidad de la asignación facturada')
+      cantidad_origen = self.class.decimal!(source.cantidad_base, 'cantidad de la asignación facturada')
       raise Error, 'Las devoluciones acumuladas superan la cantidad facturada desde el despacho.' if cantidad_total > cantidad_origen
       gl_previo = previos.sum { |row| row.valor_funcional_cogs_devuelto.to_d }
-      gl_total = decimal!(snapshot.fetch(:valor_funcional), 'importe GL histórico asignado')
+      gl_total = self.class.decimal!(snapshot.fetch(:valor_funcional), 'importe GL histórico asignado')
       objetivo = cantidad_total == cantidad_origen ? gl_total :
         (gl_total * cantidad_total / cantidad_origen).round(6, BigDecimal::ROUND_HALF_UP)
       tramo = objetivo - gl_previo

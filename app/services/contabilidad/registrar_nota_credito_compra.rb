@@ -48,9 +48,6 @@ module Contabilidad
         AdvisoryLock.acquire!("#{LOCK_PREFIX}:#{invoice.id}")
         supplier = Suplidor.find_by(id: @params[:suplidor_id])
         validar_factura!(invoice, supplier)
-        if invoice.cargos_indirectos_politica_snapshot == 'capitalizar_prorrateados' && invoice.cargo_indirecto_total_divisa.to_d.positive?
-          raise Error, 'La compra capitalizó cargos indirectos. La nota requiere una distribución compensatoria de esos cargos aún no disponible.'
-        end
         numero_normalizado = normalizar_numero(payload[:numero_documento])
         raise Error, 'El número de documento es obligatorio.' if numero_normalizado.blank?
         AdvisoryLock.acquire!("nota-credito-compra-documento:#{supplier.id}:#{numero_normalizado}")
@@ -121,7 +118,10 @@ module Contabilidad
     end
 
     def saldo_disponible(invoice, source)
+      contabilizadas = ContabilizacionAutomatica.where(origen_type: 'NotaCreditoCompra',
+        evento_key: %w[nota_credito_compra_fx nota_credito_compra_local], estado: 'procesada').select(:origen_id)
       pending_notes = NotaCreditoCompra.no_dispuestas.where(cabecera_factura_id: invoice.id, estado: 'pendiente_contabilizar')
+        .where.not(id: contabilizadas).where.not(id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id))
       movimientos = PartidaCuentaPagarDivisa.where(cabecera_factura_id: invoice.id)
         .where.not(id: source.id).order(:fecha_operacion, :id).lock.to_a
       saldo_fx, saldo_funcional = movimientos.reduce(
@@ -214,6 +214,7 @@ module Contabilidad
         original_tax_functional = decimal_snapshot!(source.itbis_funcional_decimal, 'ITBIS funcional histórico de la línea')
         original_discount_functional = decimal_snapshot!(source.descuento_funcional_decimal, 'descuento funcional histórico de la línea')
         original_base = original_total - original_tax + original_discount
+        used = allocations.fetch(line_id, {})
         raise Error, "La línea #{line_id} no conserva snapshots FX históricos válidos." unless
           original_total.positive? && original_tax >= 0 && original_discount >= 0 && original_base.positive? &&
             original_total_functional.positive? && original_tax_functional >= 0 && original_discount_functional >= 0
@@ -222,20 +223,21 @@ module Contabilidad
         discount = money!(input[:importe_descuento], "descuento acreditado de la línea #{line_id}")
         tax = money!(input[:importe_itbis], "ITBIS acreditado de la línea #{line_id}")
         other = money!(input[:importe_otros], "otros importes de la línea #{line_id}")
+        commercial_quantity, base_quantity = captured_quantities!(input, nature, source, used, line_id)
+        cargo = cargo_devolucion!(invoice: invoice, source: source, nature: nature, recuperado: other,
+          cantidad_base: base_quantity, used: used)
+        if nature == 'devolucion_fisica' && cargo.nil? && other.positive?
+          raise Error, 'La línea no conserva cargos capitalizados que puedan acreditarse en una devolución física.'
+        end
         raise Error, 'Los importes acreditados no pueden ser negativos.' if [base, discount, tax, other].any?(&:negative?)
         raise Error, 'La base acreditada debe ser mayor que cero.' unless base.positive?
         raise Error, 'El descuento no puede superar la base acreditada.' if discount > base
         raise Error, 'No se puede acreditar más base, descuento o ITBIS que los registrados en la línea original.' if
           base > original_base || discount > original_discount || tax > original_tax
-        if nature == 'devolucion_fisica' && other.positive?
-          raise Error, "La línea #{line_id} no conserva un snapshot de otros cargos para limitar una devolución física; ese importe debe ser cero."
-        end
-
         total = base - discount + tax + other
         raise Error, "La línea #{line_id} debe tener un importe neto positivo." unless total.positive?
-        used = allocations.fetch(line_id, {})
         raise Error, "El crédito acumulado excede el importe disponible de la línea #{line_id}." if
-          total + used.fetch(:total, 0.to_d) > original_total
+          total + used.fetch(:total, 0.to_d) > original_total + used.fetch(:cargo_asignado, 0.to_d) + cargo.to_d
         raise Error, "El crédito acumulado excede la base disponible de la línea #{line_id}." if
           base + used.fetch(:base, 0.to_d) > original_base
         raise Error, "El descuento acumulado excede el descuento de la línea #{line_id}." if
@@ -243,11 +245,17 @@ module Contabilidad
         raise Error, "El ITBIS acumulado excede el ITBIS de la línea #{line_id}." if
           tax + used.fetch(:tax, 0.to_d) > original_tax
 
-        commercial_quantity, base_quantity = captured_quantities!(input, nature, source, used, line_id)
         if nature == 'devolucion_fisica'
           original_quantity_base = decimal_snapshot!(source.cantidad_en_unidades, 'cantidad base original')
           returned_quantity_before = used.fetch(:quantity_base, 0.to_d)
           returned_quantity_after = returned_quantity_before + base_quantity
+          if cargo
+            { base: [base, original_base, :return_base], discount: [discount, original_discount, :return_discount],
+              tax: [tax, original_tax, :return_tax] }.each_value do |actual, original, clave|
+              esperado = prorated_amount(original, returned_quantity_after, original_quantity_base) - used.fetch(clave, 0.to_d)
+              raise Error, 'La devolución con cargo capitalizado debe acreditar la proporción comercial histórica exacta.' unless actual == esperado
+            end
+          end
           validate_physical_return_proration!(
             line_id: line_id,
             base: base,
@@ -257,7 +265,7 @@ module Contabilidad
             original_base: original_base,
             original_discount: original_discount,
             original_tax: original_tax,
-            original_total: original_total,
+            original_total: original_total + source.cargo_indirecto_asignado_divisa.to_d,
             returned_quantity_before: returned_quantity_before,
             returned_quantity_after: returned_quantity_after,
             original_quantity_base: original_quantity_base,
@@ -294,6 +302,7 @@ module Contabilidad
           importe_descuento: discount,
           importe_itbis: tax,
           importe_otros: other,
+          cargo_indirecto_origen_divisa_snapshot: cargo,
           importe_total: total,
           divisa_codigo_snapshot: invoice.divisa_codigo_snapshot,
           tasa_factura_snapshot: invoice.tasa_aplicada,
@@ -355,6 +364,7 @@ module Contabilidad
       DetalleNotaCreditoCompra.joins(:nota_credito_compra)
         .where(detalle_factura_id: ids)
         .where.not(notas_credito_compras: { id: disposed })
+        .where.not(notas_credito_compras: { id: ReversionNotaCreditoCompra.select(:nota_credito_compra_id) })
         .group_by(&:detalle_factura_id)
         .transform_values do |rows|
           {
@@ -365,9 +375,31 @@ module Contabilidad
             return_total: rows.sum { |row| row.naturaleza == 'devolucion_fisica' ? row.importe_total.to_d : 0.to_d },
             return_base: rows.sum { |row| row.naturaleza == 'devolucion_fisica' ? row.importe_base.to_d : 0.to_d },
             return_discount: rows.sum { |row| row.naturaleza == 'devolucion_fisica' ? row.importe_descuento.to_d : 0.to_d },
-            return_tax: rows.sum { |row| row.naturaleza == 'devolucion_fisica' ? row.importe_itbis.to_d : 0.to_d }
+            return_tax: rows.sum { |row| row.naturaleza == 'devolucion_fisica' ? row.importe_itbis.to_d : 0.to_d },
+            cargo_asignado: rows.sum { |row| row.cargo_indirecto_origen_divisa_snapshot.to_d }
           }
         end
+    end
+
+    def cargo_devolucion!(invoice:, source:, nature:, recuperado:, cantidad_base:, used:)
+      return nil unless invoice.cargos_indirectos_politica_snapshot == 'capitalizar_prorrateados' && invoice.cargo_indirecto_total_divisa.to_d.positive?
+
+      if source.es_cargo_indirecto?
+        raise Error, 'El crédito directo del servicio capitalizado requiere un ajuste de costo independiente.'
+      end
+      asignado = source.cargo_indirecto_asignado_divisa.to_d
+      raise Error, 'La línea no tiene un cargo capitalizado recuperable.' if asignado.zero? && recuperado.positive?
+      return nil unless asignado.positive?
+      if nature != 'devolucion_fisica'
+        raise Error, 'El crédito del cargo capitalizado requiere una devolución física identificada.' if recuperado.positive?
+        return nil
+      end
+      cantidad_original = decimal_snapshot!(source.cantidad_en_unidades, 'cantidad base original del cargo')
+      raise Error, 'La línea no conserva una cantidad válida para distribuir el cargo.' unless cantidad_original.positive?
+      acumulado = used.fetch(:quantity_base, 0.to_d) + cantidad_base
+      porcion = prorated_amount(asignado, acumulado, cantidad_original) - used.fetch(:cargo_asignado, 0.to_d)
+      raise Error, 'El cargo recuperado supera la porción histórica de esta devolución.' if porcion.negative? || recuperado > porcion
+      porcion
     end
 
     def source_wac_movements(invoice, ids)

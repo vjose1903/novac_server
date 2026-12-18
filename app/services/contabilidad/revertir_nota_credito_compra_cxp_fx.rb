@@ -129,10 +129,24 @@ module Contabilidad
     end
 
     def validar_ultima_actividad!
-      ultima = PartidaCuentaPagarDivisa.where(cabecera_factura_id: @factura.id)
-        .where.not(evento: 'factura').order(created_at: :desc, id: :desc).first
+      movimientos = PartidaCuentaPagarDivisa.where(cabecera_factura_id: @factura.id)
+        .where.not(evento: 'factura').order(:created_at, :id).lock.to_a
+      posteriores = movimientos.drop_while { |movimiento| movimiento.id != @partida_original.id }.drop(1)
+      # Una NC posterior ya compensada no mantiene una dependencia económica activa.
+      compensadas = posteriores.select { |m| m.evento == 'reversa_nota_credito_compra' }
+        .filter_map do |reverso|
+          original = posteriores.find { |m| m.id == reverso.partida_origen_id }
+          reversion = reverso.reversion_nota_credito_compra
+          next unless original&.evento == 'nota_credito_compra' && reversion &&
+            reversion.nota_credito_compra_id == original.nota_credito_compra_id &&
+            reverso.lado == 'credito' && original.lado == 'debito' &&
+            reverso.importe_divisa == original.importe_divisa && reverso.importe_funcional == original.importe_funcional
+
+          [original.id, reverso.id]
+        end.flatten
+      ultima = movimientos.last
       raise Error, 'Hay actividad CxP FX posterior; revierta primero los movimientos dependientes.' unless
-        ultima&.id == @partida_original.id
+        ultima && movimientos.any? { |m| m.id == @partida_original.id } && posteriores.all? { |m| compensadas.include?(m.id) }
     end
 
     def saldo_actual_divisa!

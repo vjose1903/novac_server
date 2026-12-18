@@ -2,7 +2,7 @@ require 'bigdecimal'
 
 class MovimientoInventarioValorizado < ApplicationRecord
   self.table_name = 'movimientos_inventario_valorizados'
-  TIPOS = %w[apertura compra venta ajuste_inicial ajuste_inventario devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
+  TIPOS = %w[apertura compra recepcion_compra venta ajuste_inicial ajuste_inventario devolucion_venta devolucion_compra transferencia_produccion regularizacion_faltante reversa reversa_parcial_regularizacion asignacion_faltante_regularizada].freeze
 
   belongs_to :articulo
   belongs_to :apertura_inventario_detalle, inverse_of: :movimiento_inventario_valorizado, optional: true
@@ -29,6 +29,7 @@ class MovimientoInventarioValorizado < ApplicationRecord
   validate :no_revertirse_a_si_mismo
   validate :validar_identidad_apertura, if: -> { tipo == 'apertura' }
   validate :validar_identidad_compra, if: -> { tipo == 'compra' }
+  validate :validar_identidad_recepcion_compra, if: -> { tipo == 'recepcion_compra' }
   validate :validar_identidad_venta, if: -> { tipo == 'venta' }
   validate :validar_identidad_ajuste_inicial, if: -> { tipo == 'ajuste_inicial' }
   validate :validar_identidad_ajuste_inventario, if: -> { tipo == 'ajuste_inventario' }
@@ -49,6 +50,15 @@ class MovimientoInventarioValorizado < ApplicationRecord
   before_destroy :bloquear_mutacion
 
   private
+
+  def validar_identidad_recepcion_compra
+    detalle = origen_detalle
+    consistente = direccion == 'entrada' && origen.is_a?(RecepcionCompra) && detalle.is_a?(RecepcionCompraDetalle) &&
+      detalle.recepcion_compra_id == origen.id && detalle.articulo_id == articulo_id &&
+      detalle.cantidad_base.to_d == cantidad_base.to_d && detalle.valor_funcional.to_d == valor_funcional.to_d &&
+      detalle.costo_unitario_funcional.to_d == costo_unitario_funcional.to_d && reversa_de_id.nil? && apertura_inventario_detalle_id.nil?
+    errors.add(:base, 'El movimiento WAC debe coincidir con la recepción de compra.') unless consistente
+  end
 
   def validar_identidad_ajuste_inventario
     ajuste = origen
@@ -173,6 +183,9 @@ class MovimientoInventarioValorizado < ApplicationRecord
         detalle_conduce_id: original.origen_detalle_id,
         cantidad_base: cantidad_base
       )
+    fuente_conduce_asignado ||= nota_credito && AsignacionDespachoNotaCredito.fuente_independiente_valida?(
+      detalle: detalle, movimiento: original, articulo_id: articulo_id, cantidad: cantidad_base
+    )
     consistente = direccion == 'entrada' && (fuente_factura || fuente_conduce_asignado) && reversa_de_id.nil? && apertura_inventario_detalle_id.nil?
     return if consistente
 

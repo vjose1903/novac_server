@@ -48,7 +48,7 @@ class AsignacionConduceFactura < ApplicationRecord
       rows = normalized.map do |row|
         dispatch = dispatches_by_id.fetch(row[:detalle_conduce_id])
         if dispatch.cogs_conduce_independiente_snapshot == 'al_facturar' &&
-            !ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+            !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
           raise Error, 'La política al_facturar sigue bloqueada; no se pueden crear asignaciones M:N hasta abrir el gate del ciclo completo.'
         end
         unless Inventario::ConducesIndependientesDisponibles.identidad_coincide?(
@@ -285,7 +285,7 @@ class AsignacionConduceFactura < ApplicationRecord
     case modo_cogs
     when 'sin_contabilidad'
       if detalle_conduce&.cogs_conduce_independiente_snapshot == 'al_facturar' &&
-          !ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+          !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
         errors.add(:base, 'Las asignaciones al_facturar siguen bloqueadas hasta abrir el gate del ciclo completo.')
       end
       unless importe_gl.zero? && cuenta_contable_contrapartida_id.nil? && cuenta_contable_transitoria_id.nil? && cuenta_contable_costo_ventas_id.nil? &&
@@ -303,7 +303,7 @@ class AsignacionConduceFactura < ApplicationRecord
       validar_cuenta_historica(cuenta_contable_inventario, :cuenta_contable_inventario, grupo_esperado: 1) if cuenta_contable_inventario_id.present?
       validar_cuenta_historica(cuenta_contable_costo_ventas, :cuenta_contable_costo_ventas, grupo_esperado: 5)
     when 'al_facturar_directo'
-      if !ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+      if !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
         errors.add(:base, 'Las asignaciones al_facturar siguen bloqueadas hasta abrir el gate del ciclo completo.')
       end
       unless detalle_conduce&.cogs_conduce_independiente_snapshot == 'al_facturar' && detalle_conduce.contabilidad_habilitada_snapshot == false &&
@@ -315,7 +315,7 @@ class AsignacionConduceFactura < ApplicationRecord
       validar_cuenta_historica(cuenta_contable_inventario, :cuenta_contable_inventario, grupo_esperado: 1)
       validar_cuenta_historica(cuenta_contable_costo_ventas, :cuenta_contable_costo_ventas, grupo_esperado: 5)
     when 'al_facturar_diferido'
-      if !ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+      if !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
         errors.add(:base, 'Las asignaciones al_facturar siguen bloqueadas hasta abrir el gate del ciclo completo.')
       end
       unless detalle_conduce&.cogs_conduce_independiente_snapshot == 'al_facturar' && detalle_conduce.contabilidad_habilitada_snapshot == true &&

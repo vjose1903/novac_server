@@ -28,6 +28,18 @@ module Contabilidad
         unless cuenta&.estado && !cuenta.is_control && cuenta.cuenta_control_id.present?
           raise CuentaNoResueltaError, "No se resolvió una cuenta auxiliar activa para la línea #{linea.orden}."
         end
+        if %w[recepcion_compra factura_compra_desde_recepcion].include?(linea.plantilla_asiento_automatico&.key)
+          rol = linea.rol_contable_semantico
+          grupo, origen = case rol
+          when 'inventario' then [1, 'D']
+          when 'mercancia_recibida_no_facturada', 'cuenta_por_pagar' then [2, 'C']
+          end
+          control = cuenta.cuenta_control
+          unless grupo && cuenta.tipo == 'R' && cuenta.origen == origen && cuenta.grupo_cuenta&.estado? &&
+              cuenta.grupo_cuenta.grupo.to_i == grupo && control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La cuenta de recepción no es una auxiliar real activa del grupo correspondiente.'
+          end
+        end
         if linea.plantilla_asiento_automatico&.key == 'descuento_cobro_cliente'
           ajuste = contexto[:ajuste_cobro] || contexto['ajuste_cobro']
           if linea.rol_contable_semantico == 'descuento_financiero'
@@ -173,6 +185,30 @@ module Contabilidad
       end
 
       def resolver_cuenta_origen(linea, contexto)
+        if linea.plantilla_asiento_automatico&.key == 'factura_compra_desde_recepcion'
+          asignacion = contexto[:asignacion_recepcion_compra] || contexto['asignacion_recepcion_compra']
+          detalle = contexto[:origen_detalle] || contexto['origen_detalle']
+          unless linea.selector_key == 'mercancia_recibida_no_facturada' && asignacion.is_a?(AsignacionRecepcionCompra) &&
+              asignacion.persisted? && detalle.is_a?(DetalleFactura) && asignacion.detalle_factura_id == detalle.id
+            raise CuentaNoResueltaError, 'La línea requiere la asignación persistida de la recepción a esta factura.'
+          end
+          origen = asignacion.detalle_asiento_recepcion
+          recepcion_detalle = asignacion.recepcion_compra_detalle
+          posting = ContabilizacionAutomatica.find_by(evento_key: 'recepcion_compra', origen_type: 'RecepcionCompra',
+            origen_id: recepcion_detalle&.recepcion_compra_id, revision: 1, estado: 'procesada')
+          cuenta = CuentaContable.find_by(id: asignacion.cuenta_contable_recepcion_id, estado: true, is_control: false)
+          control = cuenta&.cuenta_control
+          unless posting&.procesada_historicamente? && posting.cabeza_asiento_contable&.estado? && posting.cabeza_asiento_contable&.is_validated? &&
+              origen&.cabeza_asiento_contable_id == posting.cabeza_asiento_contable_id &&
+              origen.rol_contable == 'mercancia_recibida_no_facturada' && origen.origen_detalle_type == 'RecepcionCompraDetalle' &&
+              origen.origen_detalle_id == recepcion_detalle.id && origen.cuenta_contable_auxiliar_id == cuenta&.id &&
+              origen.valor_credito.to_d == asignacion.valor_funcional.to_d && origen.valor_debito.to_d.zero? &&
+              cuenta&.tipo == 'R' && cuenta.origen == 'C' && cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 2 &&
+              control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+            raise CuentaNoResueltaError, 'La recepción no conserva una cuenta transitoria histórica única y válida.'
+          end
+          return [cuenta, nil, origen.cuenta_comun == true]
+        end
         if linea.plantilla_asiento_automatico&.key == 'descuento_cobro_cliente'
           ajuste = contexto[:ajuste_cobro] || contexto['ajuste_cobro']
           factura = contexto[:factura_origen] || contexto['factura_origen']
@@ -443,6 +479,21 @@ module Contabilidad
           return [cuenta, nil, origen.cuenta_comun]
         end
 
+        if linea.selector_key == 'itbis_compras' && linea.ambito == 'documento'
+          posting = ContabilizacionAutomatica.find_by(evento_key: local ? 'factura_compra' : 'factura_compra_credito_extranjera',
+            origen_type: 'CabeceraFactura', origen_id: factura.id, revision: 1, estado: 'procesada')
+          asiento = posting&.cabeza_asiento_contable
+          lineas = asiento&.detalles_asientos_contables&.where(rol_contable: 'itbis_compras')&.to_a || []
+          origen = lineas.first
+          unless posting&.procesada_historicamente? && asiento&.estado? && asiento.is_validated? &&
+              lineas.one? && origen.origen_detalle_id.nil? && origen.valor_debito.to_d.positive? && origen.valor_credito.to_d.zero?
+            raise CuentaNoResueltaError, 'La compra no conserva una cuenta única de ITBIS histórico por documento.'
+          end
+          cuenta = CuentaContable.find_by(id: origen.cuenta_contable_auxiliar_id, estado: true, is_control: false)
+          raise CuentaNoResueltaError, 'La cuenta histórica de ITBIS ya no está activa.' unless cuenta
+          return [cuenta, nil, origen.cuenta_comun]
+        end
+
         detalle_nota = contexto[:origen_detalle] || contexto['origen_detalle']
         unless detalle_nota.is_a?(DetalleNotaCreditoCompra) && detalle_nota.persisted? &&
             detalle_nota.nota_credito_compra_id == nota.id && detalle_nota.detalle_factura&.cabecera_factura_id == factura.id
@@ -674,13 +725,20 @@ module Contabilidad
           raise CuentaNoResueltaError, 'Los pagos de facturas en moneda extranjera requieren su flujo de conversión específico.'
         end
 
+        desde_recepcion = factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+        if desde_recepcion && ReversionFacturaRecepcionCompra.exists?(cabecera_factura_id: factura.id)
+          raise CuentaNoResueltaError, 'La factura desde recepción fue revertida.'
+        end
         contabilizaciones = ContabilizacionAutomatica.where(
-          evento_key: 'factura_compra', origen_type: 'CabeceraFactura', origen_id: factura.id,
+          evento_key: desde_recepcion ? 'factura_compra_desde_recepcion' : 'factura_compra', origen_type: 'CabeceraFactura', origen_id: factura.id,
           revision: 1, estado: 'procesada'
         ).order(revision: :desc).to_a
         contabilizacion = contabilizaciones.first
         asiento = contabilizacion&.cabeza_asiento_contable
         raise CuentaNoResueltaError, "La factura #{factura.id} no conserva una contabilización histórica de CxP." unless asiento&.persisted?
+        if desde_recepcion && !(contabilizacion.procesada_historicamente? && asiento.estado? && asiento.is_validated?)
+          raise CuentaNoResueltaError, 'La factura desde recepción requiere un asiento histórico validado.'
+        end
         lineas = asiento.detalles_asientos_contables.where(rol_contable: 'cuenta_por_pagar').to_a
         unless lineas.one? && lineas.first.valor_credito.present? && lineas.first.valor_debito.blank? &&
             lineas.first.tercero_type == 'Suplidor' && lineas.first.tercero_id.to_s == suplidor.id.to_s &&

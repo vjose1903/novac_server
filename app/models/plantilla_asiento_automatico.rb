@@ -39,6 +39,19 @@ class PlantillaAsientoAutomatico < ApplicationRecord
     roles = lineas.map(&:rol_contable_semantico).compact
     roles_duplicados = contar_roles(roles).select { |_rol, cantidad| cantidad > 1 }.keys
     roles_duplicados.each { |rol| errores << "El rol contable #{rol} aparece en más de una línea de la plantilla." }
+    if %w[recepcion_compra factura_compra_desde_recepcion].include?(key)
+      esperados = key == 'recepcion_compra' ? %w[inventario mercancia_recibida_no_facturada] : %w[mercancia_recibida_no_facturada cuenta_por_pagar]
+      errores << 'Configure exactamente los dos roles requeridos para la recepción de compra.' unless
+        lineas.size == 2 && roles.sort == esperados.sort && lineas.all? { |l| l.error_rol_contable_semantico.nil? }
+      if key == 'recepcion_compra'
+        cuenta = lineas.find { |l| l.rol_contable_semantico == 'mercancia_recibida_no_facturada' }&.cuenta_contable
+        control = cuenta&.cuenta_control
+        errores << 'Seleccione una auxiliar activa de pasivo para mercancía recibida no facturada.' unless
+          cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+            cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 2 && control&.estado? && control.is_control &&
+            control.grupo_cuenta_id == cuenta.grupo_cuenta_id
+      end
+    end
     if key == 'descuento_cobro_cliente'
       reglas = LineaPlantillaAsientoAutomatico::REGLAS_DESCUENTO_COBRO
       errores << 'Configure un débito de descuento financiero y un crédito a CxC histórica.' unless
@@ -274,7 +287,7 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       end
     end
     if key == 'nota_credito_venta'
-      roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar]
+      roles_permitidos = %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar costo_ventas inventario]
       roles_configurados = lineas.map(&:selector_key)
       errores << 'La plantilla de nota de crédito debe incluir ingreso_ventas y cuenta_por_cobrar.' unless
         roles_configurados.count('ingreso_ventas') == 1 && roles_configurados.count('cuenta_por_cobrar') == 1
@@ -284,7 +297,8 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         lineas.any? { |linea| linea.ambito != 'detalle' || linea.selector_tipo != 'cuenta_origen' || linea.importe_key != 'valor_funcional' }
       lados = {
         'ingreso_ventas' => 'debito', 'descuento_ventas' => 'credito',
-        'itbis_ventas' => 'debito', 'cuenta_por_cobrar' => 'credito'
+        'itbis_ventas' => 'debito', 'cuenta_por_cobrar' => 'credito',
+        'costo_ventas' => 'credito', 'inventario' => 'debito'
       }
       errores << 'Cada rol debe estar en su lado inverso: débito de ingresos/ITBIS y crédito de descuentos/CxC.' if
         lineas.any? { |linea| lados[linea.selector_key] != linea.lado }
@@ -292,13 +306,17 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         lineas.any? { |linea| %w[descuento_ventas itbis_ventas].include?(linea.selector_key) && linea.omitir_si_cero != true }
       errores << 'Las líneas de ingreso y CxC son obligatorias y no se pueden omitir por importe cero.' if
         lineas.any? { |linea| %w[ingreso_ventas cuenta_por_cobrar].include?(linea.selector_key) && linea.omitir_si_cero == true }
+      costos = lineas.select { |linea| %w[costo_ventas inventario].include?(linea.selector_key) }
+      errores << 'Configure juntos costo de ventas e inventario para las devoluciones físicas.' unless [0, 2].include?(costos.length)
+      errores << 'Costo de ventas e inventario deben omitirse si no hay devolución física.' if costos.any? { |linea| !linea.omitir_si_cero }
     end
     if %w[nota_credito_compra_fx nota_credito_compra_local].include?(key)
       rol_cxp = key == 'nota_credito_compra_fx' ? 'cuenta_por_pagar_fx' : 'cuenta_por_pagar'
       cxp = lineas.select { |linea| linea.rol_contable_semantico == rol_cxp }
       diferencias = lineas.select { |linea| %w[diferencia_wac_debito diferencia_wac_credito].include?(linea.rol_contable_semantico) }
       componentes = lineas - cxp - diferencias
-      errores << 'La plantilla de NC de compra FX debe tener exactamente una línea de débito a la CxP histórica.' unless
+      cargos, componentes = componentes.partition { |linea| linea.rol_contable_semantico == 'cargo_no_recuperado_compra' }
+      errores << 'La plantilla de NC de compra debe tener exactamente una línea de débito a la CxP histórica.' unless
         cxp.one? && cxp.first.ambito == 'documento' && cxp.first.lado == 'debito' &&
           cxp.first.importe_key == 'total' && cxp.first.selector_tipo == 'cuenta_origen' &&
           cxp.first.selector_key == rol_cxp && !cxp.first.omitir_si_cero
@@ -309,7 +327,8 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         roles.uniq.length != roles.length || (roles - roles_permitidos).any?
       errores << 'Los componentes de la NC deben usar el detalle y cuenta histórica de la factura.' if
         componentes.any? do |linea|
-          linea.ambito != 'detalle' || linea.selector_tipo != 'cuenta_origen' ||
+          ambito_valido = linea.ambito == 'detalle' || (linea.rol_contable_semantico == 'itbis_compras' && linea.ambito == 'documento' && linea.importe_key == 'itbis')
+          !ambito_valido || linea.selector_tipo != 'cuenta_origen' ||
             !%w[valor_funcional wac_devolucion_compra total itbis descuento_valor].include?(linea.importe_key) ||
             linea.cuenta_contable_id.present? || linea.configuracion_entidad_cuenta_id.present?
         end
@@ -320,6 +339,12 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         componentes.any? { |linea| %w[itbis_compras descuento_compras].include?(linea.rol_contable_semantico) && !linea.omitir_si_cero }
       errores << 'Inventario y compras son componentes obligatorios.' if
         componentes.any? { |linea| %w[inventario compras].include?(linea.rol_contable_semantico) && linea.omitir_si_cero }
+      errores << 'El cargo no recuperado requiere un único débito de documento con cuenta fija auxiliar y omisión si es cero.' if
+        cargos.length > 1 || cargos.any? do |linea|
+          linea.ambito != 'documento' || linea.selector_tipo != 'cuenta_fija' ||
+            linea.importe_key != 'cargo_no_recuperado_compra' || linea.lado != 'debito' ||
+            !linea.omitir_si_cero || linea.cuenta_contable_id.blank? || linea.configuracion_entidad_cuenta_id.present?
+        end
       roles_diferencia = diferencias.map(&:rol_contable_semantico)
       errores << 'Configure débito y crédito para la diferencia WAC, o elimine ambos roles.' if
         roles_diferencia.uniq.length != roles_diferencia.length ||
@@ -521,7 +546,9 @@ class PlantillaAsientoAutomatico < ApplicationRecord
         'ingreso_ventas' => 'debito',
         'descuento_ventas' => 'credito',
         'itbis_ventas' => 'debito',
-        'cuenta_por_cobrar' => 'credito'
+        'cuenta_por_cobrar' => 'credito',
+        'costo_ventas' => 'credito',
+        'inventario' => 'debito'
       }.each do |rol, lado|
         next unless roles.include?(rol)
         next if lineas.any? { |linea| linea.rol_contable_semantico == rol && linea.lado == lado }

@@ -183,7 +183,7 @@ module Contabilidad
           raise ReglaIncompletaError, ['El modo de asignación al_facturar no coincide con el snapshot del despacho.']
         end
         return true unless usa_al_facturar
-        return true if ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+        return true if ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
 
         raise ReglaIncompletaError, ['El posting al_facturar permanece bloqueado hasta completar y habilitar el ciclo de factura, nota de crédito y reversas.']
       end

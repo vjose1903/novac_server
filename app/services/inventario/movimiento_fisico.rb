@@ -207,6 +207,22 @@ module Inventario
 
     def self.validar_entrada_post_apertura!(articulo:, movimiento:, operador:, origen:, detalle_origen:, evento:, reversa_de:, fecha_movimiento:,
       reversion_parcial: nil, asignacion_nc: nil)
+      if evento == 'recepcion_compra' || evento == 'recepcion_compra_reversa'
+        detalle = detalle_origen
+        original_wac = if origen.is_a?(RecepcionCompra) && detalle.is_a?(RecepcionCompraDetalle)
+          MovimientoInventarioValorizado.find_by(origen: origen, origen_detalle: detalle, tipo: 'recepcion_compra', articulo: articulo)
+        end
+        consistente = origen.is_a?(RecepcionCompra) && detalle.is_a?(RecepcionCompraDetalle) &&
+          detalle.recepcion_compra_id == origen.id && detalle.articulo_id == articulo.id &&
+          detalle.cantidad_base.to_d == movimiento['cantidad_en_unidades'].to_d &&
+          (evento == 'recepcion_compra' ? (operador == '+' && reversa_de.nil? && original_wac.present? && original_wac.reverso.blank?) :
+            (operador == '-' && ReversionRecepcionCompra.exists?(recepcion_compra_id: origen.id) && reversa_de&.evento == 'recepcion_compra' &&
+              reversa_de.origen == origen && reversa_de.origen_detalle == detalle && reversa_de.articulo_id == articulo.id &&
+              reversa_de.cantidad_en_unidades.to_d == detalle.cantidad_base.to_d && original_wac&.reverso.present? &&
+              fecha_movimiento.to_date >= reversa_de.fecha_efectiva.to_date))
+        raise Error, 'El movimiento físico no coincide con la recepción valorizada o su reversa.' unless consistente
+        return
+      end
       apertura = AperturaInventario.find_by(estado: 'aprobada')
       return unless apertura&.aprobada_at && articulo.created_at && articulo.created_at > apertura.aprobada_at
 

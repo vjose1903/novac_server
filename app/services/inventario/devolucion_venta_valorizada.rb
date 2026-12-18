@@ -389,7 +389,9 @@ module Inventario
     end
 
     def parsear_fecha(value)
-      value.is_a?(Date) ? value : Date.iso8601(value.to_s)
+      return value.to_date if value.is_a?(Date) || value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone)
+
+      Date.iso8601(value.to_s)
     rescue ArgumentError, TypeError, Date::Error
       raise Error, 'La fecha efectiva de la devolución no es válida.'
     end

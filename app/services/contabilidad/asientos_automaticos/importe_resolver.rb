@@ -2,7 +2,7 @@ module Contabilidad
   module AsientosAutomaticos
     class ImporteResolver
       FUENTES_DIRECTAS = %w[total itbis descuento_valor valor_funcional valor_funcional_origen_fx wac_devolucion_compra valor_funcional_recibido valor_funcional_cxc_liberado valor_funcional_cxp_liberado valor_funcional_pagado ganancia_perdida_realizada ganancia_revaluacion_fx perdida_revaluacion_fx monto_pago deposito mora wac_producto_terminado wac_ingrediente sobrante_caja faltante_caja monto_efectivo monto_transferencia].freeze
-      FUENTES_DOCUMENTO = %w[neto_tarjeta comision_tarjeta bruto_tarjeta monto_anticipo monto_retencion monto_descuento_cobro].freeze
+      FUENTES_DOCUMENTO = %w[neto_tarjeta comision_tarjeta bruto_tarjeta monto_anticipo monto_retencion monto_descuento_cobro cargo_no_recuperado_compra].freeze
       FUENTES_DERIVADAS = %w[base_neta base_bruta].freeze
       FUENTES_VALIDAS = LineaPlantillaAsientoAutomatico::FUENTES_IMPORTE_VALIDAS
 

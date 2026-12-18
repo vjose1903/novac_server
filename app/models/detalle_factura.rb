@@ -12,6 +12,7 @@ class DetalleFactura < ApplicationRecord
   has_one :detalles_facturas_notas
   has_many :asignaciones_despachos_independientes, class_name: 'AsignacionConduceFactura',
     dependent: :restrict_with_error, inverse_of: :detalle_factura
+  has_one :asignacion_recepcion_compra, dependent: :restrict_with_error
 
   def proteger_snapshot_monetario_fx
     return unless total_funcional_decimal_in_database.present?
@@ -167,6 +168,9 @@ class DetalleFactura < ApplicationRecord
     # de guardar todas las líneas, dentro de la misma transacción de factura.
     asignaciones_conduces = params[:asignaciones_conduces] || params['asignaciones_conduces']
     return Response.new if asignaciones_conduces.is_a?(Array) && asignaciones_conduces.any?
+    # La recepción aprobada ya generó la entrada física y WAC. El vínculo se
+    # valida y sella al completar las líneas, antes de publicar la factura.
+    return Response.new if params[:recepcion_compra_detalle_id].present? || params['recepcion_compra_detalle_id'].present?
 
     operador = cabecera["pre_factura"].present? ? "+" : operador_inventario(cabecera)
     movimiento_key = nil

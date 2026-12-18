@@ -102,7 +102,7 @@ module Inventario
       policy = detalle_conduce&.cogs_conduce_independiente_snapshot
       return false unless ConfiguracionInventarioCosteo::COGS_CONDUCE_INDEPENDIENTE.include?(policy)
       return false unless [true, false].include?(detalle_conduce.contabilidad_habilitada_snapshot)
-      return false if policy == 'al_facturar' && !ConfiguracionInventarioCosteo::AL_FACTURAR_CONDUCE_INDEPENDIENTE_HABILITADO
+      return false if policy == 'al_facturar' && !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
 
       true
     end

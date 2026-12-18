@@ -28,8 +28,8 @@ module Inventario
       ],
       compras_retroactivas: [
         { value: 'bloquear_si_hay_movimientos_posteriores', label: 'Bloquear si hay movimientos posteriores', example: 'Una compra con fecha anterior se rechaza si ya hay salidas después de esa fecha.' },
-        { value: 'reprocesar_ledger', label: 'Reprocesar el ledger desde la fecha afectada', example: 'El sistema recalcula los costos de movimientos posteriores a la compra retroactiva.' },
-        { value: 'ajuste_periodo_abierto', label: 'Registrar ajuste en el período abierto', example: 'No se alteran movimientos históricos; la diferencia se registra en el primer período abierto.' }
+        { value: 'reprocesar_ledger', label: 'Reprocesar el ledger desde la fecha afectada · pendiente', example: 'Requiere recalcular los costos posteriores y emitir correcciones compensatorias; todavía no está habilitado.', disabled: true },
+        { value: 'ajuste_periodo_abierto', label: 'Registrar ajuste en el período abierto · pendiente', example: 'Requiere calcular y aprobar la diferencia en el primer período abierto; todavía no está habilitado.', disabled: true }
       ],
       inventario_negativo: [
         { value: 'bloquear', label: 'Bloquear el movimiento', example: 'Una venta que supere las existencias disponibles no se registra.' },
@@ -127,14 +127,19 @@ module Inventario
           next unless atributos.key?(campo)
 
           valor = atributos[campo]
+          if campo == :compras_retroactivas && %w[reprocesar_ledger ajuste_periodo_abierto].include?(valor) &&
+              configuracion.public_send(campo) != valor
+            raise Error, 'El reproceso de costos retroactivos y el ajuste de período abierto todavía no están disponibles.'
+          end
           if campo == :inventario_negativo &&
               (valor == 'permitir_con_ultimo_costo' ||
                (valor == 'permitir_costo_provisional_cero' && !PoliticaFaltantes::HABILITADA)) &&
               configuracion.public_send(campo) != valor
             raise Error, 'Esta política de inventario negativo todavía no está disponible para uso operativo.'
           end
-          if campo == :cogs_conduce_independiente && valor == 'al_facturar'
-            raise Error, 'La política al_facturar aún no está habilitada: falta integrar la factura normal, las notas de crédito y sus reversas con snapshots históricos.'
+          if campo == :cogs_conduce_independiente && valor == 'al_facturar' &&
+              !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
+            raise Error, 'La política al_facturar para conduces independientes no está habilitada para uso operativo.'
           end
           unless valor.nil? || OPCIONES.fetch(campo).any? { |opcion| opcion[:value] == valor }
             raise Error, "La política #{campo} no tiene un valor permitido."
@@ -168,7 +173,9 @@ module Inventario
         faltantes << 'Debe escoger qué hacer con faltantes pendientes al cerrar un período.' if configuracion.tratamiento_faltantes_cierre.blank?
       end
       faltantes << 'Las compras nuevas valorizan bienes y distribuyen cargos de servicios marcados por valor, cantidad base o asignación manual según la política histórica. Requieren apertura aprobada y cuentas de compra configuradas.'
-      faltantes << 'Las notas de compras con cargos capitalizados requieren una política explícita de compensación del cargo y permanecen bloqueadas.'
+      if %w[reprocesar_ledger ajuste_periodo_abierto].include?(configuracion&.compras_retroactivas)
+        faltantes << 'La política retroactiva guardada todavía no está disponible. Los movimientos anteriores a la última valoración se bloquean.'
+      end
       faltantes << 'La edición y el reproceso retroactivo de compras valorizadas siguen bloqueados. Las notas y reversas admiten solo los casos con evidencia histórica verificable.'
       faltantes << (PoliticaFaltantes::HABILITADA ?
         'El costo provisional cero solo aplica a ventas normales a crédito, sin pagos, conduces ni emisión electrónica, con saldos físico y WAC conciliados.' :
@@ -181,7 +188,7 @@ module Inventario
       end
       faltantes << 'La política de ITBIS se aplica de forma uniforme a cada factura; las facturas que mezclen importes recuperables y no recuperables requieren clasificación por línea.'
       faltantes << 'El tratamiento del ITBIS solo se exige al registrar una compra inventariable con ITBIS positivo. Si todas sus líneas inventariables tienen ITBIS en cero, puede dejar esta opción sin configurar.'
-      faltantes << 'La bandera maestra calcular_itbis se guarda en Firebase y Rails no puede verificarla; la aplicación actual usa el ITBIS enviado por línea. La validación contra esa bandera y la clasificación fiscal por línea siguen pendientes.'
+      faltantes << 'Con contabilidad activa, el ITBIS positivo de una factura requiere un régimen fiscal vigente que indique Usa ITBIS. La clasificación de recuperabilidad por línea sigue pendiente.'
       faltantes << 'Debe escoger el momento de descontar existencias para evitar descontar dos veces una factura adelantada y su conduce vinculado.' if configuracion.nil? || configuracion.evento_salida_factura_adelantada.blank?
       if configuracion&.existencia_inicial_articulo == 'compra_inicial'
         faltantes << 'La política Compra inicial permite que la primera factura de compra cree el saldo WAC cero del artículo posterior a la apertura cuando el historial y la existencia física coinciden.'
@@ -191,7 +198,7 @@ module Inventario
         faltantes << 'Debe definir cómo registrar la existencia inicial positiva de artículos posteriores a la apertura.'
       end
       faltantes << 'Si una compra inicial se revierte y el saldo queda en cero, reiniciarlo requiere seleccionar la política Compra inicial. Registre los artículos con existencia cero.'
-      faltantes << 'Las ventas normales, facturas adelantadas con salida al facturar, devoluciones de venta y conduces independientes al_conducir valorizan el costo con promedio móvil con límites documentados. El modo al_facturar independiente sigue bloqueado; devoluciones de compra y ajustes posteriores requieren sus propios flujos valorizados.'
+      faltantes << 'Las ventas y devoluciones valorizan el costo con promedio móvil dentro de los límites de cada flujo. La política al_facturar de conduces independientes requiere habilitación operativa del circuito.'
       faltantes
     end
 
@@ -227,11 +234,11 @@ module Inventario
         costo_ventas_factura_adelantada_al_conducir_habilitado: self.class.costo_ventas_factura_adelantada_al_conducir_habilitado?,
         salida_valorizada_conduce_independiente_habilitada: true,
         salida_valorizada_conduce_independiente_al_conducir_habilitada: true,
-        salida_valorizada_conduce_independiente_al_facturar_habilitada: false,
+        salida_valorizada_conduce_independiente_al_facturar_habilitada: ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?,
         cogs_conduce_independiente_habilitado: true,
-        cogs_conduce_independiente_estado: 'parcial',
+        cogs_conduce_independiente_estado: ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado? ? 'habilitado' : 'parcial',
         cogs_conduce_independiente_al_conducir_habilitado: true,
-        cogs_conduce_independiente_al_facturar_habilitado: false,
+        cogs_conduce_independiente_al_facturar_habilitado: ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?,
         compras_nuevas_valorizadas: true,
         correccion_y_reproceso_compras_habilitados: false,
         cargos_indirectos_prorrateados_habilitados: true,
@@ -240,7 +247,7 @@ module Inventario
         existencia_inicial_articulo: true,
         compra_inicial_articulo_habilitada: compra_inicial_habilitada,
         ajuste_inicial_aprobado_habilitado: true,
-        calcular_itbis_frontend_only: true,
+        calcular_itbis_frontend_only: false,
         enforcement_itbis_linea_pendiente: true,
         politicas_capturadas_sin_aplicar: true,
         movimientos_fisicos_centralizados: false,
@@ -254,7 +261,7 @@ module Inventario
           cogs_factura_adelantada_al_facturar: true,
           cogs_conduce_independiente: true,
           cogs_conduce_independiente_al_conducir: true,
-          cogs_conduce_independiente_al_facturar: false,
+          cogs_conduce_independiente_al_facturar: ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?,
           ledger_compras: true,
           edicion_y_reversa_compras: false,
           devoluciones_venta: true,
@@ -270,7 +277,7 @@ module Inventario
           reversa_compra_con_faltantes: PoliticaFaltantes::HABILITADA,
           promedio_ponderado_movil: false
         },
-        motivo: 'Los conduces independientes al_conducir y la asignación a facturas a crédito conservan la evidencia histórica y evitan duplicar costo. Las compras nuevas admiten bienes, servicios y cargos indirectos con reparto según la política. Las notas de compras con cargos capitalizados, el reproceso retroactivo y el modo independiente al_facturar permanecen bloqueados hasta completar su compensación segura. Consulte los límites de cada flujo antes de activarlo.'
+        motivo: 'Los conduces independientes y las asignaciones a facturas a crédito conservan la evidencia histórica y evitan duplicar costo. Las compras nuevas admiten bienes, servicios y cargos indirectos; las notas físicas con cargos capitalizados requieren evidencia y compensación explícita. El reproceso retroactivo sigue bloqueado. La política independiente al_facturar depende de la habilitación operativa.'
       }
     end
 

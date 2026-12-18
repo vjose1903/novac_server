@@ -110,6 +110,8 @@ ACCION_DESTROY = [{ nombre:'eliminar', mostrar_front: true, descripcion: 'destro
 
 
 G_PERMISOS = [
+  { nombre: 'recepciones de compra', mostrar_front: true, descripcion: 'recepciones_compra', controlador: 'RecepcionesCompras',
+    acciones: [READ_ALL_ACTION, CREATE_ACTION, { nombre: 'reversar recepción de compra', mostrar_front: true, descripcion: 'reverse', metodo: 'reverse' }] },
   { nombre: 'articulos',                     mostrar_front: true,     descripcion: 'articulo',                          controlador: 'Articulos',                      acciones: [*ACCIONES_COMUNES, *ACCION_DESTROY, {nombre:'ver inventario',mostrar_front: true, descripcion: 'get_stock', metodo: 'getStock'}, {nombre:'buscar filtrados',mostrar_front: true, descripcion: 'get_filtrados', metodo: 'getArticulosFiltrados'}, {nombre:'verificar si excede',mostrar_front: true, descripcion: 'check_excede',metodo: 'checkIfExcede'}, {nombre:'ver formulas',mostrar_front: true, descripcion: 'read_formula',metodo: nil}, {nombre:'editar formular',mostrar_front: true, descripcion: 'update_formula', metodo: nil} ]},
   { nombre: 'conduces',                      mostrar_front: true,     descripcion: 'conduce',                           controlador: 'CabeceraConduces',               acciones: [*ACCIONES_COMUNES, *ACCION_DESTROY ]},
   { nombre: 'despachos independientes para facturar', mostrar_front: false, descripcion: 'asignacion_conduce_factura', controlador: 'CabeceraConduces', acciones: [{ nombre: 'consultar disponibles', mostrar_front: false, descripcion: 'get_disponibles', metodo: 'getDisponiblesParaFacturar' }]},

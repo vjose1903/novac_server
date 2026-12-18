@@ -55,7 +55,12 @@ module Contabilidad
           PagoFacturaDetalle.where(cabecera_factura_id: factura.id, is_ultimo: true).update_all(is_ultimo: false)
           registro.pago_factura_detalles.create!(cabecera_factura: factura, deposito: monto.to_f,
             balance_anterior_factura: anterior.to_f, balance_factura: nuevo.to_f, is_ultimo: true)
-          factura.update!(balance: nuevo.to_f, pagada: nuevo.zero?, fecha_completada: nuevo.zero? ? @fecha : nil)
+          saldo = { balance: nuevo.to_f, pagada: nuevo.zero?, fecha_completada: nuevo.zero? ? @fecha : nil }
+          if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+            factura.actualizar_saldo_desde_recepcion!(saldo)
+          else
+            factura.update!(saldo)
+          end
         end
         registro.metodos_de_pago.create!(forma_pago: 'Efectivo', monto: @efectivo.to_f)
         registro.metodos_de_pago.create!(forma_pago: 'Transferencia', monto: @transferencia.to_f)

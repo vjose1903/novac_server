@@ -23,7 +23,8 @@ class CabeceraFactura < ApplicationRecord
   has_many :detalle_recibos,  dependent: :destroy
   has_many :aplicaciones_recibo_divisas, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
   has_many :partidas_cuentas_pagar_divisas, class_name: 'PartidaCuentaPagarDivisa', dependent: :restrict_with_error
-  has_many :notas_credito_compras, dependent: :restrict_with_error
+  has_many :notas_credito_compras, class_name: 'NotaCreditoCompra', dependent: :restrict_with_error
+  has_one :reversion_factura_recepcion_compra, class_name: 'ReversionFacturaRecepcionCompra', dependent: :restrict_with_error
   has_many :aplicaciones_pago_factura_divisas, class_name: 'AplicacionPagoFacturaDivisa', dependent: :restrict_with_error
   has_many :pago_factura_detalles, dependent: :destroy
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
@@ -66,6 +67,8 @@ class CabeceraFactura < ApplicationRecord
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_partida_cxp_fx
   before_destroy :proteger_borrado_partida_cxp_fx
+  before_update :proteger_factura_recepcion_compra
+  before_destroy -> { proteger_factura_recepcion_compra(true) }
   before_create :proteger_creacion_apertura_auxiliar
   before_update :proteger_apertura_auxiliar
   before_destroy :proteger_apertura_auxiliar
@@ -135,6 +138,40 @@ class CabeceraFactura < ApplicationRecord
   end
 
   # ===================================================================================================================================================
+
+  private
+
+  def proteger_factura_recepcion_compra(destruyendo = false)
+    return unless persisted? && AsignacionRecepcionCompra.exists?(detalle_factura_id: detalle_facturas.select(:id))
+    return if @revirtiendo_factura_recepcion &&
+      (changes_to_save.keys - %w[estado balance pagada fecha_completada updated_at]).empty?
+    return if !destruyendo && changes_to_save.empty?
+
+    errors.add(:base, 'La factura conserva una recepción valorizada; utilice su reversa contable.')
+    throw(:abort)
+  end
+
+  public
+
+  def revertir_factura_desde_recepcion!(reversion)
+    raise ArgumentError, 'La reversa debe estar vinculada a esta factura.' unless reversion.cabecera_factura_id == id &&
+      self.class.connection.transaction_open?
+    @revirtiendo_factura_recepcion = true
+    update!(estado: false, balance: 0, pagada: true, fecha_completada: reversion.fecha_efectiva)
+  ensure
+    @revirtiendo_factura_recepcion = false
+  end
+
+  # Solo los servicios de pago y reversa que publican la CxP histórica pueden
+  # modificar el saldo operativo de una factura enlazada a recepción.
+  def actualizar_saldo_desde_recepcion!(atributos)
+    raise ArgumentError, 'Se requiere una factura de recepción en transacción.' unless self.class.connection.transaction_open? &&
+      detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+    @revirtiendo_factura_recepcion = true
+    update!(atributos.slice(:balance, :pagada, :fecha_completada))
+  ensure
+    @revirtiendo_factura_recepcion = false
+  end
 
   private
 
@@ -482,6 +519,12 @@ class CabeceraFactura < ApplicationRecord
   
 
   def self.validar_y_crear_factura(params, is_save, idempotency_key: nil, configuracion_costeo_snapshot: nil)
+    detalles_recepcion = Array(obtener_parametro(params, :detalle_facturas))
+    if detalles_recepcion.any? { |d| obtener_parametro(d, :recepcion_compra_detalle_id).present? }
+      unless RecepcionCompra.habilitada? && obtener_parametro(params, :tipo).to_s.casecmp('compra').zero?
+        return set_error_response(Response.new, 'La facturación desde recepción está cerrada o no corresponde a una compra.')
+      end
+    end
     mensaje_bloqueo_fx = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(params: params)
     return set_error_response(Response.new, mensaje_bloqueo_fx) if mensaje_bloqueo_fx
 
@@ -510,6 +553,8 @@ class CabeceraFactura < ApplicationRecord
     return set_error_response(Response.new, "El número de factura ya existe.") if factura_existente?(params, data_secuencias)
 
     cabecera_factura = build_cabecera_factura(params, data_secuencias)
+    error_fiscal = error_politica_itbis_fiscal(cabecera_factura.tipo, cabecera_factura.fecha_equivalente, params)
+    return set_error_response(Response.new, error_fiscal) if error_fiscal
     cabecera_factura.inventario_costeo_configuracion_snapshot = configuracion_costeo_snapshot
     if cabecera_factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
       begin
@@ -596,7 +641,8 @@ class CabeceraFactura < ApplicationRecord
 
     begin
       persistir_asignaciones_conduces_factura!(cabecera_factura, params)
-    rescue AsignacionConduceFactura::Error => error
+      Inventario::RecepcionesCompra.new.vincular_factura!(cabecera_factura, Array(obtener_parametro(params, :detalle_facturas)))
+    rescue AsignacionConduceFactura::Error, Inventario::RecepcionesCompra::Error => error
       return set_error_response(Response.new, error.message)
     end
 
@@ -618,6 +664,7 @@ class CabeceraFactura < ApplicationRecord
       end
       mensajes
     rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
+      Inventario::RecepcionesCompra::Error,
       Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
       Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
       Contabilidad::AsientosAutomaticos::PeriodoCerradoError,
@@ -698,6 +745,17 @@ class CabeceraFactura < ApplicationRecord
     end
 
     errores.empty? ? Response.new : set_error_response(Response.new, errores)
+  end
+
+  private_class_method def self.error_politica_itbis_fiscal(tipo, fecha, params)
+    return unless system_has_contabilidad == true && %w[compra venta].include?(tipo.to_s.downcase)
+    return unless importe_decimal(obtener_parametro(params, :itbis), 'ITBIS', []).to_d.positive?
+
+    return 'La factura requiere una fecha válida para consultar el régimen fiscal.' unless fecha.respond_to?(:to_date)
+    config = ConfiguracionFiscal.vigente(fecha.to_date)
+    return 'Configure el régimen fiscal vigente antes de registrar ITBIS.' unless config
+    return 'La configuración fiscal de la empresa indica que no usa ITBIS.' unless config.usa_itbis?
+    nil
   end
 
   private_class_method def self.obtener_parametro(hash, key)
@@ -1156,6 +1214,11 @@ class CabeceraFactura < ApplicationRecord
   private_class_method def self.contabilizar_compra_si_aplica!(factura)
     return [] unless system_has_contabilidad == true
     return [] unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+
+    if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+      Inventario::RecepcionesCompra.new.contabilizar_factura!(factura)
+      return ["Factura de compra ##{factura.id} contabilizada desde la recepción."]
+    end
 
     mensajes = []
     credito = factura.condicion.to_s.downcase == 'crédito'
@@ -2000,6 +2063,8 @@ class CabeceraFactura < ApplicationRecord
         factura_nueva      = params
 
         factura_original   = CabeceraFactura.find_by_id(params[:id])
+        error_fiscal = error_politica_itbis_fiscal(factura_original&.tipo, factura_original&.fecha_equivalente, params)
+        return set_error_response(Response.new, error_fiscal) if error_fiscal
         mensaje_bloqueo_fx = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(
           params: factura_nueva,
           factura_actual: factura_original
@@ -2711,6 +2776,11 @@ class CabeceraFactura < ApplicationRecord
         res.set_status(HTTP_STATUS_CODE[:conflict])
         raise ActiveRecord::Rollback
       end
+      if factura_a_pagar.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+        res.add_msg('Esta factura requiere un pago contable con CxP histórica desde recepción.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback
+      end
       if factura_a_pagar.es_apertura_auxiliar?
         monto = BigDecimal(recibo['deposito'].to_s).round(6)
         newBalance = factura_a_pagar.balance.to_d.round(6) - monto
@@ -2770,6 +2840,9 @@ class CabeceraFactura < ApplicationRecord
         factura = CabeceraFactura.lock.find_by(id: factura_id)
         raise Inventario::CompraValorizada::Error, 'No se encontró la factura solicitada.' unless factura
         raise Inventario::CompraValorizada::Error, 'Esta acción idempotente solo está habilitada para facturas de compra.' unless factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+        if factura.detalle_facturas.joins(:asignacion_recepcion_compra).exists?
+          raise Inventario::CompraValorizada::Error, 'La factura proviene de recepción. Use la reversa contable específica.'
+        end
 
         if MovimientoInventarioValorizado.exists?(origen_type: 'CabeceraFactura', origen_id: factura.id)
           key_token = Digest::SHA256.hexdigest(idempotency_key)[0, 24]

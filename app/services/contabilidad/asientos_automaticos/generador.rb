@@ -68,12 +68,25 @@ module Contabilidad
             validar_aplicaciones_persistidas!(contexto, origen_type, origen_id)
           end
         elsif requiere_detalles || es_factura
-          detalles_persistidos = if es_detalle_conduce_cogs
+          detalles_persistidos = if evento_key.to_s == 'recepcion_compra'
+            validar_detalles_recepcion_compra!(contexto, origen_type, origen_id)
+          elsif es_detalle_conduce_cogs
             [validar_detalle_conduce_persistido!(contexto, origen_id, evento_key: evento_key)]
           else
             validar_detalles_persistidos!(contexto, origen_type, origen_id)
           end
           elegibles = detalles_persistidos.select { |detalle| detalle_contabilizable?(detalle) }
+          if evento_key.to_s == 'factura_compra_desde_recepcion'
+            factura = CabeceraFactura.find_by(id: origen_id) if es_factura
+            asignaciones = detalles_persistidos.map(&:asignacion_recepcion_compra)
+            unless factura&.persisted? && factura.tipo.to_s.casecmp('compra').zero? &&
+                asignaciones.all? { |a| a&.persisted? && a.valor_funcional.to_d.positive? &&
+                  a.recepcion_compra_detalle&.articulo_id == a.detalle_factura.articulo_id } &&
+                asignaciones.sum { |a| a.valor_funcional.to_d }.round(6) == factura.total_factura.to_d.round(6) &&
+                value(importes, :total).to_d.round(6) == factura.total_factura.to_d.round(6)
+              raise ReglaIncompletaError, ['La factura no coincide con las asignaciones valorizadas de recepción.']
+            end
+          end
           if elegibles.empty?
             raise ReglaIncompletaError, ['La factura solo contiene líneas devueltas no defectuosas; el reverso debe registrarse mediante su flujo de nota de crédito.']
           end
@@ -171,19 +184,36 @@ module Contabilidad
           Inventario::DistribucionAsientoCompra.new(factura: factura_compra, detalles: detalles_contexto,
             lineas: lineas, evento: evento_key).tap(&:validar!)
         end
+        distribucion_nota_compra = if %w[nota_credito_compra_local nota_credito_compra_fx].include?(evento_key.to_s)
+          nota = value(contexto, :nota_credito_compra)
+          factura = value(contexto, :factura_origen)
+          unless nota.is_a?(NotaCreditoCompra) && nota.persisted? && factura.is_a?(CabeceraFactura) &&
+              factura.persisted? && nota.cabecera_factura_id == factura.id && origen_type.to_s == 'NotaCreditoCompra' &&
+              origen_id.to_s == nota.id.to_s
+            raise ReglaIncompletaError, ['La nota requiere una factura de origen persistida y vinculada.']
+          end
+          Inventario::DistribucionAsientoNotaCompra.new(nota: nota, factura: factura, detalles: detalles_contexto,
+            lineas: lineas, evento: evento_key, importes_por_detalle: importes_por_detalle).tap(&:validar!)
+        end
         propuesta_lineas = lineas.flat_map do |linea|
           next [] if distribucion_compra&.omitir_documento?(linea)
+          next [] if distribucion_nota_compra&.omitir_documento?(linea)
           case ambito(linea)
           when 'detalle'
             detalles_contexto.map do |detalle|
               next if distribucion_compra && !distribucion_compra.incluir?(linea, detalle)
+              next if distribucion_nota_compra && !distribucion_nota_compra.incluir?(linea, detalle)
               articulo = detalle.articulo
               valores_detalle = valor_importes_detalle(importes_por_detalle, detalle)
               valores_detalle = distribucion_compra.importes_para(linea, detalle, valores_detalle) if distribucion_compra
+              valores_detalle = distribucion_nota_compra.importes_para(linea, detalle, valores_detalle) if distribucion_nota_compra
               monto = resolver_importe!(linea, importes, detalle, conversion_factor, valores_detalle)
               next if omitir_linea?(linea, monto)
 
               contexto_linea = contexto.merge(entidad: articulo, origen_detalle: detalle)
+              if evento_key.to_s == 'factura_compra_desde_recepcion'
+                contexto_linea = contexto_linea.merge(asignacion_recepcion_compra: detalle.asignacion_recepcion_compra)
+              end
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           when 'pago'
@@ -250,7 +280,9 @@ module Contabilidad
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           else
-            monto = resolver_importe!(linea, importes, nil, conversion_factor)
+            importe_documento = distribucion_nota_compra&.importe_documento(linea)
+            importes_linea = importe_documento.nil? ? importes : { itbis: importe_documento }
+            monto = resolver_importe!(linea, importes_linea, nil, conversion_factor)
             next [] if omitir_linea?(linea, monto)
 
             [crear_linea_propuesta(linea, monto, contexto, origen_type, origen_id, evento_key)]
@@ -289,6 +321,22 @@ module Contabilidad
         raise ArgumentError, 'evento_key es obligatorio.' if evento_key.blank?
         raise ArgumentError, 'origen_type y origen_id son obligatorios para la idempotencia.' if origen_type.blank? || origen_id.blank?
         IdentidadEvento.revision_entero!(revision)
+      end
+
+      def validar_detalles_recepcion_compra!(contexto, origen_type, origen_id)
+        recepcion = value(contexto, :recepcion_compra)
+        unless origen_type.to_s == 'RecepcionCompra' && recepcion.is_a?(RecepcionCompra) &&
+            recepcion.persisted? && recepcion.id.to_s == origen_id.to_s
+          raise ReglaIncompletaError, ['La recepción requiere un origen persistido y coincidente.']
+        end
+        detalles = recepcion.detalles.includes(:articulo).order(:id).to_a
+        unless detalles.any? && detalles.all? { |d| d.persisted? && !d.has_changes_to_save? && d.articulo&.persisted? && d.valor_funcional.to_d.positive? }
+          raise ReglaIncompletaError, ['La recepción no conserva sus detalles valorizados.']
+        end
+        if contexto_detalles_proporcionado?(contexto) && Array(value(contexto, :detalles)).map(&:id).sort != detalles.map(&:id).sort
+          raise ReglaIncompletaError, ['Los detalles deben coincidir con la recepción completa.']
+        end
+        detalles
       end
 
       def condicion_credito?(condicion)
@@ -331,7 +379,7 @@ module Contabilidad
           omitir_si_cero: value(linea, :omitir_si_cero) == true
         )
         importe_ya_funcional = fuente.start_with?('valor_funcional') ||
-          %w[wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito].include?(fuente)
+          %w[wac_devolucion_compra diferencia_wac_debito diferencia_wac_credito cargo_no_recuperado_compra].include?(fuente)
         monto *= importe_ya_funcional ? BigDecimal('1') : conversion_factor
         if monto.zero? && value(linea, :omitir_si_cero) == true
           return BigDecimal('0')
