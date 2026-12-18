@@ -109,6 +109,19 @@ class PilotoContableIntegralTest < ActiveSupport::TestCase
       qa_check(r.status_valid,"local payment #{r.get_msgs.to_a.inspect}")
       qa_check(cxp.reload.saldo[:divisa]==90,'local CxP 90')
 
+      # Conciliación documental por cuenta histórica, antes de revaluar o cerrar.
+      esperados = [60, 200, 90, 180]
+      a.documentos_auxiliares.order(:apertura_contable_linea_id).each_with_index do |documento, i|
+        cuenta = documento.apertura_contable_linea.detalle_asiento_contable.cuenta_contable_auxiliar_id
+        lineas_mayor = DetalleAsientoContable.joins(:cabeza_asiento_contable).where(
+          cuenta_contable_auxiliar_id: cuenta, cabezas_asientos_contables: { estado: true, is_validated: true })
+          .where('cabezas_asientos_contables.fecha_equivalente <= ?', Date.new(2026, 1, 31))
+        neto = lineas_mayor.sum(:valor_debito_decimal).to_d - lineas_mayor.sum(:valor_credito_decimal).to_d
+        neto = -neto if documento.tipo == 'cxp'
+        qa_check(documento.saldo[:funcional] == esperados[i] && neto == esperados[i],
+          "#{documento.tipo} #{documento.numero_documento}: auxiliar y mayor #{esperados[i]}")
+      end
+
       efe=Contabilidad::ConfiguracionFlujoEfectivo.new
       politicas=PoliticaFlujoEfectivo::OPCIONES.except('base_ajuste_indirecto').map{|k,v|{politica:k,opcion:({'transferencias_propias'=>'excluir_del_flujo','efectivo_restringido'=>'incluir_con_efectivo','moneda_extranjera'=>'sin_saldos_en_moneda_extranjera','partidas_no_monetarias'=>'bloquear_si_falta_ajuste'}.fetch(k,'operacion'))}}
       catalogo=efe.send(:opciones_selectores_evento).select{|x|%w[RecibosIngreso PagoFactura].include?(x[:fuente])}
@@ -206,6 +219,11 @@ class PilotoContableIntegralTest < ActiveSupport::TestCase
       qa_classify(gc, {estado_resultados_categoria:'otros_ingresos'}, actor)
       qa_classify(gp, {estado_resultados_categoria:'otros_gastos'}, actor)
       reval.configurar!(atributos:{vigente_desde:'2026-01-01',fuente_tasa:'captura_manual',politica_reversa:'primer_dia_siguiente',cuenta_ganancia_id:gain,cuenta_perdida_id:loss},actor:actor)
+      conciliacion_fx = reval.previsualizar(fecha_corte: Date.new(2026, 1, 31), tasas: [{
+        divisa_id: usd, tasa: '21', fecha_tasa: '2026-01-31', motivo: 'Tasa sintética QA'
+      }])
+      qa_check(conciliacion_fx[:errores].empty? && conciliacion_fx[:conciliacion].all? { |fila| fila[:diferencia].zero? } &&
+        conciliacion_fx[:conciliacion].size == 2, 'CxC/CxP FX conciliados con mayor antes de revaluar')
       revaluar = lambda do |mes|
         fecha = Date.new(2026, mes, 1).end_of_month
         tasas = [{divisa_id:usd,tasa:'21',fecha_tasa:fecha.to_s,motivo:'Tasa sintética QA'}]
