@@ -168,7 +168,9 @@ class CabeceraFactura < ApplicationRecord
   
 
   def self.validar_y_crear_factura(params, is_save)
-    res_cuadre = validar_fecha_equivalente_sin_cuadre(params)
+    compra = compra_para_caja?(params)
+    params[:fecha_equivalente] = CajaOperativa.fecha_documento(params[:fecha_equivalente]) unless compra
+    res_cuadre = validar_fecha_equivalente_sin_cuadre(params, bloquear_caja: !compra)
     return res_cuadre unless res_cuadre.status_valid
 
     res_secuencias = CabeceraFactura.find_secuencias(params)
@@ -227,7 +229,7 @@ class CabeceraFactura < ApplicationRecord
     Cliente.calculate_balance_cliente(params[:cliente_id], params[:total_factura], '+')
   end
 
-  private_class_method def self.validar_fecha_equivalente_sin_cuadre(params)
+  private_class_method def self.validar_fecha_equivalente_sin_cuadre(params, bloquear_caja: true)
     res = Response.new
     raw_datetime = params[:fecha_equivalente]
     return res unless raw_datetime.present?
@@ -235,11 +237,18 @@ class CabeceraFactura < ApplicationRecord
     document_datetime = Time.zone.parse(raw_datetime.to_s)
     return set_error_response(res, 'La fecha equivalente enviada no es valida.') unless document_datetime
 
+    return res unless bloquear_caja
+    return res if CajaOperativa.find_by(fecha_operativa: document_datetime.to_date)&.estado == 'abierta'
     return res unless CuadreCaja.blocking_for_documents_on(document_datetime.to_date).exists?
 
     set_error_response(res, 'No se puede crear la factura en esta fecha/hora porque ya existe un cuadre realizado para esa fecha.')
   rescue ArgumentError
     set_error_response(res, 'La fecha equivalente enviada no es valida.')
+  end
+
+  private_class_method def self.compra_para_caja?(params)
+    compra = TiposFacturasDescripcion.compra.to_s.downcase
+    [params[:tipo], dgii_creation_context[:tipo_de_documento]&.descripcion].compact.any? { |tipo| tipo.to_s.downcase == compra }
   end
 
   private_class_method def self.factura_sin_metodo_pago?(*tipos)
@@ -260,13 +269,9 @@ class CabeceraFactura < ApplicationRecord
   end
 
   private_class_method def self.build_cabecera_factura(params, data_secuencias)
-    today_cuadre = CuadreCaja.blocks_documents_today?
-
     cabecera_factura                          = CabeceraFactura.new
 
-    # Despues de un cuadre cerrado, facturas/notas/recibos comparten
-    # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-    cabecera_factura.fecha_equivalente        = params[:fecha_equivalente] || (today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now)
+    cabecera_factura.fecha_equivalente        = params[:fecha_equivalente].presence || Time.zone.now
     cabecera_factura.fecha_completada         = params[:condicion] == 'Contado' ? cabecera_factura.fecha_equivalente : nil
     cabecera_factura.user_id                  = get_current_user[:id]
     cabecera_factura.numero_comprobante       = data_secuencias[:numero_comprobante]

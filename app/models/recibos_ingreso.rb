@@ -44,11 +44,7 @@ class RecibosIngreso < ApplicationRecord
 
 			recibo                       = RecibosIngreso.where(:id => params[:id]).first_or_initialize
 
-      today_cuadre                 = CuadreCaja.blocks_documents_today?
-
-      # Despues de un cuadre cerrado, recibos/facturas/notas comparten
-      # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-      fecha_equivalente            = params[:fecha_equivalente] ? params[:fecha_equivalente] : today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now
+      fecha_equivalente            = CajaOperativa.fecha_documento
 
       recibo.user_id               = get_current_user[:id]
       recibo.fecha_equivalente     = fecha_equivalente

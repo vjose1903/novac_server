@@ -145,6 +145,7 @@ class CuadreCaja < ApplicationRecord
       }
       payload[:system_income] = existing_closing.system_income_payload if existing_closing.detailed?
       payload[:totals] = existing_closing.totals_payload if existing_closing.detailed?
+      payload[:estado_caja] = CajaOperativa.payload if closing_date == Time.zone.today
       res.set_data(payload)
       return res
     end
@@ -161,7 +162,7 @@ class CuadreCaja < ApplicationRecord
       denominations: empty_denominations_payload,
       movements: empty_movements_payload(system_income),
       totals: initial_totals_payload(system_income, opening_cash_fund)
-    })
+    }.tap { |payload| payload[:estado_caja] = CajaOperativa.payload if closing_date == Time.zone.today })
     res
   end
 
@@ -466,6 +467,30 @@ class CuadreCaja < ApplicationRecord
   end
 
   def self.save_detailed_closing(cuadre_caja, attrs, current_user, res, event_type)
+    fecha = Date.parse((attrs[:closing_date] || attrs[:fecha]).to_s)
+    resultado = nil
+    transaction(requires_new: true) do
+      if fecha == Time.zone.today
+        CajaOperativa.lock_state!
+        caja = CajaOperativa.estado_actual
+        if !caja&.cerrada? && (!cuadre_caja.persisted? || caja&.estado == 'abierta')
+          caja = CajaOperativa.cambiar!(fecha: fecha, accion: 'cerrar', usuario: current_user)
+        end
+      end
+
+      resultado = save_detailed_closing_locked(cuadre_caja, attrs, current_user, res, event_type)
+      raise ActiveRecord::Rollback unless resultado.status_valid
+
+      caja.update!(cuadre_caja: cuadre_caja) if caja && caja.fecha_operativa == fecha
+    end
+    resultado
+  rescue ArgumentError, ActiveRecord::RecordInvalid => e
+    res.set_status(HTTP_STATUS_CODE[:conflict])
+    res.add_msg(e.message)
+    res
+  end
+
+  def self.save_detailed_closing_locked(cuadre_caja, attrs, current_user, res, event_type)
     from_status = cuadre_caja.status
     closing_date = Date.parse((attrs[:closing_date] || attrs[:fecha]).to_s)
     tolerance = attrs[:reconciliation_tolerance] || attrs[:tolerancia] || 0

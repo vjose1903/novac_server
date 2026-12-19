@@ -76,6 +76,7 @@ Rails.application.routes.draw do
       get "check_datetime_cuadre" => "cuadre_cajas#checkDateTimeCuadre"
       get "system_income_preview" => "cuadre_cajas#systemIncomePreview"
       post "prepare"           => "cuadre_cajas#prepare"
+      post "estado_caja"       => "cuadre_cajas#estado_caja"
     end
     member do
       post "submit"            => "cuadre_cajas#submit"

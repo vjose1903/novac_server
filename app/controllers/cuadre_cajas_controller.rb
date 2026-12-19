@@ -34,6 +34,27 @@ class CuadreCajasController < ApplicationController
     resultado.send_response self
   end
 
+  def estado_caja
+    accion = params[:accion].to_s
+    permiso = accion == 'reabrir' ? 'cuadre_caja_reopen' : 'cuadre_caja_create'
+    unless current_user && current_user.get_permisos.any? { |registro| registro['permiso'] == permiso }
+      return render json: { data: nil, msg: ['No tienes permiso para cambiar el estado de caja.'] }, status: :forbidden
+    end
+
+    fecha = Date.iso8601(params[:fecha_operativa].to_s)
+    resultado = CajaOperativa.transaction do
+      CajaOperativa.lock_state!
+      caja = CajaOperativa.cambiar!(fecha: fecha, accion: accion, usuario: current_user, motivo: params[:motivo])
+      CajaOperativa.payload(caja)
+    end
+    Response.new.tap { |res| res.set_data(resultado) }.send_response self
+  rescue ArgumentError, ActiveRecord::RecordInvalid => e
+    Response.new.tap do |res|
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.add_msg(e.message)
+    end.send_response self
+  end
+
   def submit
     if detailed_closing_changes?
       event_type = @cuadre_caja.status == 'reopened' ? 'resubmitted' : 'submitted'

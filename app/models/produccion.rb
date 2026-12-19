@@ -21,7 +21,11 @@ class Produccion < ApplicationRecord
 
       produccion.user_id                  = get_current_user[:id]
       produccion.numero                   = SecuenciaFactura.find_secuencia(16)
-      produccion.fecha_equivalente        = params["fecha_equivalente"] ? params["fecha_equivalente"] : DateTime.now
+      produccion.fecha_equivalente        = if produccion.persisted?
+                                            params["fecha_equivalente"].presence || produccion.fecha_equivalente
+                                          else
+                                            CajaOperativa.fecha_documento(params["fecha_equivalente"])
+                                          end
       produccion.valid?
 
       dependencias = [ {modelo: DetalleProduccion, key_object: "detalles_produccion", padre: produccion} ]

@@ -85,7 +85,6 @@ class Nota < ApplicationRecord
 
             if res_valid.status_valid
 
-              today_cuadre                  = CuadreCaja.blocks_documents_today?
               nota                          = Nota.new
 
               nota.cliente_id               = params[:cliente_id]
@@ -96,9 +95,9 @@ class Nota < ApplicationRecord
               nota.total                    = params[:total]
               nota.numero_documento         = data_secuencias[:numero_documento]
               nota.numero_comprobante       = data_secuencias[:numero_comprobante]
-              # Despues de un cuadre cerrado, notas/facturas/recibos comparten
-              # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-              nota.fecha_equivalente        = params[:fecha_equivalente] ? params[:fecha_equivalente] : today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now
+              compra = CabeceraFactura.where(id: params[:facturas_aplicadas].map { |f| f[:cabecera_factura_id] })
+                .where('LOWER(tipo) = ?', TiposFacturasDescripcion.compra.to_s.downcase).exists?
+              nota.fecha_equivalente        = compra ? (params[:fecha_equivalente].presence || Time.zone.now) : CajaOperativa.fecha_documento(params[:fecha_equivalente])
               nota.fecha_valida             = params[:fecha_valida]
               nota.serie                    = params[:serie]
               nota.estado                   = true

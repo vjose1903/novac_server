@@ -37,7 +37,11 @@ class CabeceraConduce < ApplicationRecord
       conduce                      = CabeceraConduce.where(:id => params["id"]).first_or_initialize
 
       conduce.numero_conduce       = SecuenciaFactura.find_secuencia(15)
-      conduce.fecha_equivalente    = params["fecha_equivalente"] ? params["fecha_equivalente"] : DateTime.now
+      conduce.fecha_equivalente    = if conduce.persisted?
+                                      params["fecha_equivalente"].presence || conduce.fecha_equivalente
+                                    else
+                                      CajaOperativa.fecha_documento(params["fecha_equivalente"])
+                                    end
       conduce.cliente_id           = params["cliente_id"]
       conduce.user_id              = get_current_user[:id]
 			conduce.estado               = true
