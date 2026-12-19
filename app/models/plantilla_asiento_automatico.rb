@@ -310,6 +310,26 @@ class PlantillaAsientoAutomatico < ApplicationRecord
       errores << 'Configure juntos costo de ventas e inventario para las devoluciones físicas.' unless [0, 2].include?(costos.length)
       errores << 'Costo de ventas e inventario deben omitirse si no hay devolución física.' if costos.any? { |linea| !linea.omitir_si_cero }
     end
+    if key == 'nota_credito_venta_contado'
+      lados = { 'ingreso_ventas' => 'debito', 'descuento_ventas' => 'credito', 'itbis_ventas' => 'debito',
+        'saldo_favor_cliente' => 'credito', 'costo_ventas' => 'credito', 'inventario' => 'debito' }
+      errores << 'Configure ingreso y saldo a favor una sola vez, con roles y lados válidos.' unless
+        %w[ingreso_ventas saldo_favor_cliente].all? { |r| roles.count(r) == 1 } &&
+          roles.uniq.size == roles.size && lineas.all? { |l| lados[l.rol_contable_semantico] == l.lado }
+      costos = roles.count { |r| %w[costo_ventas inventario].include?(r) }
+      errores << 'Configure juntos costo de ventas e inventario.' unless [0, 2].include?(costos)
+      errores << 'Solo descuento, ITBIS y costo de devolución pueden omitirse cuando son cero.' unless lineas.all? do |linea|
+        opcional = %w[descuento_ventas itbis_ventas costo_ventas inventario].include?(linea.rol_contable_semantico)
+        linea.omitir_si_cero == opcional
+      end
+      cuenta = lineas.find { |l| l.rol_contable_semantico == 'saldo_favor_cliente' }&.cuenta_contable
+      control = cuenta&.cuenta_control
+      errores << 'Seleccione una auxiliar de pasivo activa sin vínculo bancario para el saldo a favor.' unless
+        cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+          cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 2 && control&.estado? &&
+          control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id &&
+          !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+    end
     if %w[nota_credito_compra_fx nota_credito_compra_local].include?(key)
       rol_cxp = key == 'nota_credito_compra_fx' ? 'cuenta_por_pagar_fx' : 'cuenta_por_pagar'
       cxp = lineas.select { |linea| linea.rol_contable_semantico == rol_cxp }

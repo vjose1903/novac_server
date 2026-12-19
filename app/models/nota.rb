@@ -1064,7 +1064,8 @@ class Nota < ApplicationRecord
     credit_note = [TiposNotasId.credito, TiposNotasId.credito_electronica].include?(nota.tipo_factura_id)
     debit_note = [TiposNotasId.debito, TiposNotasId.debito_electronica].include?(nota.tipo_factura_id)
 
-    if nota.cliente_id && credit_note
+    saldo_contado = system_has_contabilidad == true && credit_note && Contabilidad::SaldoFavorNotaVentaContado.aplica?(nota)
+    if nota.cliente_id && credit_note && !saldo_contado
       response = Cliente.calculate_balance_cliente(nota.cliente_id, nota.total.to_f.abs, '-', true)
     elsif nota.cliente_id && debit_note
       response = Cliente.calculate_balance_cliente(nota.cliente_id, nota.total.to_f.abs, '+')
@@ -1470,6 +1471,8 @@ class Nota < ApplicationRecord
 
         factura_ids = aplicaciones.map(&:cabecera_factura_id).uniq.sort
         Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(factura_ids)
+        # Aplicar un saldo toma primero el anticipo y luego la factura.
+        AnticipoContable.where(nota_credito_id: nota.id).lock.load
         facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.to_a
         raise Inventario::Idempotency::Conflict, 'Una factura aplicada a la nota ya no existe.' unless facturas.map(&:id) == factura_ids
         nota_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i)
@@ -1540,7 +1543,7 @@ class Nota < ApplicationRecord
             nota: nota, actor: actor, fecha_efectiva: fecha_anulacion.to_date,
             request_key: idempotency_key, motivo_anulacion: reason,
             finalizar_nota: lambda do |nota_a_finalizar, _fecha, key, motivo|
-              if cliente
+              if cliente && !AnticipoContable.exists?(nota_credito_id: nota_a_finalizar.id)
                 response_cliente = Cliente.calculate_balance_cliente(cliente.id, nota_a_finalizar.total.to_d.abs, '+')
                 unless response_cliente.status_valid
                   raise Inventario::Idempotency::Conflict,
@@ -1625,7 +1628,7 @@ class Nota < ApplicationRecord
           )
         end
 
-        if cliente
+        if cliente && !(credit_note && AnticipoContable.exists?(nota_credito_id: nota.id))
           operador_cliente = credit_note ? '+' : '-'
           cliente_response = Cliente.calculate_balance_cliente(cliente.id, nota.total.to_d.abs, operador_cliente)
           unless cliente_response.status_valid

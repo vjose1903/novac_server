@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_18_320000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_18_330000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -137,7 +137,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_320000) do
     t.bigint "divisa_id", null: false
     t.bigint "usuario_id", null: false
     t.bigint "cuenta_contable_anticipo_id", null: false
-    t.bigint "cuenta_contable_efectivo_id", null: false
+    t.bigint "cuenta_contable_efectivo_id"
+    t.bigint "nota_credito_id"
     t.date "fecha_efectiva", null: false
     t.decimal "monto", precision: 18, scale: 2, null: false
     t.text "evidencia", null: false
@@ -146,9 +147,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_320000) do
     t.index ["cuenta_contable_anticipo_id"], name: "idx_anticipo_cuenta_anticipo"
     t.index ["cuenta_contable_efectivo_id"], name: "idx_anticipo_cuenta_efectivo"
     t.index ["divisa_id"], name: "index_anticipos_contables_on_divisa_id"
+    t.index ["nota_credito_id"], name: "idx_anticipo_nota_credito", unique: true
     t.index ["request_key"], name: "idx_anticipo_request", unique: true
     t.index ["usuario_id"], name: "index_anticipos_contables_on_usuario_id"
     t.check_constraint "monto > 0::numeric AND (tipo::text = 'cliente'::text AND tercero_type::text = 'Cliente'::text OR tipo::text = 'suplidor'::text AND tercero_type::text = 'Suplidor'::text)", name: "chk_anticipo_tipo_monto"
+    t.check_constraint "nota_credito_id IS NULL AND cuenta_contable_efectivo_id IS NOT NULL OR nota_credito_id IS NOT NULL AND cuenta_contable_efectivo_id IS NULL AND tipo::text = 'cliente'::text", name: "chk_anticipo_origen_nota"
   end
 
   create_table "apertura_auxiliar_aplicaciones", force: :cascade do |t|
@@ -4094,6 +4097,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_320000) do
   add_foreign_key "anticipos_contables", "cuentas_contables", column: "cuenta_contable_anticipo_id"
   add_foreign_key "anticipos_contables", "cuentas_contables", column: "cuenta_contable_efectivo_id"
   add_foreign_key "anticipos_contables", "divisas"
+  add_foreign_key "anticipos_contables", "notas", column: "nota_credito_id"
   add_foreign_key "anticipos_contables", "users", column: "usuario_id"
   add_foreign_key "apertura_auxiliar_aplicaciones", "apertura_auxiliar_aplicaciones", column: "aplicacion_origen_id"
   add_foreign_key "apertura_auxiliar_aplicaciones", "apertura_auxiliar_documentos"

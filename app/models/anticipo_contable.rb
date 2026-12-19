@@ -4,7 +4,8 @@ class AnticipoContable < ApplicationRecord
   belongs_to :divisa
   belongs_to :usuario, class_name: 'User'
   belongs_to :cuenta_contable_anticipo, class_name: 'CuentaContable'
-  belongs_to :cuenta_contable_efectivo, class_name: 'CuentaContable'
+  belongs_to :cuenta_contable_efectivo, class_name: 'CuentaContable', optional: true
+  belongs_to :nota_credito, class_name: 'Nota', optional: true
   has_many :aplicaciones, class_name: 'AplicacionAnticipoContable'
   has_many :devoluciones, class_name: 'DevolucionAnticipoContable'
   has_many :reversiones, class_name: 'ReversionAnticipoContable'

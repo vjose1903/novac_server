@@ -35,6 +35,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
     'factura_venta_costo_conduce_independiente_directo' => { 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
     'regularizacion_faltante_compra' => { 'costo_ventas_faltante' => 'costo_ventas', 'inventario_compra_fuente' => 'inventario' },
     'nota_credito_venta' => { 'ingreso_ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas', 'itbis_ventas' => 'itbis_ventas', 'cuenta_por_cobrar' => 'cuenta_por_cobrar', 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
+    'nota_credito_venta_contado' => { 'ingreso_ventas' => 'ingreso_ventas', 'descuento_ventas' => 'descuento_ventas', 'itbis_ventas' => 'itbis_ventas', 'saldo_favor_cliente' => 'saldo_favor_cliente', 'costo_ventas' => 'costo_ventas', 'inventario' => 'inventario' },
     'nota_credito_compra_local' => { 'inventario' => 'inventario', 'itbis_compras' => 'itbis_compras', 'descuento_compras' => 'descuento_compras', 'compras' => 'compras', 'cuenta_por_pagar' => 'cuenta_por_pagar', 'diferencia_wac_debito' => 'diferencia_wac_debito', 'diferencia_wac_credito' => 'diferencia_wac_credito', 'cargo_no_recuperado_compra' => 'cargo_no_recuperado_compra' },
     'nota_credito_compra_fx' => { 'inventario' => 'inventario', 'itbis_compras' => 'itbis_compras', 'descuento_compras' => 'descuento_compras', 'compras' => 'compras', 'cuenta_por_pagar_fx' => 'cuenta_por_pagar_fx', 'diferencia_wac_debito' => 'diferencia_wac_debito', 'diferencia_wac_credito' => 'diferencia_wac_credito', 'cargo_no_recuperado_compra' => 'cargo_no_recuperado_compra' },
     'nota_credito_reversion_regularizacion_faltante' => { 'inventario' => 'inventario', 'costo_ventas' => 'costo_ventas' },
@@ -241,8 +242,12 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       return selector_key.to_s if %w[cheque_pendiente_liquidacion banco_cheque_liquidacion].include?(selector_key.to_s)
     end
 
-    if evento == 'nota_credito_venta' && ambito == 'detalle' && selector_tipo == 'cuenta_origen'
+    if %w[nota_credito_venta nota_credito_venta_contado].include?(evento) && ambito == 'detalle' && selector_tipo == 'cuenta_origen'
       return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
+    end
+    if evento == 'nota_credito_venta_contado' && ambito == 'documento' && selector_tipo == 'cuenta_fija' &&
+        selector_key == 'saldo_favor_cliente' && lado == 'credito' && importe_key == 'total'
+      return 'saldo_favor_cliente'
     end
     if %w[nota_credito_compra_fx nota_credito_compra_local].include?(evento) && selector_tipo == 'cuenta_origen'
       return ROLES_CONTABLES_POR_EVENTO.fetch(evento, {}).fetch(selector_key.to_s, nil)
@@ -296,14 +301,14 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
       rol == 'inventario' ? (inventario_entrada ? 'debito' : 'credito') : (inventario_entrada ? 'credito' : 'debito')
     elsif plantilla_asiento_automatico&.key == 'transferencia_inventario_produccion'
       { 'inventario_terminado' => 'debito', 'inventario_ingrediente' => 'credito' }.fetch(rol)
-    elsif plantilla_asiento_automatico&.key == 'nota_credito_venta'
+    elsif %w[nota_credito_venta nota_credito_venta_contado].include?(plantilla_asiento_automatico&.key)
       {
         'ingreso_ventas' => 'debito',
         'descuento_ventas' => 'credito',
         'itbis_ventas' => 'debito',
         'cuenta_por_cobrar' => 'credito',
         'costo_ventas' => 'credito',
-        'inventario' => 'debito'
+        'inventario' => 'debito', 'saldo_favor_cliente' => 'credito'
       }.fetch(rol)
     elsif %w[nota_credito_compra_fx nota_credito_compra_local].include?(plantilla_asiento_automatico&.key)
       { 'cuenta_por_pagar_fx' => 'debito', 'cuenta_por_pagar' => 'debito', 'inventario' => 'credito', 'itbis_compras' => 'credito', 'descuento_compras' => 'debito', 'compras' => 'credito', 'diferencia_wac_debito' => 'debito', 'diferencia_wac_credito' => 'credito', 'cargo_no_recuperado_compra' => 'debito' }.fetch(rol)
@@ -560,7 +565,7 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
           %w[diferencia_wac_debito diferencia_wac_credito cargo_no_recuperado_compra].include?(selector_key))) && ambito != 'aplicacion'
       permitido_descuento_cobro = plantilla_asiento_automatico&.key == 'descuento_cobro_cliente' && ambito == 'documento' &&
         selector_tipo == 'cuenta_origen' && selector_key == 'cuenta_por_cobrar' && importe_key == 'monto_descuento_cobro' && cuenta_contable_id.nil?
-      permitido_nota = %w[nota_credito_venta nota_debito_venta].include?(plantilla_asiento_automatico&.key) && ambito == 'detalle' &&
+      permitido_nota = %w[nota_credito_venta nota_debito_venta nota_credito_venta_contado].include?(plantilla_asiento_automatico&.key) && ambito == 'detalle' &&
         %w[ingreso_ventas descuento_ventas itbis_ventas cuenta_por_cobrar costo_ventas inventario].include?(selector_key)
       permitido_nota_compra = %w[nota_credito_compra_fx nota_credito_compra_local].include?(plantilla_asiento_automatico&.key) &&
         (((ambito == 'detalle' && %w[inventario itbis_compras descuento_compras compras].include?(selector_key)) ||
@@ -608,11 +613,18 @@ class LineaPlantillaAsientoAutomatico < ApplicationRecord
         errors.add(:omitir_si_cero, 'debe permanecer desactivado para exigir las dos líneas del posting.') unless omitir_si_cero == false
       end
     end
-    if ambito == 'detalle' && %w[nota_credito_venta nota_debito_venta].include?(plantilla_asiento_automatico&.key) && selector_tipo != 'cuenta_origen'
+    if ambito == 'detalle' && %w[nota_credito_venta nota_debito_venta nota_credito_venta_contado].include?(plantilla_asiento_automatico&.key) && selector_tipo != 'cuenta_origen'
       errors.add(:selector_tipo, 'debe seleccionar la cuenta histórica de la factura para notas de crédito.')
     end
     if %w[nota_credito_venta nota_debito_venta].include?(plantilla_asiento_automatico&.key) && importe_key != 'valor_funcional'
       errors.add(:importe_key, 'debe ser valor_funcional para invertir el importe histórico de la factura.')
+    end
+    if plantilla_asiento_automatico&.key == 'nota_credito_venta_contado'
+      es_saldo = selector_key == 'saldo_favor_cliente'
+      errors.add(:importe_key, 'debe ser total para el saldo a favor o valor_funcional para roles históricos.') unless
+        importe_key == (es_saldo ? 'total' : 'valor_funcional')
+      errors.add(:selector_tipo, 'debe resolver el pasivo configurado o la cuenta histórica.') unless
+        es_saldo ? (selector_tipo == 'cuenta_fija' && ambito == 'documento') : (selector_tipo == 'cuenta_origen' && ambito == 'detalle')
     end
     if %w[nota_credito_compra_fx nota_credito_compra_local].include?(plantilla_asiento_automatico&.key)
       es_diferencia_wac = %w[diferencia_wac_debito diferencia_wac_credito cargo_no_recuperado_compra].include?(selector_key.to_s)

@@ -89,6 +89,12 @@ module Contabilidad
         descripcion: 'Borrador inicial para revertir roles y cuentas históricas de una factura de venta a crédito. No configura reembolsos ni devoluciones valorizadas; publique solo después de revisar el alcance admitido.'
       },
       {
+        key: 'nota_credito_venta_contado',
+        version: 1,
+        nombre: 'Nota de crédito de venta de contado',
+        descripcion: 'Configure las cuentas históricas de venta y el pasivo de saldo a favor del cliente. Publicar habilita este tratamiento; no devuelve efectivo automáticamente.'
+      },
+      {
         key: 'nota_debito_venta',
         version: 1,
         nombre: 'Nota de débito de venta',

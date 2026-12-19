@@ -18,6 +18,7 @@ module Contabilidad
       ['LiquidacionContableCheque', 'liquidacion_suplidor_cheque_reversion'] => %w[liquidacion_suplidor_cheque],
       ['LiquidacionDeposito', 'deposito_liquidacion_reversion'] => %w[deposito_traslado_caja deposito_cobro_vinculado deposito_otro deposito_fx_traslado_caja deposito_fx_cobro_vinculado deposito_fx_otro],
       ['Nota', 'nota_credito_venta_reversion'] => %w[nota_credito_venta],
+      ['Nota', 'nota_credito_venta_contado_reversion'] => %w[nota_credito_venta_contado],
       ['Nota', 'nota_debito_venta_reversion'] => %w[nota_debito_venta],
       ['ReversionAjusteCobroContable', 'reversa_descuento_cobro_cliente'] => %w[descuento_cobro_cliente],
       ['NotaCreditoCompra', 'nota_credito_compra_fx_reversa'] => %w[nota_credito_compra_fx],

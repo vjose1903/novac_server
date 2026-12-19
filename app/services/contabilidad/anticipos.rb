@@ -63,6 +63,7 @@ module Contabilidad
       datos = datos!(parametros(params), actor, ['devolver', id.to_s])
       ejecutar_idempotente!(DevolucionAnticipoContable, datos) do
         anticipo = AnticipoContable.lock.find(id)
+        raise Error, 'El saldo de una nota requiere una cuenta de salida configurada para devolver dinero.' if anticipo.nota_credito_id
         validar_disponible!(anticipo, datos)
         plantilla = plantilla!("devolucion_anticipo_#{anticipo.tipo}", datos[:fecha])
         original = origen_anticipo!(anticipo)
@@ -111,6 +112,9 @@ module Contabilidad
       datos = datos!(p.merge(monto: 1), actor, ['revertir', id.to_s, clase, movimiento_id, motivo])
       ejecutar_idempotente!(ReversionAnticipoContable, datos) do
         anticipo = AnticipoContable.lock.find(id)
+        if anticipo.nota_credito_id && clase == 'origen'
+          raise Error, 'Anule la nota de crédito para revertir su saldo a favor.'
+        end
         movimiento = case clase
         when 'origen'
           raise Error, 'El origen ya fue revertido.' if anticipo.reversiones.exists?(revierte_origen: true)
@@ -289,8 +293,13 @@ module Contabilidad
     end
 
     def origen_anticipo!(anticipo)
-      asiento = asiento_original!("anticipo_#{anticipo.tipo}", anticipo)
-      detalle = detalle_rol!(asiento, "anticipo_#{anticipo.tipo}")
+      if anticipo.nota_credito_id
+        asiento = asiento_original!('nota_credito_venta_contado', anticipo.nota_credito)
+        detalle = detalle_rol!(asiento, 'saldo_favor_cliente')
+      else
+        asiento = asiento_original!("anticipo_#{anticipo.tipo}", anticipo)
+        detalle = detalle_rol!(asiento, "anticipo_#{anticipo.tipo}")
+      end
       monto = anticipo.tipo == 'cliente' ? detalle.valor_credito : detalle.valor_debito
       unless detalle.cuenta_contable_auxiliar_id == anticipo.cuenta_contable_anticipo_id && monto.to_d == anticipo.monto &&
           detalle.tercero_type == anticipo.tercero_type && detalle.tercero_id == anticipo.tercero_id

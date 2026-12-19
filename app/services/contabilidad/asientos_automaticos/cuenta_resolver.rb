@@ -28,6 +28,14 @@ module Contabilidad
         unless cuenta&.estado && !cuenta.is_control && cuenta.cuenta_control_id.present?
           raise CuentaNoResueltaError, "No se resolvió una cuenta auxiliar activa para la línea #{linea.orden}."
         end
+        if linea.plantilla_asiento_automatico&.key == 'nota_credito_venta_contado' && linea.rol_contable_semantico == 'saldo_favor_cliente'
+          control = cuenta.cuenta_control
+          unless cuenta.tipo == 'R' && cuenta.origen == 'C' && cuenta.grupo_cuenta&.estado? &&
+              cuenta.grupo_cuenta.grupo.to_i == 2 && control&.estado? && control.is_control &&
+              control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+            raise CuentaNoResueltaError, 'El saldo a favor requiere una auxiliar de pasivo activa sin vínculo bancario.'
+          end
+        end
         if %w[recepcion_compra factura_compra_desde_recepcion].include?(linea.plantilla_asiento_automatico&.key)
           rol = linea.rol_contable_semantico
           grupo, origen = case rol
@@ -417,6 +425,13 @@ module Contabilidad
             valido = factura.is_a?(CabeceraFactura) && posting&.cabeza_asiento_contable_id == detalle.cabeza_asiento_contable_id &&
               detalle.rol_contable == rol && detalle.tercero_type == tercero.class.name && detalle.tercero_id.to_s == tercero.id.to_s
           end
+        elsif anticipo.nota_credito_id && rol == 'anticipo_cliente'
+          posting = ContabilizacionAutomatica.find_by(evento_key: 'nota_credito_venta_contado', origen_type: 'Nota',
+            origen_id: anticipo.nota_credito_id, revision: 1, estado: 'procesada')
+          valido = posting&.procesada_historicamente? && posting.cabeza_asiento_contable_id == detalle.cabeza_asiento_contable_id &&
+            detalle.rol_contable == 'saldo_favor_cliente' && detalle.cuenta_contable_auxiliar_id == anticipo.cuenta_contable_anticipo_id &&
+            detalle.tercero_type == tercero.class.name && detalle.tercero_id.to_s == tercero.id.to_s &&
+            detalle.valor_credito.to_d == anticipo.monto.to_d && detalle.valor_debito.nil?
         else
           posting = ContabilizacionAutomatica.find_by(evento_key: "anticipo_#{anticipo.tipo}", origen_type: 'AnticipoContable',
             origen_id: anticipo.id, revision: 1, estado: 'procesada')

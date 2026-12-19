@@ -16,11 +16,14 @@ module Contabilidad
       }.freeze
 
       EVENTO_REVERSA_KEY = 'nota_credito_venta_reversion'.freeze
+      EVENTO_CONTADO = 'nota_credito_venta_contado'.freeze
+      EVENTO_REVERSA_CONTADO = 'nota_credito_venta_contado_reversion'.freeze
 
       def validar!(nota:, preflight: false, asignaciones_faltantes: nil, post_proceso: false)
         return true unless nota_credito?(nota)
 
         validar_gate_al_facturar!(nota)
+        SaldoFavorNotaVentaContado.new.validar!(nota) if system_has_contabilidad == true && SaldoFavorNotaVentaContado.aplica?(nota)
         if NotaCreditoVentaFx.aplica?(nota) && system_has_contabilidad != true
           raise ReglaIncompletaError, ['Las notas de ventas FX requieren contabilidad y subledger activos.']
         end
@@ -45,7 +48,7 @@ module Contabilidad
         PeriodoFiscal.with_open_period_for!(nota.fecha_equivalente.to_date)
         construir_propuesta!(nota, plantilla) unless preflight
         true
-      rescue PeriodoFiscal::PeriodoCerradoError, NotaCreditoVentaFx::Error => error
+      rescue PeriodoFiscal::PeriodoCerradoError, NotaCreditoVentaFx::Error, SaldoFavorNotaVentaContado::Error => error
         raise ReglaIncompletaError, [error.message]
       end
 
@@ -64,19 +67,24 @@ module Contabilidad
           comentario: "Nota de crédito de venta ##{nota.id}"
         )
         fx&.registrar_partida!(nota, asiento)
+        SaldoFavorNotaVentaContado.new.registrar!(nota, asiento) if SaldoFavorNotaVentaContado.aplica?(nota)
         asiento
-      rescue NotaCreditoVentaFx::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
+      rescue NotaCreditoVentaFx::Error, SaldoFavorNotaVentaContado::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
         raise ReglaIncompletaError, [error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : error.message]
       end
 
       def revertir!(nota:, fecha_efectiva:, motivo:, actor:)
         validar_gate_al_facturar!(nota)
+        contado = SaldoFavorNotaVentaContado.aplica?(nota)
+        evento_key = contado ? EVENTO_CONTADO : EVENTO_KEY
+        reversa_key = contado ? EVENTO_REVERSA_CONTADO : EVENTO_REVERSA_KEY
         evento_original = ContabilizacionAutomatica.lock.find_by(
-          evento_key: EVENTO_KEY, origen_type: 'Nota', origen_id: nota.id, revision: 1, estado: 'procesada'
+          evento_key: evento_key, origen_type: 'Nota', origen_id: nota.id, revision: 1, estado: 'procesada'
         )
         return nil unless evento_original
+        saldo = SaldoFavorNotaVentaContado.new.validar_reversa!(nota, fecha_efectiva.to_date) if contado
         raise ReglaIncompletaError, ['La nota ya tiene un asiento compensatorio de reversa.'] if ContabilizacionAutomatica.exists?(
-          evento_key: EVENTO_REVERSA_KEY, origen_type: 'Nota', origen_id: nota.id, revision: 1
+          evento_key: reversa_key, origen_type: 'Nota', origen_id: nota.id, revision: 1
         )
 
         asiento_original = evento_original.cabeza_asiento_contable
@@ -123,7 +131,7 @@ module Contabilidad
           end
           linea
         end
-        identidad = { evento_key: EVENTO_REVERSA_KEY, origen_type: 'Nota', origen_id: nota.id, revision: 1 }
+        identidad = { evento_key: reversa_key, origen_type: 'Nota', origen_id: nota.id, revision: 1 }
         propuesta = identidad.merge(
           plantilla_key: evento_original.plantilla_key,
           plantilla_version: evento_original.plantilla_version,
@@ -140,8 +148,9 @@ module Contabilidad
           comentario: "Reversa de nota de crédito ##{nota.id}: #{motivo}"[0, 255]
         )
         NotaCreditoVentaFx.new.revertir_partida!(nota, asiento, fecha_efectiva) if NotaCreditoVentaFx.aplica?(nota)
+        SaldoFavorNotaVentaContado.new.registrar_reversa!(saldo, fecha_efectiva, actor, motivo) if saldo
         asiento
-      rescue NotaCreditoVentaFx::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
+      rescue NotaCreditoVentaFx::Error, SaldoFavorNotaVentaContado::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
         raise ReglaIncompletaError, [error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : error.message]
       rescue PeriodoFiscal::PeriodoCerradoError, ErrorPersistencia, ActiveRecord::RecordInvalid => error
         raise ReglaIncompletaError, [error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message]
@@ -300,21 +309,24 @@ module Contabilidad
         aplicaciones = nota.facturas_aplicadas.includes(:cabecera_factura, detalles_facturas_notas: [:articulo, :detalle_factura]).order(:id).to_a
         raise ReglaIncompletaError, ['La nota de crédito no tiene aplicaciones persistidas.'] if aplicaciones.empty?
 
+        contado = SaldoFavorNotaVentaContado.aplica?(nota)
+        SaldoFavorNotaVentaContado.new.validar!(nota) if contado
+
         aplicaciones.each do |aplicacion|
           factura = aplicacion.cabecera_factura
           cerrada_por_esta_nota = factura && !factura.estado && factura.tiene_nota && factura.balance.to_d.zero? &&
             nota.persisted? && nota.facturas_aplicadas.exists?(cabecera_factura_id: factura.id)
           raise ReglaIncompletaError, ['La factura origen de la nota no existe o está inactiva.'] unless factura&.persisted? && (factura.estado || cerrada_por_esta_nota)
           es_adelantada_al_conducir = factura.is_adelantada? && factura.evento_salida_factura_adelantada == 'al_conducir'
-          raise ReglaIncompletaError, ['La contabilización automática de notas solo está disponible para facturas de venta a crédito y adelantadas al_conducir con despacho asignado. Las ventas de contado requieren configurar un flujo seguro de contrapartida/reembolso.'] unless
-            factura.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('Crédito').zero? && !factura.is_nota &&
+          raise ReglaIncompletaError, ['La factura no admite esta nota de crédito.'] unless
+            factura.tipo.to_s.casecmp('venta').zero? && (contado || factura.condicion.to_s.casecmp('Crédito').zero?) && !factura.is_nota &&
               (!factura.is_adelantada? || es_adelantada_al_conducir) && factura.pre_factura.blank?
           if factura.detalle_recibos.exists? && !NotaCreditoVentaFx.aplica?(nota)
             raise ReglaIncompletaError, ['La factura ya tiene cobros aplicados. La nota no revierte recibos ni caja/banco; configure primero un flujo seguro para saldos cobrados.']
           end
 
           evento = ContabilizacionAutomatica.find_by(
-            evento_key: EVENTO_FACTURA_CREDITO,
+            evento_key: contado ? 'factura_venta_contado' : EVENTO_FACTURA_CREDITO,
             origen_type: 'CabeceraFactura',
             origen_id: factura.id,
             revision: 1,
@@ -331,12 +343,15 @@ module Contabilidad
         fecha = nota.fecha_equivalente&.to_date
         raise ReglaIncompletaError, ['La nota de crédito no tiene una fecha efectiva válida.'] unless fecha
 
-        plantillas = PlantillaAsientoAutomatico.vigente(EVENTO_KEY, fecha).limit(2).to_a
+        contado = SaldoFavorNotaVentaContado.aplica?(nota)
+        evento = contado ? EVENTO_CONTADO : EVENTO_KEY
+        plantillas = PlantillaAsientoAutomatico.vigente(evento, fecha).limit(2).to_a
         raise ReglaIncompletaError, ['No hay una plantilla publicada y vigente para notas de crédito de ventas. Configure y publique nota_credito_venta antes de registrar la nota.'] if plantillas.empty?
         raise ReglaIncompletaError, ['Hay más de una plantilla publicada y vigente para notas de crédito de ventas.'] if plantillas.length > 1
 
         plantilla = plantillas.first
         plantilla.validar_completa!
+        return plantilla if contado
         lineas = plantilla.lineas_plantillas_asientos_automaticos.to_a
         unless lineas.all? { |linea| linea.ambito == 'detalle' && linea.selector_tipo == 'cuenta_origen' && ROLES.include?(linea.selector_key) && linea.importe_key == 'valor_funcional' && linea.lado == LADOS_NOTA[linea.selector_key] }
           raise ReglaIncompletaError, ['La plantilla nota_credito_venta debe usar roles históricos, ámbito detalle, valor_funcional y el lado inverso establecido para cada rol.']
@@ -497,7 +512,7 @@ module Contabilidad
 
         creditos_previos.each do |detalle|
           previo = detalle.factura_aplicada.nota
-          evento = ContabilizacionAutomatica.find_by(evento_key: EVENTO_KEY, origen_type: 'Nota', origen_id: previo.id, revision: 1, estado: 'procesada')
+          evento = ContabilizacionAutomatica.find_by(evento_key: [EVENTO_KEY, EVENTO_CONTADO], origen_type: 'Nota', origen_id: previo.id, revision: 1, estado: 'procesada')
           raise ReglaIncompletaError, ['Existe una nota de crédito activa anterior sin asiento automático verificable para el mismo detalle de factura; requiere revisión antes de contabilizar otra.'] unless evento&.cabeza_asiento_contable_id.present?
         end
         unidades_previas = creditos_previos.group_by(&:detalle_factura_id).transform_values do |detalles|
@@ -510,10 +525,11 @@ module Contabilidad
         aplicaciones.each do |aplicacion|
           factura = aplicacion.cabecera_factura
           puede_acreditar_itbis = puede_acreditar_itbis?(nota, factura)
-          evento = ContabilizacionAutomatica.find_by(evento_key: EVENTO_FACTURA_CREDITO, origen_type: 'CabeceraFactura', origen_id: factura.id, revision: 1, estado: 'procesada')
+          contado = SaldoFavorNotaVentaContado.aplica?(nota)
+          evento = ContabilizacionAutomatica.find_by(evento_key: contado ? 'factura_venta_contado' : EVENTO_FACTURA_CREDITO, origen_type: 'CabeceraFactura', origen_id: factura.id, revision: 1, estado: 'procesada')
           asiento = evento&.cabeza_asiento_contable
           cxc = asiento&.detalles_asientos_contables&.where(rol_contable: 'cuenta_por_cobrar')&.to_a || []
-          raise ReglaIncompletaError, ["La factura ##{factura.id} no conserva una única CxC histórica identificable."] unless cxc.one? && cxc.first.valor_debito.present?
+          raise ReglaIncompletaError, ["La factura ##{factura.id} no conserva una única CxC histórica identificable."] unless contado || (cxc.one? && cxc.first.valor_debito.present?)
           aplicacion.detalles_facturas_notas.each do |detalle_nota|
             detalle_origen = detalle_nota.detalle_factura
             raise ReglaIncompletaError, ['La nota contiene un detalle sin vínculo a su línea de factura original.'] unless detalle_origen&.persisted? && detalle_origen.cabecera_factura_id == factura.id
@@ -660,13 +676,15 @@ module Contabilidad
 
       def construir_propuesta!(nota, plantilla, solo_costo: false)
         aplicaciones = contexto!(nota)
+        contado = SaldoFavorNotaVentaContado.aplica?(nota)
         validar_detalles!(nota, plantilla: plantilla) unless solo_costo
         lineas_plantilla = plantilla.lineas_plantillas_asientos_automaticos.to_a
+        lineas_plantilla = lineas_plantilla.reject { |l| l.selector_key == 'saldo_favor_cliente' } if contado
         lineas_plantilla = lineas_plantilla.select { |l| %w[costo_ventas inventario].include?(l.selector_key) } if solo_costo
         lineas = []
         aplicaciones.each do |aplicacion|
           factura = aplicacion.cabecera_factura
-          evento = ContabilizacionAutomatica.find_by!(evento_key: EVENTO_FACTURA_CREDITO, origen_type: 'CabeceraFactura', origen_id: factura.id, revision: 1, estado: 'procesada')
+          evento = ContabilizacionAutomatica.find_by!(evento_key: contado ? 'factura_venta_contado' : EVENTO_FACTURA_CREDITO, origen_type: 'CabeceraFactura', origen_id: factura.id, revision: 1, estado: 'procesada')
           asiento_origen = evento.cabeza_asiento_contable
           evento_cogs = ContabilizacionAutomatica.find_by(
             evento_key: 'factura_venta_costo_ventas', origen_type: 'CabeceraFactura', origen_id: factura.id,
@@ -942,6 +960,19 @@ module Contabilidad
             end
           end
         end
+        if contado && !solo_costo
+          linea_saldo = plantilla.lineas_plantillas_asientos_automaticos.find { |l| l.selector_key == 'saldo_favor_cliente' }
+          cuenta = linea_saldo&.cuenta_contable
+          control = cuenta&.cuenta_control
+          unless cuenta&.estado? && !cuenta.is_control && cuenta.tipo == 'R' && cuenta.origen == 'C' &&
+              cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 2 && control&.estado? && control.is_control &&
+              control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+            raise ReglaIncompletaError, ['Configure una cuenta auxiliar de pasivo activa para el saldo a favor.']
+          end
+          lineas << { orden: lineas.length + 1, cuenta_contable_auxiliar_id: cuenta.id, cuenta_contable_control_id: control.id,
+            valor_credito: nota.total.to_d.abs, rol_contable: 'saldo_favor_cliente', cuenta_comun: false,
+            tercero_type: 'Cliente', tercero_id: nota.cliente_id, origen_type: 'Nota', origen_id: nota.id }
+        end
         raise ReglaIncompletaError, ['La plantilla no produjo líneas para contabilizar la nota de crédito.'] if lineas.empty?
         fecha = nota.fecha_equivalente.to_date
         debitos = lineas.sum { |linea| linea[:valor_debito] || BigDecimal('0') }
@@ -949,7 +980,7 @@ module Contabilidad
         raise AsientoDesbalanceadoError, 'El asiento de la nota de crédito histórica no está balanceado.' unless debitos == creditos
 
         {
-          evento_key: EVENTO_KEY,
+          evento_key: contado ? EVENTO_CONTADO : EVENTO_KEY,
           origen_type: 'Nota',
           origen_id: nota.id,
           revision: 1,
@@ -959,7 +990,7 @@ module Contabilidad
           total_debito: debitos,
           total_credito: creditos,
           lineas: lineas,
-          idempotency_key: IdentidadEvento.clave(evento_key: EVENTO_KEY, origen_type: 'Nota', origen_id: nota.id, revision: 1),
+          idempotency_key: IdentidadEvento.clave(evento_key: contado ? EVENTO_CONTADO : EVENTO_KEY, origen_type: 'Nota', origen_id: nota.id, revision: 1),
           fingerprint: nil
         }.tap do |propuesta|
           propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)

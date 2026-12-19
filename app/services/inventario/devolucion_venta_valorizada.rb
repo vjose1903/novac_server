@@ -349,7 +349,7 @@ module Inventario
       rows = MovimientoInventarioValorizado.where(
         tipo: 'devolucion_venta', movimiento_venta_origen_id: origen.id,
         origen_type: 'Nota', origen_id: active_note_ids
-      ).order(:id).lock.to_a
+      ).where.not(origen_id: nota.id).order(:id).lock.to_a
       [origen, politica, rows.sum { |row| row.cantidad_base.to_d }, rows.sum { |row| row.valor_funcional.to_d }]
     end
 
