@@ -48,13 +48,28 @@ class CajaOperativa < ApplicationRecord
     Time.zone.local(fecha.year, fecha.month, fecha.day, 8, 1)
   end
 
-  # Caller holds the exclusive lock and a transaction.
-  def self.cambiar!(fecha:, accion:, usuario:, motivo: nil)
+  def self.validar_fecha_cambio!(fecha)
     raise ArgumentError, 'Solo se puede cambiar la caja del día actual.' unless fecha == Time.zone.today
     actual = estado_actual
     if actual&.cerrada? && actual.fecha_operativa != fecha
       raise ArgumentError, 'La caja sigue cerrada hasta el siguiente día laboral.'
     end
+  end
+
+  def self.validar_reapertura!(caja, cuadre_anterior)
+    cierre_legacy = !caja.persisted? && cuadre_anterior.present?
+    unless caja.cerrada? || cierre_legacy
+      raise ArgumentError, 'La caja no tiene un cierre operativo para reabrir.'
+    end
+    cuadre = caja.cuadre_caja || cuadre_anterior
+    if cuadre.present? && cuadre.status != 'reopened'
+      raise ArgumentError, 'Reabra primero el cuadre asociado antes de abrir la caja.'
+    end
+  end
+
+  # Caller holds the exclusive lock and a transaction.
+  def self.cambiar!(fecha:, accion:, usuario:, motivo: nil)
+    validar_fecha_cambio!(fecha)
     caja = find_or_initialize_by(fecha_operativa: fecha)
     cuadre_anterior = CuadreCaja.blocking_for_documents_on(fecha).order(id: :desc).first
     cierre_legacy = !caja.persisted? && cuadre_anterior.present?
@@ -64,11 +79,9 @@ class CajaOperativa < ApplicationRecord
     if accion == 'abrir' && caja.cerrada?
       raise ArgumentError, 'La caja ya está cerrada. Use la opción de reapertura.'
     end
-    if accion == 'reabrir' && !caja.cerrada? && !cierre_legacy
-      raise ArgumentError, 'La caja no tiene un cierre operativo para reabrir.'
-    end
-    if accion == 'reabrir' && (caja.cuadre_caja || cuadre_anterior)&.status != 'reopened' && (caja.cuadre_caja || cuadre_anterior).present?
-      raise ArgumentError, 'Reabra primero el cuadre asociado antes de abrir la caja.'
+    if accion == 'reabrir'
+      validar_reapertura!(caja, cuadre_anterior)
+      raise ArgumentError, 'Indique el motivo de la reapertura de caja.' if motivo.to_s.strip.blank?
     end
     if cierre_legacy && accion != 'reabrir'
       raise ArgumentError, 'Ya existe un cuadre para esta fecha. Actualice la consulta.'
@@ -86,7 +99,7 @@ class CajaOperativa < ApplicationRecord
     end
     caja.cuadre_caja ||= cuadre_anterior if cierre_legacy
     caja.save!
-    caja.eventos.create!(user: usuario, accion: accion, motivo: motivo)
+    caja.eventos.create!(user: usuario, accion: accion, motivo: motivo.to_s.strip.presence)
     caja
   end
 

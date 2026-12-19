@@ -1,5 +1,6 @@
 class CuadreCajasController < ApplicationController
   before_action :set_cuadre, only: [:show, :update, :destroy, :submit, :approve, :reject, :reopen, :update_notes]
+  before_action :autorizar_reapertura_cuadre!, only: :reopen
 
   # GET /cuadre_cajas
   def index
@@ -36,10 +37,9 @@ class CuadreCajasController < ApplicationController
 
   def estado_caja
     accion = params[:accion].to_s
-    permiso = accion == 'reabrir' ? 'cuadre_caja_reopen' : 'cuadre_caja_create'
-    unless current_user && current_user.get_permisos.any? { |registro| registro['permiso'] == permiso }
-      return render json: { data: nil, msg: ['No tienes permiso para cambiar el estado de caja.'] }, status: :forbidden
-    end
+    permiso = { 'abrir' => 'cuadre_caja_create', 'cerrar' => 'cuadre_caja_create', 'reabrir' => 'cuadre_caja_reopen_caja' }[accion]
+    raise ArgumentError, 'Acción de caja inválida.' unless permiso
+    return unless autorizar_permiso_cuadre!(permiso)
 
     fecha = Date.iso8601(params[:fecha_operativa].to_s)
     resultado = CajaOperativa.transaction do
@@ -49,6 +49,26 @@ class CuadreCajasController < ApplicationController
     end
     Response.new.tap { |res| res.set_data(resultado) }.send_response self
   rescue ArgumentError, ActiveRecord::RecordInvalid => e
+    Response.new.tap do |res|
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.add_msg(e.message)
+    end.send_response self
+  end
+
+  # Comprueba las reglas sin cambiar el estado; el POST vuelve a verificarlas.
+  def validar_reapertura_caja
+    return unless autorizar_permiso_cuadre!('cuadre_caja_reopen_caja')
+
+    fecha = Date.iso8601(params[:fecha_operativa].to_s)
+    CajaOperativa.transaction do
+      CajaOperativa.lock_state!(shared: true)
+      CajaOperativa.validar_fecha_cambio!(fecha)
+      caja = CajaOperativa.find_or_initialize_by(fecha_operativa: fecha)
+      cuadre = CuadreCaja.blocking_for_documents_on(fecha).order(id: :desc).first
+      CajaOperativa.validar_reapertura!(caja, cuadre)
+    end
+    Response.new.tap { |res| res.set_data({ puede_reabrir: true }) }.send_response self
+  rescue ArgumentError => e
     Response.new.tap do |res|
       res.set_status(HTTP_STATUS_CODE[:conflict])
       res.add_msg(e.message)
@@ -91,7 +111,8 @@ class CuadreCajasController < ApplicationController
   end
 
   def checkTodayCuadre
-    return Response.new(params, nil, { existe_cuadre_hoy: CuadreCaja.submitted_or_approved_today? } , nil, {all: true}).send_response self
+    return Response.new(params, nil, { existe_cuadre_hoy: CuadreCaja.submitted_or_approved_today?,
+      estado_caja: CajaOperativa.payload }, nil, {all: true}).send_response self
   end
 
   def checkDateTimeCuadre
@@ -113,6 +134,17 @@ class CuadreCajasController < ApplicationController
   end
 
   private
+
+  def autorizar_reapertura_cuadre!
+    autorizar_permiso_cuadre!('cuadre_caja_reopen')
+  end
+
+  def autorizar_permiso_cuadre!(permiso)
+    return true if current_user && current_user.get_permisos.any? { |registro| registro['permiso'] == permiso }
+
+    render json: { data: nil, msg: ['No tienes permiso para realizar esta acción de caja.'] }, status: :forbidden
+    false
+  end
 
   def transition(status)
     resultado = @cuadre_caja.transition_to!(status, get_current_user, params[:reason] || params[:motivo])

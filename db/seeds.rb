@@ -230,6 +230,7 @@ if role_administrador.nil?
   puts "ERROR- role administrador: ".red + "#{role_administrador.errors.to_json}" if !role_administrador.errors.empty?
 end
 
+# El Administrador recibe todas las acciones visibles, incluida cuadre_caja_reopen_caja.
 all_permisos_aciones         = PermisoAccion.all
 
 all_permisos_aciones.each do | permiso_accion_backend |

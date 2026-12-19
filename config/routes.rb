@@ -77,6 +77,7 @@ Rails.application.routes.draw do
       get "system_income_preview" => "cuadre_cajas#systemIncomePreview"
       post "prepare"           => "cuadre_cajas#prepare"
       post "estado_caja"       => "cuadre_cajas#estado_caja"
+      get "validar_reapertura_caja" => "cuadre_cajas#validar_reapertura_caja"
     end
     member do
       post "submit"            => "cuadre_cajas#submit"
