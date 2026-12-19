@@ -11,7 +11,7 @@ module Contabilidad
       end
     end
 
-    # Ajustes monetarios sin cobros ni revaluaciones. La liberación se calcula
+    # La liberación se calcula
     # sobre los valores históricos acumulados, incluido el último residual.
     def preparar!(nota)
       aplicaciones = nota.facturas_aplicadas.includes(:cabecera_factura, detalles_facturas_notas: :detalle_factura).to_a
@@ -29,8 +29,8 @@ module Contabilidad
           f.divisa&.is_principal == false && f.divisa_funcional_id.present? && f.tasa_aplicada.to_d.positive? && f.fecha_equivalente.present? &&
           f.total_divisa_decimal.present? && f.total_funcional_decimal.present? && f.fecha_equivalente.to_date <= nota.fecha_equivalente.to_date &&
           inicial&.evento == 'factura' && inicial.origen_inicial_coincide? &&
-          origen&.cabecera_factura_id == f.id && d.cantidad_en_unidades.to_d.zero?
-        raise Error, 'El ajuste FX requiere una venta a crédito con historial verificable y sin devolución física.'
+          origen&.cabecera_factura_id == f.id && d.cantidad_en_unidades.present? && d.cantidad_en_unidades.to_d >= 0
+        raise Error, 'El ajuste FX requiere una venta a crédito con historial verificable.'
       end
       activas = historial[:activas]
       ids_notas = FacturaAplicada.joins(:nota).where(cabecera_factura_id: f.id, notas: { estado: true })
@@ -46,7 +46,7 @@ module Contabilidad
       descuento = (d.descuento_real || d.descuento || 0).to_d
       tasa = f.tasa_aplicada.to_d
       saldo = f.balance.to_d.round(6)
-      saldo_disponible = inicial.importe_divisa.to_d - activas.sum(&:importe_divisa).to_d
+      saldo_disponible = historial[:saldo_divisa]
       raise Error, 'El saldo operativo no coincide con las partidas FX y la nota actual.' unless
         saldo == saldo_disponible || saldo == (saldo_disponible - total).round(6)
       unless total.positive? && itbis >= 0 && descuento >= 0 && total >= itbis &&
@@ -62,12 +62,13 @@ module Contabilidad
       importes = { 'ingreso_ventas' => ingreso, 'descuento_ventas' => descuento, 'itbis_ventas' => itbis, 'cuenta_por_cobrar' => total }
       raise Error, 'El ajuste no contiene importes contables positivos.' unless ingreso.positive?
       validar_limites_linea!(origen, activas, total, itbis, descuento)
-      montos = montos_historicos!(asiento, d, activas, importes)
+      validar_cantidad_linea!(origen, d, activas, total, itbis, descuento) if d.cantidad_en_unidades.to_d.positive?
+      montos = montos_historicos!(asiento, d, activas, importes, historial)
       { factura: f, detalle: d, asiento: asiento, inicial: inicial, importes: importes,
         montos_funcionales: montos, tasa: tasa, total: total }
     end
 
-    def propuesta!(nota, plantilla)
+    def propuesta!(nota, plantilla, incluir_costos: false)
       plan = preparar!(nota)
       f, d, asiento, tasa = plan.values_at(:factura, :detalle, :asiento, :tasa)
       configuradas = plantilla.lineas_plantillas_asientos_automaticos.to_a.sort_by(&:orden)
@@ -105,6 +106,13 @@ module Contabilidad
             ajuste_redondeo_funcional: 0
           } }
       end
+      if incluir_costos && d.cantidad_en_unidades.to_d.positive? && Inventario::MovimientoFisico.inventariable?(d.articulo)
+        costos = AsientosAutomaticos::NotaCreditoVenta.new.lineas_costo_fx!(nota: nota, plantilla: plantilla)
+        costos.each do |linea|
+          linea[:orden] = lineas.length + 1
+          lineas << linea
+        end
+      end
       debitos = lineas.sum { |l| l[:valor_debito].to_d }
       creditos = lineas.sum { |l| l[:valor_credito].to_d }
       raise Error, 'El ajuste FX no balancea con los valores históricos.' unless debitos == creditos && debitos.positive?
@@ -138,7 +146,7 @@ module Contabilidad
     def revertir_partida!(nota, asiento, fecha)
       original = PartidaCuentaCobrarDivisa.find_by!(origen_type: 'Nota', origen_id: nota.id, evento: 'nota_credito')
       historial = historial!(original.cabecera_factura, fecha.to_date)
-      unless historial[:activas].last&.id == original.id
+      unless historial[:ultimo]&.id == original.id
         raise Error, 'Solo se puede revertir la última nota activa y después de sus movimientos compensados.'
       end
       revision = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: original.cabecera_factura_id, evento: 'reversa').maximum(:revision).to_i + 1
@@ -159,40 +167,9 @@ module Contabilidad
     private
 
     def historial!(factura, fecha)
-      partes = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id).order(:id).lock.to_a
-      inicial = partes.first
-      unless inicial&.evento == 'factura' && inicial.origen_inicial_coincide? &&
-          partes.all? { |p| p.cliente_id == factura.cliente_id && p.divisa_id == factura.divisa_id &&
-            p.configuracion_moneda_extranjera_id == factura.configuracion_moneda_extranjera_id &&
-            p.configuracion_moneda_extranjera_version == factura.configuracion_moneda_extranjera_version &&
-            p.fecha_operacion <= fecha } && partes.map(&:fecha_operacion) == partes.map(&:fecha_operacion).sort
-        raise Error, 'La factura no tiene una historia FX verificable para esa fecha o tiene movimientos posteriores.'
+      NotaCreditoVentaFxHistorial.new.cargar!(factura, fecha) do |partida, inicial|
+        validar_nota_historica!(partida, inicial)
       end
-      activas = []
-      partes.drop(1).each do |p|
-        if p.evento == 'nota_credito'
-          validar_nota_historica!(p, inicial)
-          activas << p
-        elsif p.evento == 'reversa'
-          original = activas.last
-          gl = p.detalle_asiento_contable
-          gl_original = original&.detalle_asiento_contable
-          unless original && p.partida_origen_id == original.id && p.origen_type == 'Nota' &&
-              p.origen_id == original.origen_id && p.lado == 'debito' && p.fuente_tasa == 'reversa' &&
-              p.importe_divisa == original.importe_divisa && p.importe_funcional == original.importe_funcional &&
-              p.tasa_aplicada == original.tasa_aplicada && p.fecha_tasa == original.fecha_tasa &&
-              gl && gl_original && gl.rol_contable == 'cuenta_por_cobrar' && gl.origen_type == 'Nota' &&
-              gl.origen_id == original.origen_id && gl.cuenta_contable_auxiliar_id == gl_original.cuenta_contable_auxiliar_id &&
-              gl.cuenta_contable_control_id == gl_original.cuenta_contable_control_id &&
-              gl.valor_debito.to_d == original.importe_funcional && gl.valor_credito.to_d.zero?
-            raise Error, 'La reversa FX no compensa la última nota activa con su cuenta histórica.'
-          end
-          activas.pop
-        else
-          raise Error, 'El ajuste FX no admite cobros, revaluaciones u otros movimientos del auxiliar.'
-        end
-      end
-      { inicial: inicial, activas: activas }
     end
 
     def validar_nota_historica!(partida, inicial)
@@ -203,7 +180,7 @@ module Contabilidad
         evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: partida.origen_id, estado: 'procesada')
       unless nota.is_a?(Nota) && detalle.is_a?(DetalleFacturaNota) &&
           detalle.factura_aplicada&.cabecera_factura_id == inicial.cabecera_factura_id &&
-          detalle.cantidad_en_unidades.to_d.zero? && partida.partida_origen_id == inicial.id &&
+          detalle.cantidad_en_unidades.present? && detalle.cantidad_en_unidades.to_d >= 0 && partida.partida_origen_id == inicial.id &&
           partida.lado == 'credito' && partida.fuente_tasa == 'valor_en_libros' &&
           partida.fecha_tasa == inicial.fecha_tasa && partida.importe_divisa == detalle.total.to_d.abs &&
           posting&.procesada_historicamente? && posting.cabeza_asiento_contable&.estado? &&
@@ -244,10 +221,33 @@ module Contabilidad
       end
     end
 
-    def montos_historicos!(asiento, detalle, activas, importes)
+    def validar_cantidad_linea!(origen, detalle, activas, total, itbis, descuento)
+      cantidad = origen.cantidad_en_unidades.to_d
+      previas = activas.map(&:origen_detalle).select { |d| d.detalle_factura_id == origen.id }
+      anterior = previas.sum { |d| d.cantidad_en_unidades.to_d }
+      actual = anterior + detalle.cantidad_en_unidades.to_d
+      raise Error, 'La devolución supera la cantidad histórica disponible.' unless cantidad.positive? && actual <= cantidad
+
+      proporcion = ->(importe) do
+        (importe * actual / cantidad).round(2, BigDecimal::ROUND_HALF_UP) -
+          (importe * anterior / cantidad).round(2, BigDecimal::ROUND_HALF_UP)
+      end
+      base = origen.total_divisa_decimal.to_d - origen.itbis_divisa_decimal.to_d
+      esperado_itbis = if AsientosAutomaticos::NotaCreditoVenta.new.send(:puede_acreditar_itbis?, detalle.factura_aplicada.nota, origen.cabecera_factura)
+        proporcion.call(origen.itbis_divisa_decimal.to_d)
+      else
+        0
+      end
+      unless total == proporcion.call(base) + esperado_itbis && itbis == esperado_itbis &&
+          descuento == proporcion.call(origen.descuento_divisa_decimal.to_d)
+        raise Error, 'El importe de la devolución no coincide con la proporción histórica de la cantidad.'
+      end
+    end
+
+    def montos_historicos!(asiento, detalle, activas, importes, historial)
       montos = {}
       importes.each do |rol, importe|
-        next if importe.zero?
+        next if importe.zero? || rol == 'cuenta_por_cobrar'
 
         original = linea_historica!(asiento, rol, detalle.detalle_factura_id)
         lado_original = %w[ingreso_ventas itbis_ventas].include?(rol) ? :valor_credito : :valor_debito
@@ -291,19 +291,23 @@ module Contabilidad
       # CxC absorbe únicamente la diferencia de redondeo demostrable entre los
       # componentes; el último ajuste debe agotar exactamente el saldo histórico.
       cxc = montos.fetch('ingreso_ventas') + montos.fetch('itbis_ventas', 0) - montos.fetch('descuento_ventas', 0)
-      calculado = montos.fetch('cuenta_por_cobrar')
+      nominal_disponible = historial.fetch(:saldo_divisa)
+      funcional_disponible = historial.fetch(:saldo_funcional)
+      importe_cxc = importes.fetch('cuenta_por_cobrar')
+      raise Error, 'La nota supera el saldo FX pendiente de la factura.' unless importe_cxc <= nominal_disponible && nominal_disponible.positive?
+      calculado = if importe_cxc == nominal_disponible
+        funcional_disponible
+      else
+        (funcional_disponible * importe_cxc / nominal_disponible).round(6, BigDecimal::ROUND_HALF_UP)
+      end
       raise Error, 'Los componentes del ajuste no concilian con la CxC histórica.' unless
         (cxc - calculado).abs <= BigDecimal('0.000003')
       original_cxc = linea_historica!(asiento, 'cuenta_por_cobrar', detalle.detalle_factura_id)
-      usado_cxc = activas.sum(&:importe_funcional).to_d
-      nominal_usado = activas.sum(&:importe_divisa).to_d
-      total_original = original_cxc.valor_debito.to_d
-      nominal_cxc = original_cxc.evidencia_moneda_detalle_asiento.importe_divisa.to_d
-      restante = total_original - usado_cxc
-      unless cxc.positive? && cxc <= restante && (nominal_usado + importes.fetch('cuenta_por_cobrar') != nominal_cxc || cxc == restante)
+      unless original_cxc.evidencia_moneda_detalle_asiento&.fuente_tasa == 'tasa_documento' &&
+          cxc.positive? && calculado.positive? && calculado <= funcional_disponible
         raise Error, 'Los componentes no concilian con la CxC histórica restante.'
       end
-      montos['cuenta_por_cobrar'] = cxc
+      montos['cuenta_por_cobrar'] = calculado
       montos
     end
   end

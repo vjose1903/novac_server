@@ -208,6 +208,14 @@ class Nota < ApplicationRecord
       raise CreationError, 'No se encontró el tipo de nota indicado.' unless tipo_de_factura
 
       lock_invoice_rows_and_validate_returns!(params)
+      factura_ids = (params[:facturas_aplicadas] || params['facturas_aplicadas']).map do |aplicacion|
+        (aplicacion[:cabecera_factura_id] || aplicacion['cabecera_factura_id']).to_i
+      end
+      ventas_fx = CabeceraFactura.where(id: factura_ids, tipo: 'venta').joins(:divisa).where(divisas: { is_principal: false }).exists? ||
+        PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: factura_ids)
+      if ventas_fx
+        raise CreationError, 'Las notas electrónicas de ventas FX requieren un flujo fiscal validado; no se reservó secuencia ni se envió a DGII.'
+      end
       check = Nota.check_facturas(params, is_electronica: true)
       raise CreationError, check.get_msgs.to_a.join(' ') unless check.status_valid
 
@@ -541,6 +549,7 @@ class Nota < ApplicationRecord
       raise CreationError, 'La nota no tiene un resultado aceptado pendiente de aplicar.' unless request.response_payload['state'] == 'accepted_pending_apply'
 
       nota = Nota.lock.find(request.record_id)
+      Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(nota.facturas_aplicadas.pluck(:cabecera_factura_id))
       dgii_response = request.response_payload['dgii_response'] || {}
       dgii_data = dgii_response['data'] || {}
       validar_nota_credito_sin_faltantes!(nota)
@@ -657,6 +666,7 @@ class Nota < ApplicationRecord
     validar_totales_aplicaciones!(params[:total] || params['total'], applications)
 
     invoice_ids = applications.map { |row| (row[:cabecera_factura_id] || row['cabecera_factura_id']).to_i }.uniq.sort
+    Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(invoice_ids)
     invoices = CabeceraFactura.where(id: invoice_ids).order(:id).lock.to_a
     raise CreationError, 'Una o más facturas seleccionadas ya no existen.' unless invoices.map(&:id) == invoice_ids
     if invoices.any? { |factura| RetencionAplicadaContable.activas.exists?(cabecera_factura_id: factura.id) ||
@@ -1459,6 +1469,7 @@ class Nota < ApplicationRecord
         raise Inventario::Idempotency::Conflict, 'La nota no tiene facturas aplicadas para revertir.' if aplicaciones.empty?
 
         factura_ids = aplicaciones.map(&:cabecera_factura_id).uniq.sort
+        Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(factura_ids)
         facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.to_a
         raise Inventario::Idempotency::Conflict, 'Una factura aplicada a la nota ya no existe.' unless facturas.map(&:id) == factura_ids
         nota_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i)

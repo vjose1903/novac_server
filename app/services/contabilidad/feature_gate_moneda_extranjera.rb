@@ -71,14 +71,33 @@ module Contabilidad
       return false unless partida&.evento == 'nota_credito' && partida.lado == 'credito' && partida.fuente_tasa == 'valor_en_libros'
       nota = partida.origen
       gl = partida.detalle_asiento_contable
+      detalle = partida.origen_detalle
       posting = gl && ContabilizacionAutomatica.find_by(cabeza_asiento_contable_id: gl.cabeza_asiento_contable_id,
         evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: nota&.id, estado: 'procesada')
       nota.is_a?(Nota) && posting&.procesada_historicamente? && gl.rol_contable == 'cuenta_por_cobrar' &&
         gl.origen_type == 'Nota' && gl.origen_id == nota.id && gl.valor_credito.to_d == partida.importe_funcional.to_d &&
-        partida.partida_origen&.evento == 'factura' && partida.origen_detalle.is_a?(DetalleFacturaNota) &&
-        partida.origen_detalle.cantidad_en_unidades.to_d.zero?
+        partida.partida_origen&.evento == 'factura' && detalle.is_a?(DetalleFacturaNota) &&
+        detalle.factura_aplicada&.nota_id == nota.id &&
+        detalle.factura_aplicada&.cabecera_factura_id == partida.cabecera_factura_id &&
+        detalle.cantidad_en_unidades.present? && detalle.cantidad_en_unidades.to_d >= 0 &&
+        retorno_nota_fx_coincide?(detalle, nota, posting.cabeza_asiento_contable)
     rescue ActiveRecord::RecordNotFound, NoMethodError
       false
+    end
+
+    def retorno_nota_fx_coincide?(detalle, nota, asiento)
+      cantidad = detalle.cantidad_en_unidades.to_d
+      return true if cantidad.zero? || !Inventario::MovimientoFisico.inventariable?(detalle.articulo)
+
+      movimientos = MovimientoInventarioValorizado.where(origen_type: 'Nota', origen_id: nota.id,
+        origen_detalle_type: 'DetalleFacturaNota', origen_detalle_id: detalle.id,
+        articulo_id: detalle.articulo_id, tipo: 'devolucion_venta', direccion: 'entrada', reversa_de_id: nil).to_a
+      return false unless movimientos.any? && movimientos.sum { |m| m.cantidad_base.to_d } == cantidad
+
+      costo = movimientos.sum { |m| m.valor_funcional.to_d }
+      lineas = asiento.detalles_asientos_contables.where(origen_detalle_type: 'DetalleFacturaNota', origen_detalle_id: detalle.id)
+      costo.positive? && lineas.where(rol_contable: 'costo_ventas').sum(:valor_credito).to_d == costo &&
+        lineas.where(rol_contable: 'inventario').sum(:valor_debito).to_d == costo
     end
 
     def reversa_nota_credito_fx_valida?(partida)

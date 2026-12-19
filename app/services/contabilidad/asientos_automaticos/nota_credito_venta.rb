@@ -17,20 +17,27 @@ module Contabilidad
 
       EVENTO_REVERSA_KEY = 'nota_credito_venta_reversion'.freeze
 
-      def validar!(nota:, preflight: false, asignaciones_faltantes: nil)
+      def validar!(nota:, preflight: false, asignaciones_faltantes: nil, post_proceso: false)
         return true unless nota_credito?(nota)
 
         validar_gate_al_facturar!(nota)
         if NotaCreditoVentaFx.aplica?(nota) && system_has_contabilidad != true
           raise ReglaIncompletaError, ['Las notas de ventas FX requieren contabilidad y subledger activos.']
         end
-        validar_devoluciones_wac!(nota, asignaciones_faltantes: asignaciones_faltantes)
+        # En FX el retorno ya está registrado cuando se construye el posting.
+        # La propuesta coteja su movimiento WAC sin volver a sumar la cantidad.
+        unless post_proceso && NotaCreditoVentaFx.aplica?(nota)
+          validar_devoluciones_wac!(nota, asignaciones_faltantes: asignaciones_faltantes)
+        end
         return true unless system_has_contabilidad == true || requiere_cogs_por_despacho?(nota)
 
         contexto!(nota)
         plantilla = plantilla_vigente!(nota)
         if NotaCreditoVentaFx.aplica?(nota)
           NotaCreditoVentaFx.new.propuesta!(nota, plantilla)
+          if nota.facturas_aplicadas.any? { |a| a.detalles_facturas_notas.any? { |d| d.cantidad_en_unidades.to_d.positive? && Inventario::MovimientoFisico.inventariable?(d.articulo) } }
+            validar_roles_costo_fx!(plantilla)
+          end
           PeriodoFiscal.with_open_period_for!(nota.fecha_equivalente.to_date)
           return true
         end
@@ -47,10 +54,10 @@ module Contabilidad
         validar_gate_al_facturar!(nota)
         return nil unless system_has_contabilidad == true || requiere_cogs_por_despacho?(nota)
 
-        validar!(nota: nota)
+        validar!(nota: nota, post_proceso: true)
         plantilla = plantilla_vigente!(nota)
         fx = NotaCreditoVentaFx.aplica?(nota) ? NotaCreditoVentaFx.new : nil
-        propuesta = fx ? fx.propuesta!(nota, plantilla) : construir_propuesta!(nota, plantilla)
+        propuesta = fx ? fx.propuesta!(nota, plantilla, incluir_costos: true) : construir_propuesta!(nota, plantilla)
         asiento = Persistidor.new.procesar(
           propuesta: propuesta,
           usuario_creador_id: usuario_creador_id,
@@ -140,7 +147,21 @@ module Contabilidad
         raise ReglaIncompletaError, [error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message]
       end
 
+      # Las devoluciones físicas conservan su costo funcional histórico aunque
+      # la parte comercial de la nota se exprese en otra moneda.
+      def lineas_costo_fx!(nota:, plantilla:)
+        validar_roles_costo_fx!(plantilla)
+        construir_propuesta!(nota, plantilla, solo_costo: true).fetch(:lineas)
+      end
+
       private
+
+      def validar_roles_costo_fx!(plantilla)
+        roles = plantilla.lineas_plantillas_asientos_automaticos.map(&:selector_key)
+        unless %w[costo_ventas inventario].all? { |rol| roles.include?(rol) }
+          raise ReglaIncompletaError, ['La plantilla debe incluir costo_ventas e inventario para la devolución física.']
+        end
+      end
 
       def validar_devoluciones_wac!(nota, asignaciones_faltantes: nil)
         detalles = nota.facturas_aplicadas.includes(detalles_facturas_notas: [:articulo, :detalle_factura])
@@ -288,7 +309,7 @@ module Contabilidad
           raise ReglaIncompletaError, ['La contabilización automática de notas solo está disponible para facturas de venta a crédito y adelantadas al_conducir con despacho asignado. Las ventas de contado requieren configurar un flujo seguro de contrapartida/reembolso.'] unless
             factura.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('Crédito').zero? && !factura.is_nota &&
               (!factura.is_adelantada? || es_adelantada_al_conducir) && factura.pre_factura.blank?
-          if factura.detalle_recibos.exists?
+          if factura.detalle_recibos.exists? && !NotaCreditoVentaFx.aplica?(nota)
             raise ReglaIncompletaError, ['La factura ya tiene cobros aplicados. La nota no revierte recibos ni caja/banco; configure primero un flujo seguro para saldos cobrados.']
           end
 
@@ -637,10 +658,11 @@ module Contabilidad
         true
       end
 
-      def construir_propuesta!(nota, plantilla)
+      def construir_propuesta!(nota, plantilla, solo_costo: false)
         aplicaciones = contexto!(nota)
-        validar_detalles!(nota, plantilla: plantilla)
+        validar_detalles!(nota, plantilla: plantilla) unless solo_costo
         lineas_plantilla = plantilla.lineas_plantillas_asientos_automaticos.to_a
+        lineas_plantilla = lineas_plantilla.select { |l| %w[costo_ventas inventario].include?(l.selector_key) } if solo_costo
         lineas = []
         aplicaciones.each do |aplicacion|
           factura = aplicacion.cabecera_factura
@@ -652,6 +674,8 @@ module Contabilidad
           )
           asiento_cogs = evento_cogs&.cabeza_asiento_contable
           aplicacion.detalles_facturas_notas.each do |detalle_nota|
+            next if solo_costo && (detalle_nota.cantidad_en_unidades.to_d.zero? || !Inventario::MovimientoFisico.inventariable?(detalle_nota.articulo))
+
             fuente = detalle_nota.detalle_factura
             cantidad_vendida = decimal!(fuente.cantidad_en_unidades, 'cantidad facturada')
             cantidad_actual = decimal!(detalle_nota.cantidad_en_unidades, 'cantidad devuelta')

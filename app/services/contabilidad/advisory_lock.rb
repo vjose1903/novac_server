@@ -2,6 +2,13 @@ require 'digest'
 
 module Contabilidad
   class AdvisoryLock
+    def self.acquire_cxc_fx_facturas!(factura_ids)
+      PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura_ids).distinct.order(:cabecera_factura_id)
+        .pluck(:cabecera_factura_id).each do |id|
+          acquire!("cxc-fx-cobro:factura:#{id}")
+        end
+    end
+
     def self.acquire!(key, connection: ActiveRecord::Base.connection)
       raise 'Advisory lock requires an open transaction.' unless connection.transaction_open?
 

@@ -396,6 +396,7 @@ class RecibosIngreso < ApplicationRecord
       return res
     end
 
+    Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(ids.map(&:to_i))
     facturas = CabeceraFactura.where(id: ids.map(&:to_i)).order(:id).lock.to_a
     unless facturas.length == ids.length && facturas.all? do |factura|
       factura.estado && factura.tipo.to_s.downcase == 'venta' && factura.cliente_id.to_s == cliente_id.to_s

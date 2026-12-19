@@ -54,7 +54,7 @@ module Contabilidad
           raise Error, 'El asiento original no tiene líneas para revertir.' if detalles_originales.empty?
           validar_limite_cuadre!(recibo, fecha)
           contexto_fx = contexto_fx_recibo!(recibo, detalles_recibo, detalles_originales)
-          bloquear_subledger_fx!(contexto_fx) if contexto_fx
+          bloquear_subledger_fx!(contexto_fx, fecha) if contexto_fx
 
           validar_aplicaciones_y_bloquear!(recibo, detalle_solicitado)
           periodo = PeriodoFiscal.with_open_period_for!(fecha)
@@ -153,7 +153,9 @@ module Contabilidad
         tenders = TenderReciboDivisa.includes(:cuenta_bancaria, :cuenta_contable, :divisa, :divisa_funcional)
           .where(recibos_ingreso_id: recibo.id).order(:id).lock.to_a
         distribuciones = DistribucionTenderAplicacionDivisa.where(recibos_ingreso_id: recibo.id).order(:id).lock.to_a
-        partidas = PartidaCuentaCobrarDivisa.where(evento: 'cobro', origen_type: 'RecibosIngreso', origen_id: recibo.id).order(:id).lock.to_a
+        # Las partidas son inmutables. El bloqueo del auxiliar se toma después
+        # del advisory de factura, en bloquear_subledger_fx!.
+        partidas = PartidaCuentaCobrarDivisa.where(evento: 'cobro', origen_type: 'RecibosIngreso', origen_id: recibo.id).order(:id).to_a
         tiene_evidencia_gl_fx = detalles_originales.any? do |detalle|
           %w[recibo_fx valor_en_libros].include?(detalle.evidencia_moneda_detalle_asiento&.fuente_tasa)
         end
@@ -340,23 +342,23 @@ module Contabilidad
           partida.origen_id.to_s == recibo.id.to_s && partida.fecha_operacion.to_date == recibo.fecha_equivalente.to_date
       end
 
-      def bloquear_subledger_fx!(contexto)
+      def bloquear_subledger_fx!(contexto, fecha)
         if contexto[:multiple]
           contexto.fetch(:aplicaciones).sort_by { |a| a[:factura_id] }.each do |a|
-            bloquear_subledger_fx!(a)
+            bloquear_subledger_fx!(a, fecha)
           end
           return
         end
         factura_id = contexto.fetch(:factura_id)
         AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{factura_id}")
-        partidas = PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura_id).order(:id).lock.to_a
         partida_origen = contexto.fetch(:partida)
-        raise Error, 'El asiento FX no es el último movimiento del subledger CxC; revierta primero los movimientos posteriores.' if
-          partidas.any? do |partida|
-            partida.id != partida_origen.id &&
-              (partida.fecha_operacion.to_date > partida_origen.fecha_operacion.to_date ||
-                (partida.fecha_operacion.to_date == partida_origen.fecha_operacion.to_date && partida.id > partida_origen.id))
-          end
+        factura = CabeceraFactura.lock.find(factura_id)
+        historial = NotaCreditoVentaFxHistorial.new.cargar!(factura, fecha)
+        unless historial[:ultimo]&.id == partida_origen.id && historial[:ultimo].evento == 'cobro'
+          raise Error, 'El cobro FX no es el último movimiento activo; revierta primero los movimientos posteriores.'
+        end
+      rescue NotaCreditoVentaFx::Error => error
+        raise Error, error.message
       end
 
       def bloquear_liquidaciones_deposito_vinculadas!(recibo)

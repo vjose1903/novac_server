@@ -160,7 +160,9 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
         { orden: 2, concepto: 'CxC', lado: 'credito', importe_key: 'valor_funcional', ambito: 'detalle',
           selector_tipo: 'cuenta_origen', selector_key: 'cuenta_por_cobrar', omitir_si_cero: false }
       ]).validar_completa!
-      venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_params(SecureRandom.uuid), true) } }
+      venta_payload = venta_params(SecureRandom.uuid)
+      venta_payload[:tasa_manual] = '58.1234567'
+      venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_payload, true) } }
       assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
       factura = CabeceraFactura.find(venta.get_data[:id] || venta.get_data['id'])
       detalle = factura.detalle_facturas.sole
@@ -202,17 +204,159 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
         respuesta = anular.call(nota)
         assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
       end
-      assert_equal [100, 100, 5800], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      assert_equal [100, 100, BigDecimal('5812.345670')], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
       assert_equal 7, PartidaCuentaCobrarDivisa.where(cabecera_factura_id: factura.id).count
       exceso = crear_nota.call('100.01')
       refute exceso.status_valid
       refute crear_nota.call('1', SecureRandom.uuid, '2026-12-09').status_valid
-      assert_equal [100, 100, 5800], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      assert_equal [100, 100, BigDecimal('5812.345670')], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
     ensure
       anteriores.each { |key, value| gates.send(:remove_const, key); gates.const_set(key, value) }
       %i[@credito @credito_electronica @debito @debito_electronica].each do |ivar|
         TiposNotasId.remove_instance_variable(ivar) if TiposNotasId.instance_variable_defined?(ivar)
       end
+    end
+  end
+
+  test 'QA NC FX física tras cobro conserva WAC y GL y revierte en orden' do
+    qa_assert_database_contable!
+    travel_to Time.zone.local(2026, 12, 10, 12)
+    tipos_cache = %i[@credito @credito_electronica @debito @debito_electronica]
+    tipos_cache.each { |v| TiposNotasId.remove_instance_variable(v) if TiposNotasId.instance_variable_defined?(v) }
+    gates = Contabilidad::FeatureGateMonedaExtranjera
+    keys = %i[VENTAS_FX_HABILITADAS PARTIDAS_CXC_FX_HABILITADAS PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      PARTIDAS_CXC_COBROS_FX_HABILITADAS RECIBOS_FX_HABILITADOS]
+    anteriores = keys.to_h { |key| [key, gates.const_get(key)] }
+    begin
+      keys.each { |key| gates.send(:remove_const, key); gates.const_set(key, true) }
+      tipo = tipo_factura!('nota_de_credito', 'Nota crédito QA')
+      tipo.update_columns(serie: 'normal', referencia: '04')
+      insert_test_row(SecuenciaComprobante, tipo_factura_id: tipo.id, secuencia: 90_000_000, referencia: '04',
+        desde: 90_000_000, hasta: 90_000_010, fecha_compra: Date.new(2026, 1, 1),
+        fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
+      tipo_bien = insert_test_row(TipoArticulo, descripcion: 'Bien NC FX QA', tipo: TipoArticuloType.venta_normal)
+      @article.update_columns(tipo_articulo_id: tipo_bien.id, existencia: 0, costo_principal: 10,
+        created_at: Time.zone.local(2026, 12, 9, 12), updated_at: Time.zone.local(2026, 12, 9, 12))
+      activo = CuentaContable.find(@cxc_config.cuenta_contable_id).grupo_cuenta_id
+      nominal = insert_test_row(GrupoCuenta, descripcion: 'Costo NC FX', grupo: 5, origen: 'D', tipo: 'N', estado: true)
+      cuentas = {}
+      { 'inventario' => [activo, 'D', 'R'], 'costo_ventas' => [nominal.id, 'D', 'N'] }.each do |key, (grupo, origen, clase)|
+        control = insert_test_row(CuentaContable, grupo_cuenta_id: grupo, descripcion: "Control #{key}",
+          codigo: "C#{key}-#{SecureRandom.hex(3)}", nivel: 2, origen: origen, tipo: clase, is_control: true, estado: true)
+        cuenta = insert_test_row(CuentaContable, grupo_cuenta_id: grupo, descripcion: "Aux #{key}",
+          codigo: "A#{key}-#{SecureRandom.hex(3)}", nivel: 3, origen: origen, tipo: clase, is_control: false,
+          estado: true, cuenta_control_id: control.id)
+        cfg = insert_test_row(ConfiguracionEntidadCuenta, entidad: 'articulo', key: key, descripcion: key,
+          cuenta_contable_id: control.id, has_individual: true, has_comun: false)
+        insert_test_row(EntidadCuentaContable, configuracion_entidad_cuenta_id: cfg.id, origen_entidad_type: 'Articulo',
+          origen_entidad_id: @article.id, tipo_agrupacion_contable: 'individual', cuenta_contable_id: cuenta.id, key: key, is_comun: false)
+        cuentas[key] = [cuenta.id, cfg.id]
+      end
+      insert_test_row(ConfiguracionInventarioCosteo, singleton_key: 'principal', revision: 1,
+        itbis_recuperable: 'separar_credito_fiscal', cargos_indirectos: 'registrar_como_gasto',
+        devoluciones_compra: 'revertir_costo_origen', devoluciones_venta: 'revertir_costo_origen',
+        compras_retroactivas: 'bloquear_si_hay_movimientos_posteriores', inventario_negativo: 'bloquear',
+        evento_salida_factura_adelantada: 'al_facturar')
+      create_template!('factura_venta_costo_ventas', cuentas.map.with_index do |(key, (_, cfg)), i|
+        { orden: i + 1, concepto: key, lado: key == 'costo_ventas' ? 'debito' : 'credito', importe_key: 'valor_funcional',
+          ambito: 'detalle', selector_tipo: 'entidad_configurada', selector_entidad: 'articulo', selector_key: key,
+          configuracion_entidad_cuenta_id: cfg, omitir_si_cero: false }
+      end).validar_completa!
+      create_template!('nota_credito_venta', %w[ingreso_ventas cuenta_por_cobrar costo_ventas inventario].map.with_index do |key, i|
+        { orden: i + 1, concepto: key, lado: %w[cuenta_por_cobrar costo_ventas].include?(key) ? 'credito' : 'debito',
+          importe_key: 'valor_funcional', ambito: 'detalle', selector_tipo: 'cuenta_origen', selector_key: key,
+          omitir_si_cero: %w[costo_ventas inventario].include?(key) }
+      end).validar_completa!
+      apertura = Inventario::Apertura.new
+      lote = apertura.crear!(atributos: { fecha_corte: '2026-12-10', request_key: SecureRandom.uuid, detalles: [{
+        articulo_id: @article.id, cantidad_base: '10', costo_unitario_funcional: '10', existencia_snapshot: '0',
+        articulo_updated_at_snapshot: @article.reload.updated_at.iso8601(6) }] }, actor: @actor)
+      with_actor { apertura.aprobar!(apertura: lote, request_key: SecureRandom.uuid, actor: @actor) }
+      venta_params_fx = venta_params(SecureRandom.uuid)
+      venta_params_fx[:total_factura] = venta_params_fx[:Bruto] = venta_params_fx[:balance] = 400
+      linea = venta_params_fx[:detalle_facturas].first
+      linea[:cantidad] = linea[:cantidad_en_unidades] = 4
+      linea[:total] = 400
+      venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_params_fx, true) } }
+      assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+      factura = CabeceraFactura.find(venta.get_data[:id] || venta.get_data['id'])
+      detalle = factura.detalle_facturas.sole
+      cuentas.each do |key, (historica, cfg)|
+        cuenta = CuentaContable.find(historica)
+        sustituta = insert_test_row(CuentaContable, grupo_cuenta_id: cuenta.grupo_cuenta_id,
+          descripcion: "Nueva #{key}", codigo: "N#{key}-#{SecureRandom.hex(3)}", nivel: 3,
+          origen: cuenta.origen, tipo: cuenta.tipo, is_control: false, estado: true, cuenta_control_id: cuenta.cuenta_control_id)
+        EntidadCuentaContable.where(configuracion_entidad_cuenta_id: cfg, origen_entidad_type: 'Articulo',
+          origen_entidad_id: @article.id).update_all(cuenta_contable_id: sustituta.id)
+      end
+      recibo_params_fx = recibo_params(factura, importe: 100)
+      recibo_params_fx[:fecha_equivalente] = '2026-12-10'
+      recibo = with_actor { with_open_period { RecibosIngreso.create_update_recibo(recibo_params_fx, true) } }
+      assert recibo.status_valid, recibo.get_msgs.to_a.join(' | ')
+      recibo_id = DetalleRecibo.find_by!(cabecera_factura_id: factura.id).recibos_ingreso_id
+      crear = lambda do |cantidad, monto, fecha, key = SecureRandom.uuid|
+        p = ActionController::Parameters.new(idempotency_key: key, cliente_id: @cliente.id, tipo_factura_id: tipo.id,
+          serie: 'normal', fecha_equivalente: fecha, bruto: monto, itbis: 0, total: monto,
+          facturas_aplicadas: [{ cabecera_factura_id: factura.id, total: monto, detalles_facturas_notas: [{
+            articulo_id: @article.id, detalle_factura_id: detalle.id, codigo: detalle.codigo, unidad: 'Unidad',
+            cantidad: cantidad, cantidad_origin: 4, cantidad_en_unidades: cantidad, itbis: 0, itbis_real: 0,
+            descuento: 0, descuento_real: 0, precio: 100, precio_real: 100, costo: 10, total: monto }] }])
+        with_actor { with_open_period { Nota.create_nota(p) } }
+      end
+      ids = [1, 2].map.with_index do |cantidad, i|
+        key = SecureRandom.uuid
+        r = crear.call(cantidad, cantidad * 100, '2026-12-10', key)
+        assert r.status_valid, r.get_msgs.to_a.join(' | ')
+        id = r.get_data[:id] || r.get_data['id']
+        replay = crear.call(cantidad, cantidad * 100, '2026-12-10', key)
+        assert replay.status_valid, replay.get_msgs.to_a.join(' | ')
+        assert_equal id, replay.get_data[:id] || replay.get_data['id']
+        id
+      end
+      saldo = SaldoInventarioValorizado.find(@article.id)
+      assert_equal [9, 90, 0, 0, 0], [@article.reload.existencia, saldo.reload.valor_funcional,
+        factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      ids.each_with_index do |id, i|
+        gl = ContabilizacionAutomatica.find_by!(evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: id)
+          .cabeza_asiento_contable.detalles_asientos_contables
+        assert_equal (i + 1) * 10, gl.find_by!(rol_contable: 'inventario').valor_debito_decimal
+        assert_equal (i + 1) * 10, gl.find_by!(rol_contable: 'costo_ventas').valor_credito_decimal
+        assert_equal cuentas.fetch('inventario').first, gl.find_by!(rol_contable: 'inventario').cuenta_contable_auxiliar_id
+        assert_equal cuentas.fetch('costo_ventas').first, gl.find_by!(rol_contable: 'costo_ventas').cuenta_contable_auxiliar_id
+        assert_equal gl.sum(:valor_debito_decimal), gl.sum(:valor_credito_decimal)
+      end
+      refute crear.call(1, 100, '2026-12-14').status_valid
+      revertir_recibo = lambda do |key|
+        with_actor do
+          with_open_period do
+            Contabilidad::AsientosAutomaticos::ReversorRecibo.new.revertir!(recibo_id: recibo_id, tipo: 'by_id',
+              fecha_efectiva: '2026-12-10', motivo: 'QA', request_key: key, actor: @actor)
+          end
+        end
+      end
+      error = assert_raises(Contabilidad::AsientosAutomaticos::ReversorRecibo::Error) { revertir_recibo.call(SecureRandom.uuid) }
+      assert_match(/nota|posterior|últim/i, error.message)
+      cancelar = ->(id) { with_actor { with_open_period { Nota.anular_nota(ActionController::Parameters.new(
+        id: id, idempotency_key: SecureRandom.uuid, motivo_anulacion: 'QA')) } } }
+      refute cancelar.call(ids.first).status_valid
+      ids.reverse_each do |id|
+        r = cancelar.call(id)
+        assert r.status_valid, r.get_msgs.to_a.join(' | ')
+      end
+      assert_equal [6, 60, 300, 300, 17_400], [@article.reload.existencia, saldo.reload.valor_funcional,
+        factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      key_reversa = SecureRandom.uuid
+      reversa = revertir_recibo.call(key_reversa)
+      assert_equal reversa.id, revertir_recibo.call(key_reversa).id
+      assert_equal [400, 400, 23_200], [factura.reload.balance.to_d, saldo_cxc_divisa(factura), saldo_cxc_funcional(factura)]
+      total = crear.call(4, 400, '2026-12-10')
+      assert total.status_valid, total.get_msgs.to_a.join(' | ')
+      assert_equal [10, 100, 0, 0], [@article.reload.existencia, saldo.reload.valor_funcional,
+        factura.reload.balance.to_d, saldo_cxc_funcional(factura)]
+    ensure
+      anteriores.each { |key, value| gates.send(:remove_const, key); gates.const_set(key, value) }
+      tipos_cache.each { |v| TiposNotasId.remove_instance_variable(v) if TiposNotasId.instance_variable_defined?(v) }
+      travel_back
     end
   end
 
