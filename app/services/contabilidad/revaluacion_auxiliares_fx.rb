@@ -205,6 +205,9 @@ module Contabilidad
           raise Error, 'La reversa debe registrarse el primer día del mes siguiente.'
         end
         ids = original.lineas.pluck(:cabecera_factura_id)
+        ids_cxc = original.lineas.where(tipo: 'cxc').distinct.order(:cabecera_factura_id).pluck(:cabecera_factura_id)
+        ids_cxc.each { |id| AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{id}") }
+        raise Error, 'Hay notas electrónicas FX pendientes sobre estos auxiliares.' if ReservaNotaCreditoVentaFx.para_facturas?(ids_cxc)
         [PartidaCuentaCobrarDivisa, PartidaCuentaPagarDivisa].each do |clase|
           raise Error, 'Hay liquidaciones u otros movimientos posteriores: no se puede revertir sin corregirlos primero.' if
             clase.where(cabecera_factura_id: ids)
@@ -265,6 +268,7 @@ module Contabilidad
     def bloquear_documentos!(fecha)
       ids_cxc = PartidaCuentaCobrarDivisa.where('fecha_operacion <= ?', fecha).distinct.order(:cabecera_factura_id).pluck(:cabecera_factura_id)
       ids_cxc.each { |id| AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{id}") }
+      raise Error, 'Hay notas electrónicas FX pendientes sobre estos auxiliares.' if ReservaNotaCreditoVentaFx.para_facturas?(ids_cxc)
       ids_cxp = PartidaCuentaPagarDivisa.where('fecha_operacion <= ?', fecha).distinct.order(:cabecera_factura_id).pluck(:cabecera_factura_id)
       ids_cxp.each { |id| AdvisoryLock.acquire!("cxp-fx-factura:#{id}") }
       CabeceraFactura.where(id: (ids_cxc + ids_cxp).uniq).order(:id).lock.load

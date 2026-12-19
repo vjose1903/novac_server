@@ -3,8 +3,10 @@ import { Articulo } from "@core/types/articulo.types";
 import { ClienteI } from "@core/types/cliente.types";
 import { FacturaI } from "@core/types/factura.types";
 import { documentTypeT } from "@core/types/document.types";
+import { NotaVentaFxFiscal } from '@utils/typescript/notaVentaFx';
 
 export interface NotaI {
+  nota_venta_fx_fiscal?: NotaVentaFxFiscal;
   cliente_id:         number;
   user_id:            null;
   fecha_valida:       string;

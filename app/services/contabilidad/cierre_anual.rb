@@ -129,6 +129,10 @@ module Contabilidad
     def validar_actividad_pendiente!(periodo)
       raise ErrorCierre, 'El período fiscal debe tener un rango válido de fechas.' unless periodo.fecha_inicio && periodo.fecha_cierre && periodo.fecha_inicio <= periodo.fecha_cierre
 
+      if ReservaNotaCreditoVentaFx.pendientes(fecha_desde: periodo.fecha_inicio, fecha_hasta: periodo.fecha_cierre).exists?
+        raise ErrorCierre, 'No se puede cerrar el ejercicio: hay notas de crédito FX pendientes de confirmación o aplicación fiscal.'
+      end
+
       no_validados = CabezaAsientoContable.where(
         periodo_fiscal_id: periodo.id,
         estado: true,

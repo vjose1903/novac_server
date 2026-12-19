@@ -28,6 +28,8 @@ export interface ItemI {
 export interface OtraMonedaDetalle {
   PrecioOtraMoneda: string;
   MontoItemOtraMoneda: string;
+  DescuentoOtraMoneda?: string;
+  RecargoOtraMoneda?: string;
 }
 
 export interface Retencion {

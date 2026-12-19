@@ -49,6 +49,7 @@ class DgiiSendWorker
     return false if DgiiWorkerControl.heartbeat_and_paused?
 
     recover_expired_leases_if_due!
+    reconcile_credit_notes_if_due!
     claimed = DgiiSendJob.claim_next!(lease_seconds: LEASE_SECONDS)
     return false unless claimed
 
@@ -56,6 +57,14 @@ class DgiiSendWorker
     new(job, lease_token).process
     sync_contingency_mode
     true
+  end
+
+  def self.reconcile_credit_notes_if_due!
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return if @last_credit_note_reconciliation_at && now - @last_credit_note_reconciliation_at < LEASE_RECOVERY_INTERVAL
+
+    Contabilidad::ReservaNotaCreditoVentaFx.reconciliar_pendientes!
+    @last_credit_note_reconciliation_at = now
   end
 
   def self.process_direct_initial_job!(job_id)
@@ -156,6 +165,8 @@ class DgiiSendWorker
       end
       return unless confirm_absence_before_transmission(document)
     end
+    return if detener_retransmision_nota_fx!
+
     mark_transmission_started!
     response = client(100).create_one(
       { document: @job.payload, prepared: prepared },
@@ -236,6 +247,7 @@ class DgiiSendWorker
       end
       break if @finished
       next unless prepared
+      return { status: @job.status, message: @job.last_error_message } if detener_retransmision_nota_fx!
 
       mark_transmission_started!(stage: 'direct_transmitting')
       response = client(100).create_one({ document: @job.payload, prepared: prepared }, after_path: 'transmit')
@@ -243,7 +255,7 @@ class DgiiSendWorker
       data = response[:data].is_a?(Hash) ? response[:data].with_indifferent_access : {}
       fiscal_status = normalize_fiscal_status(data[:estado])
 
-      if !successful?(response) && data[:transmissionStatus] == 'not_started' &&
+      if !nota_fx_reservada? && !successful?(response) && data[:transmissionStatus] == 'not_started' &&
           data[:trackId].blank? && !sequence_used?(data) && !fiscal_status && @job.attempts < DIRECT_SEND_ATTEMPTS
         @transmission_started = false
         start_next_direct_attempt!(data[:code], response[:message], stage: 'ready_to_transmit')
@@ -345,6 +357,19 @@ class DgiiSendWorker
       )
     end
     @transmission_started = true
+  end
+
+  def nota_fx_reservada?
+    @job.document_type == 'Nota' && Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(@job.document)
+  end
+
+  def detener_retransmision_nota_fx!
+    return false unless nota_fx_reservada? && @job.attempt_records.where.not(transmission_started_at: nil).exists?
+
+    finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
+      next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: 'FX_RETRANSMISSION_BLOCKED',
+      last_error_message: 'La nota FX ya tiene un intento de transmisión. Se consultará su estado sin reenviarla.')
+    true
   end
 
   def start_next_direct_attempt!(code, message, stage:)
@@ -685,6 +710,12 @@ class DgiiSendWorker
   end
 
   def queue_transmission_retry_after_not_found(code:, message:)
+    if @job.document_type == 'Nota' && Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(@job.document)
+      finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
+        next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: code,
+        last_error_message: 'La nota FX tiene un envío incierto. Se consultará a DGII sin retransmitir.')
+      return
+    end
     if @job.signed_xml_ciphertext.blank?
       finish(status: 'needs_review', stage: 'reconcile', sequence_status: 'unknown',
         next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: 'ORIGINAL_SIGNED_XML_MISSING',

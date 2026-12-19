@@ -13,6 +13,7 @@ import { DateUtils } from '@vjose1903/dateutils';
 import { Detalles } from './detalles';
 import Big from 'big.js';
 import { ENVIRONMENT, getCurrentFormattedDateTime } from 'dgii-ecf';
+import { aplicarNotaVentaFx, NotaVentaFxFiscal } from './notaVentaFx';
 
 export class ParseDocument {
   private version: string;
@@ -364,6 +365,9 @@ export class ParseDocument {
     // DETALLESITEMS
     document_parsed.ECF.DetallesItems = this.detallesClass.parse(this.detalles, this.isFactura);
 
+    const notaFx = (this.document as NotaI).nota_venta_fx_fiscal;
+    if (this.isNota && notaFx) aplicarNotaVentaFx(document_parsed, notaFx);
+
     // Paginacion
     document_parsed.ECF.Paginacion = this.parsePaginacion();
     const pages_amount = document_parsed.ECF.Paginacion.Pagina.length;
@@ -373,7 +377,9 @@ export class ParseDocument {
       // codigo_modificacionE
       const diferencia = Math.abs(Big(this.factura.total_factura).minus(this.factura_aplicada.total).toNumber());
 
-      const codigo_modificacion = diferencia <= 0.9 ? codigo_modificacionE.anulacion : codigo_modificacionE.correccion_monto;
+      const codigo_modificacion = notaFx
+        ? (Big(this.factura.total_factura).eq(this.factura_aplicada.total) ? codigo_modificacionE.anulacion : codigo_modificacionE.correccion_monto)
+        : (diferencia <= 0.9 ? codigo_modificacionE.anulacion : codigo_modificacionE.correccion_monto);
 
       document_parsed.ECF.InformacionReferencia = {
         NCFModificado: this.factura.numero_comprobante,

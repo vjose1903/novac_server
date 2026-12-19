@@ -17,6 +17,8 @@ module Contabilidad
           pagos = recibo.metodos_de_pago.order(:id).lock.to_a
           factura_ids = detalles.map(&:cabecera_factura_id).sort
           factura_ids.each { |id| Contabilidad::AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{id}") }
+          raise Error, 'Una factura tiene una nota electrónica FX pendiente de resolución fiscal.' if
+            ReservaNotaCreditoVentaFx.para_facturas?(factura_ids)
           facturas = CabeceraFactura.where(id: factura_ids).order(:id).lock.index_by(&:id)
           plan = preparar!(recibo: recibo, detalles: detalles, pagos: pagos, pagos_fx: pagos_fx,
             distribuciones_fx: distribuciones_fx, facturas: facturas, persistir: true)

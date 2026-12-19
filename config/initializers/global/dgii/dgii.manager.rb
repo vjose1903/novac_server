@@ -200,6 +200,10 @@ module DGII_MANAGER
 
     process[:facturas_aplicadas]       = parse_detalles_notas(document, certification_params: certification_params)
 
+    if document.tipo_factura_id.to_i == TiposNotasId.credito_electronica.to_i && Contabilidad::NotaCreditoVentaFx.aplica?(document)
+      process[:nota_venta_fx_fiscal] = Contabilidad::Fiscal::NotaVentaFx.new.validar!(document)
+    end
+
 
     unless context[:certification_params] == nil
       process[:TipoeCF]                = context[:certification_params][:TipoeCF]

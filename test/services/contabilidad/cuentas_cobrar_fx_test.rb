@@ -967,7 +967,267 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     end
   end
 
+  test 'QA_electronica_fx resultados directos y replay' do
+    preparar_nc_ecf_fx!
+    begin
+      %i[aceptado rechazado incierto].each do |estado|
+        p = parametros_nc_ecf
+        contador = { envios: 0 }
+        con_dgii_aislado(estado, contador) do
+          r = with_actor { with_open_period { Nota.create_nota(p) } }
+          assert_operator r.get_status, :<, 500, r.get_msgs.to_a.join(' | ')
+          request = Inventario::IdempotencyRequest.find_by!(entity_type: 'nota', action: 'create', idempotency_key: p[:idempotency_key])
+          assert_operator request.record_id, :>, 0, r.get_msgs.to_a.join(' | ')
+          nota = Nota.find(request.record_id)
+          case estado
+          when :aceptado
+            assert r.status_valid, r.get_msgs.to_a.join(' | ')
+            assert_equal 'succeeded', request.response_payload['state']
+            assert_equal 90, @factura.reload.balance.to_d
+            assert_equal [90, 5220], [saldo_cxc_divisa(@factura), saldo_cxc_funcional(@factura)]
+            assert_equal 1, ContabilizacionAutomatica.where(origen_type: 'Nota', origen_id: nota.id, estado: 'procesada').count
+          else
+            refute r.status_valid
+            assert_includes(estado == :rechazado ? ['failed'] : %w[submitted uncertain], request.response_payload['state'])
+            assert_equal 90, @factura.reload.balance.to_d
+            assert_equal 0, ContabilizacionAutomatica.where(origen_type: 'Nota', origen_id: nota.id).count
+          end
+          replay = with_actor { with_open_period { Nota.create_nota(p) } }
+          assert_equal r.status_valid, replay.status_valid
+          assert_equal 1, contador[:envios]
+        end
+      end
+    ensure
+      restaurar_gates
+    end
+  end
+
+  test 'QA_electronica_fx cola reserva saldo y reconcilia sin reenviar' do
+    preparar_nc_ecf_fx!
+    begin
+      p = parametros_nc_ecf
+      contador = { envios: 0 }
+      con_dgii_aislado(:incierto, contador, cola: true) do
+        r = with_actor { with_open_period { Nota.create_nota(p) } }
+        request = Inventario::IdempotencyRequest.find_by!(entity_type: 'nota', action: 'create', idempotency_key: p[:idempotency_key])
+        assert_operator request.record_id, :>, 0, r.get_msgs.to_a.join(' | ')
+        nota = Nota.find(request.record_id)
+        fiscal = @snapshot_real.call(nota)
+        assert_equal 'USD', fiscal[:nota_venta_fx_fiscal][:codigo]
+        job = nota.dgii_send_job
+        assert job, r.get_msgs.to_a.join(' | ')
+        assert Contabilidad::ReservaNotaCreditoVentaFx.pendientes.exists?(id: nota.id)
+        assert Contabilidad::ReservaNotaCreditoVentaFx.para_facturas?([@factura.id])
+        assert_equal 100, @factura.reload.balance.to_d
+        assert_equal 0, ContabilizacionAutomatica.where(origen_type: 'Nota', origen_id: nota.id).count
+        cierre = Contabilidad::CierreAnual.new
+        err = assert_raises(Contabilidad::CierreAnual::ErrorCierre) { cierre.send(:validar_actividad_pendiente!, PeriodoFiscal.find(@period.id)) }
+        assert_match(/notas de crédito FX pendientes/, err.message)
+        reval = Contabilidad::RevaluacionAuxiliaresFx.new
+        err = assert_raises(Contabilidad::RevaluacionAuxiliaresFx::Error) do
+          ActiveRecord::Base.transaction { reval.send(:bloquear_documentos!, Date.new(2026, 12, 31)) }
+        end
+        assert_match(/notas electrónicas FX pendientes/, err.message)
+        detalle_periodo = DetallePeriodoFiscal.find_by!(periodo_fiscal_id: @period.id)
+        detalle_periodo.update_columns(Contabilidad::TransicionMensualPeriodoFiscal::MESES.index_with { |m| m == 'diciembre' })
+        cierre_mes = Contabilidad::TransicionMensualPeriodoFiscal.new(periodo_id: @period.id, mes: 12, accion: 'close_month', actor: @actor, motivo: 'QA')
+        resultado_cierre = cierre_mes.ejecutar
+        refute resultado_cierre.status_valid
+        assert_match(/notas de crédito FX pendientes/, resultado_cierre.get_msgs.to_a.join(' '))
+        refute with_actor { with_open_period { Nota.create_nota(parametros_nc_ecf) } }.status_valid
+        refute with_actor { with_open_period { RecibosIngreso.create_update_recibo(recibo_params(@factura, importe: 10), true) } }.status_valid
+        replay = with_actor { with_open_period { Nota.create_nota(p) } }
+        assert_equal 0, contador[:envios], 'El worker no debe retransmitir durante la reconciliación'
+        job.update!(status: 'accepted', fiscal_status: 'accepted', sequence_status: 'used', stage: 'resolved', resolved_at: Time.current,
+          track_id: 'QA-TRACK')
+        nota.update_columns(dgii_send_status: 'accepted', dgii_fiscal_status: 'accepted', dgii_sequence_status: 'used')
+        # El worker no hereda contexto de una petición HTTP.
+        user, accounting = Thread.current[:current_user], Thread.current[:has_contabilidad]
+        previous = DgiiSendWorker.instance_variable_get(:@last_credit_note_reconciliation_at)
+        begin
+          Thread.current[:current_user] = nil
+          Thread.current[:has_contabilidad] = nil
+          DgiiSendWorker.remove_instance_variable(:@last_credit_note_reconciliation_at) if DgiiSendWorker.instance_variable_defined?(:@last_credit_note_reconciliation_at)
+          DgiiWorkerControl.stub(:heartbeat_and_paused?, false) do
+            DgiiSendWorker.stub(:recover_expired_leases_if_due!, nil) do
+              DgiiSendJob.stub(:claim_next!, nil) { with_open_period { DgiiSendWorker.process_one } }
+            end
+          end
+        ensure
+          Thread.current[:current_user], Thread.current[:has_contabilidad] = user, accounting
+          DgiiSendWorker.instance_variable_set(:@last_credit_note_reconciliation_at, previous)
+        end
+        assert_equal 'succeeded', request.reload.response_payload['state']
+        assert_equal [90, 90, 5220], [@factura.reload.balance.to_d, saldo_cxc_divisa(@factura), saldo_cxc_funcional(@factura)]
+        with_actor { with_open_period { Contabilidad::ReservaNotaCreditoVentaFx.reconciliar!(nota.id) } }
+        assert with_actor { with_open_period { Nota.create_nota(p) } }.status_valid
+        assert_equal 0, contador[:envios]
+        assert_equal 1, ContabilizacionAutomatica.where(origen_type: 'Nota', origen_id: nota.id, estado: 'procesada').count
+        refute Contabilidad::ReservaNotaCreditoVentaFx.pendientes.exists?(id: nota.id)
+      end
+    ensure
+      restaurar_gates
+    end
+  end
+
+  test 'QA_electronica_fx fiscal gravado exento descuento y discrepancia nominal' do
+    preparar_nc_ecf_fx!
+    begin
+      con_dgii_aislado(:incierto, { envios: 0 }, cola: true) do
+        p = parametros_nc_ecf
+        with_actor { with_open_period { Nota.create_nota(p) } }
+        request = Inventario::IdempotencyRequest.find_by!(entity_type: 'nota', action: 'create', idempotency_key: p[:idempotency_key])
+        nota = Nota.find(request.record_id)
+        aplicacion = nota.facturas_aplicadas.sole
+        detalle = aplicacion.detalles_facturas_notas.sole
+        origen = detalle.detalle_factura
+        fiscal = Contabilidad::Fiscal::NotaVentaFx.new
+        exento = fiscal.validar!(Nota.find(nota.id))
+        assert_equal false, exento[:gravado]
+        origen.update_columns(calcular_itbis_snapshot: true)
+        nota.update_columns(total: 224.2, itbis: 34.2)
+        aplicacion.update_columns(total: 224.2)
+        detalle.update_columns(cantidad: 2, precio: 100, precio_real: 100, descuento: 10, descuento_real: 10,
+          itbis: 34.2, itbis_real: 34.2, total: 224.2)
+        gravado = fiscal.validar!(Nota.find(nota.id))
+        assert_equal true, gravado[:gravado]
+        assert_equal BigDecimal('11020'), BigDecimal(gravado[:base_dop])
+        assert_equal BigDecimal('1983.6'), BigDecimal(gravado[:itbis_dop])
+        assert_equal BigDecimal('13003.6'), BigDecimal(gravado[:total_dop])
+        nota.update_columns(total: 224.19, itbis: 34.19)
+        aplicacion.update_columns(total: 224.19)
+        detalle.update_columns(itbis: 34.19, itbis_real: 34.19, total: 224.19)
+        error = assert_raises(Contabilidad::Fiscal::NotaVentaFx::Error) { fiscal.validar!(Nota.find(nota.id)) }
+        assert_match(/ITBIS/, error.message)
+      end
+    ensure
+      restaurar_gates
+    end
+  end
+
+  test 'QA_electronica_fx rechazo fiscal libera reserva sin asiento' do
+    preparar_nc_ecf_fx!
+    begin
+      p = parametros_nc_ecf
+      contador = { envios: 0 }
+      con_dgii_aislado(:incierto, contador, cola: true) do
+        r = with_actor { with_open_period { Nota.create_nota(p) } }
+        request = Inventario::IdempotencyRequest.find_by!(entity_type: 'nota', action: 'create', idempotency_key: p[:idempotency_key])
+        assert_operator request.record_id, :>, 0, r.get_msgs.to_a.join(' | ')
+        nota = Nota.find(request.record_id)
+        job = nota.dgii_send_job
+        job.update!(status: 'rejected', fiscal_status: 'rejected', sequence_status: 'used', stage: 'resolved', resolved_at: Time.current)
+        nota.update_columns(dgii_send_status: 'rejected', dgii_fiscal_status: 'rejected', dgii_sequence_status: 'used')
+        with_actor { with_open_period { Contabilidad::ReservaNotaCreditoVentaFx.reconciliar!(nota.id) } }
+        assert_equal 'failed', request.reload.response_payload['state']
+        assert_equal 100, @factura.reload.balance.to_d
+        assert_equal [100, 5800], [saldo_cxc_divisa(@factura), saldo_cxc_funcional(@factura)]
+        assert_equal 0, ContabilizacionAutomatica.where(origen_type: 'Nota', origen_id: nota.id).count
+        refute Contabilidad::ReservaNotaCreditoVentaFx.para_facturas?([@factura.id])
+        refute with_actor { with_open_period { Nota.create_nota(p) } }.status_valid
+        assert_equal 0, contador[:envios]
+      end
+    ensure
+      restaurar_gates
+    end
+  end
+
   private
+
+  def preparar_nc_ecf_fx!
+    qa_assert_database_contable!
+    @moneda_funcional.update_columns(code: 'DOP')
+    @divisa.update_columns(code: 'USD')
+    ConfiguracionSistema.find_or_create_by!(singleton_key: 'principal') do |row|
+      row.firebase_empresa_id = 'qa-electronica-fx'
+      row.has_contabilidad = true
+      row.firebase_synchronized_at = Time.current
+    end.update!(has_contabilidad: true)
+    gates = Contabilidad::FeatureGateMonedaExtranjera
+    @gate_values = %i[VENTAS_FX_HABILITADAS PARTIDAS_CXC_FX_HABILITADAS PARTIDAS_CXC_FACTURAS_FX_HABILITADAS
+      PARTIDAS_CXC_COBROS_FX_HABILITADAS RECIBOS_FX_HABILITADOS].to_h { |key| [key, gates.const_get(key)] }
+    @gate_values.each_key { |key| gates.send(:remove_const, key); gates.const_set(key, true) }
+    %i[@credito @credito_electronica].each do |ivar|
+      TiposNotasId.remove_instance_variable(ivar) if TiposNotasId.instance_variable_defined?(ivar)
+    end
+    @tipo_nc = TipoFactura.find_by(key: 'nota_de_credito', serie: 'electronica') ||
+      insert_test_row(TipoFactura, key: 'nota_de_credito', descripcion: 'Nota electrónica QA', serie: 'electronica', referencia: '34')
+    insert_test_row(SecuenciaFactura, tipo_factura_id: @tipo_nc.id, secuencia: 0)
+    insert_test_row(SecuenciaComprobante, tipo_factura_id: @tipo_nc.id, secuencia: 90_000_000, referencia: '34',
+      desde: 90_000_000, hasta: 90_000_010, fecha_compra: Date.new(2026, 1, 1), fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
+    create_template!('nota_credito_venta', [
+      { orden: 1, concepto: 'Ingreso', lado: 'debito', importe_key: 'valor_funcional', ambito: 'detalle', selector_tipo: 'cuenta_origen', selector_key: 'ingreso_ventas', omitir_si_cero: false },
+      { orden: 2, concepto: 'CxC', lado: 'credito', importe_key: 'valor_funcional', ambito: 'detalle', selector_tipo: 'cuenta_origen', selector_key: 'cuenta_por_cobrar', omitir_si_cero: false }
+    ]).validar_completa!
+    venta = with_actor { with_open_period { CabeceraFactura.create_factura(venta_params(SecureRandom.uuid), true) } }
+    assert venta.status_valid, venta.get_msgs.to_a.join(' | ')
+    @factura = CabeceraFactura.find(venta.get_data[:id] || venta.get_data['id'])
+    @detalle = @factura.detalle_facturas.sole
+    @detalle.update_columns(calcular_itbis_snapshot: false)
+  end
+
+  def parametros_nc_ecf(monto: 10, key: SecureRandom.uuid)
+    ActionController::Parameters.new(idempotency_key: key, cliente_id: @cliente.id, tipo_factura_id: @tipo_nc.id,
+      serie: 'electronica', fecha_equivalente: '2026-12-11', bruto: monto, itbis: 0, total: monto,
+      facturas_aplicadas: [{ cabecera_factura_id: @factura.id, total: monto, detalles_facturas_notas: [{
+        articulo_id: @article.id, detalle_factura_id: @detalle.id, codigo: @detalle.codigo, unidad: 'Unidad',
+        cantidad: '0.1', cantidad_origin: 1, cantidad_en_unidades: '0.1', itbis: 0, itbis_real: 0,
+        descuento: 0, descuento_real: 0, precio: 100, precio_real: 100, costo: 0, total: monto }] }])
+  end
+
+  def restaurar_gates
+    @gate_values&.each do |key, value|
+      gates = Contabilidad::FeatureGateMonedaExtranjera
+      gates.send(:remove_const, key); gates.const_set(key, value)
+    end
+  end
+
+  def con_dgii_aislado(resultado, contador, cola: false, &block)
+    # No llamadas externas, tampoco en el worker. El envío se sustituye por una respuesta controlada.
+    envio = lambda do |documento, *_args, &callback|
+      contador[:envios] += 1
+      job = DgiiSendJob.create_or_find_by!(document_type: 'Nota', document_id: documento.id) do |j|
+        j.payload = { numero_comprobante: documento.numero_comprobante }
+        j.encf = documento.numero_comprobante; j.status = 'queued'; j.sequence_status = 'reserved'
+        j.customer_delivery_status = 'not_applicable'; j.drive_archive_status = 'not_required'
+      end
+      if [:aceptado, :rechazado].include?(resultado)
+        status = resultado == :aceptado ? 'accepted' : 'rejected'
+        job.update!(status: status, fiscal_status: status, sequence_status: 'used', stage: 'resolved', resolved_at: Time.current, track_id: 'QA-TRACK')
+        documento.update_columns(dgii_send_status: status, dgii_fiscal_status: status, dgii_sequence_status: 'used')
+      end
+      r = Response.new
+      case resultado
+      when :aceptado
+        data = { estado: 'Aceptado', trackId: 'QA-TRACK' }.with_indifferent_access
+        r.set_data(data); r.add_msg('Aceptado QA')
+        callback&.call(documento, {}, data, r)
+      when :rechazado
+        data = { estado: 'Rechazado' }.with_indifferent_access
+        r.set_data(data); r.add_msg('Rechazado QA'); r.set_status(HTTP_STATUS_CODE[:conflict])
+        callback&.call(documento, {}, data, r)
+      when :incierto
+        raise IOError, 'Respuesta fiscal perdida QA'
+      end
+      r
+    end
+    reserva = lambda do |documento, _payload|
+      next [:direct, nil] unless cola
+      job = DgiiSendJob.create_or_find_by!(document_type: 'Nota', document_id: documento.id) do |j|
+        j.payload = { numero_comprobante: documento.numero_comprobante }
+        j.encf = documento.numero_comprobante; j.status = 'queued'; j.sequence_status = 'reserved'
+        j.customer_delivery_status = 'not_applicable'; j.drive_archive_status = 'not_required'
+      end
+      [:queued, job]
+    end
+    @snapshot_real = DGII_MANAGER.method(:snapshot)
+    DGII_MANAGER.stub(:snapshot, ->(doc) { { numero_comprobante: doc.numero_comprobante } }) do
+      DGII_MANAGER.stub(:send, envio) do
+        DgiiWorkerControl.stub(:reserve_creation_job!, reserva) { block.call }
+      end
+    end
+  end
+
 
   def qa_assert_database_contable!
     skip 'Requiere base aislada de QA' unless ENV['NOVAC_QA_PILOTO'] == 'true'

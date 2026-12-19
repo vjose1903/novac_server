@@ -351,6 +351,8 @@ module Contabilidad
         end
         factura_id = contexto.fetch(:factura_id)
         AdvisoryLock.acquire!("cxc-fx-cobro:factura:#{factura_id}")
+        raise Error, 'La factura tiene una nota electrónica FX pendiente de resolución fiscal.' if
+          ReservaNotaCreditoVentaFx.para_facturas?([factura_id])
         partida_origen = contexto.fetch(:partida)
         factura = CabeceraFactura.lock.find(factura_id)
         historial = NotaCreditoVentaFxHistorial.new.cargar!(factura, fecha)

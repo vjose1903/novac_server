@@ -147,6 +147,9 @@ module Contabilidad
       raise ErrorTransicion, 'Solo puede existir un mes abierto para cerrar.' unless abiertos == [mes_label]
 
       desde, hasta = rango_mes(periodo)
+      if ReservaNotaCreditoVentaFx.pendientes(fecha_desde: desde, fecha_hasta: hasta).exists?
+        raise ErrorTransicion, 'No se puede cerrar el mes: hay notas de crédito FX pendientes de confirmación o aplicación fiscal.'
+      end
       begin
         Inventario::ControlCierreFaltantes.new.verificar!(fecha_corte: hasta)
         RevaluacionAuxiliaresFx.new.verificar_cierre!(fecha: hasta)

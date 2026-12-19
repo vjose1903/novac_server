@@ -196,6 +196,10 @@ class DgiiSendJobsController < ApplicationController
   end
 
   def confirm_not_received
+    if @job.document_type == 'Nota' && Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(@job.document)
+      render json: { msg: ['La nota FX no admite reenvío. Solicite la reconciliación del estado fiscal.'] }, status: :conflict
+      return
+    end
     unless params[:confirm] == true && manual_retry_confirmation_available?(@job)
       render json: { msg: ['Para reenviar, confirme la revisión manual y consulte primero el e-NCF en DGII.'] }, status: :conflict
       return
