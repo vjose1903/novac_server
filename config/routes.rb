@@ -403,8 +403,6 @@ Rails.application.routes.draw do
 
   # -------------------------------------------------------------------------------------------------------------------------------
 
-  get "ruta/test"              => "application#testFunction"
-
   resources :permisos do
     collection do
       scope "custom" do
