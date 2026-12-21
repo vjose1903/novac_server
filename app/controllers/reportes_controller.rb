@@ -24,6 +24,10 @@ class ReportesController < ApplicationController
         body   = Reporte.get_balance_cliente_historico(params)
         titulo = "Cuentas por cobrar por cliente histórico"
       else
+        params[:empresa_id] = request.headers['X-Empresa-Id'].presence || params[:empresa_id]
+        error_mora = Reporte.validar_mora_cxc(params)
+        return error_mora.send_response(self) if error_mora
+
         body   = Reporte.get_cuentas_cobrar(params)
         titulo = "Cuentas por cobrar #{ params[:tipo] == Report::CxC.por_cliente ? 'por cliente' : '' } #{ params[:tipo] == Report::CxC.por_cliente ? '' : params[:tipo] == Report::CxC.detallado ? '- DETALLADO -' : '- AGRUPADO -' }"
       end
@@ -105,6 +109,8 @@ class ReportesController < ApplicationController
 
     estructura_reporte = { titulo: titulo, tipo_reporte: tipo_reporte, content: body[:body], totalizacion: body[:totalizacion], sub_titulo: mostrar_sub_titulo, tipo_tabla: tipo_tabla,  }.with_indifferent_access
     respuesta          = Reporte.estructura_reporte(estructura_reporte)
+    respuesta          = respuesta.merge(body[:mora_reporte]) if body.is_a?(Hash) && body[:mora_reporte]
+    my_print_log("------------ TERMINO ------------".red)
 
     render json: respuesta, status: :ok
   end

@@ -37,6 +37,8 @@ class FirebaseConfigurationService
 
   class Conflict < StandardError; end
   class Unavailable < StandardError; end
+  # El documento o el campo no existen o no son booleanos (configuracion permanente: reintentar no la corrige).
+  class ConfiguracionNoDefinida < RuntimeError; end
 
   def update(empresa_id:, machine_id:, config:, only_missing: false, expected_general_revision: nil, expected_machine_revision: nil, schema_version: nil)
     [empresa_id, machine_id].each do |id|
@@ -95,6 +97,7 @@ class FirebaseConfigurationService
       synchronize_local_accounting_configuration!(empresa_id, general['has_contabilidad'], revision)
     end
     self.class.instance_variable_get(:@travel_cache)&.delete(empresa_id)
+    MoraConfiguracion.invalidar(empresa_id)
     # Nunca devolver config_password en la respuesta, aunque el cliente lo envíe
     # para autorizar el guardado.
     general.except('config_password').merge(machine).merge(
@@ -171,6 +174,22 @@ class FirebaseConfigurationService
       ActiveSupport::SecurityUtils.secure_compare(stored_password, supplied_password)
 
     raise ArgumentError, 'La contraseña de configuración no es válida.' unless valid
+  end
+
+  # Booleano explícito de la configuración general de la empresa. Lanza si el documento o el campo faltan, no son
+  # booleanos o la lectura falla: quien lo consume decide cómo tratar la falta de certeza (nunca como true/false).
+  # `si_ausente`: valor a devolver cuando el documento existe pero no trae la clave (:error = lanzar ConfiguracionNoDefinida).
+  # Un documento inexistente, o un valor presente que no es booleano, siempre lanza.
+  def general_boolean(empresa_id, key, si_ausente: :error)
+    raise ArgumentError, 'Empresa inválida' unless empresa_id.is_a?(String) && empresa_id.match?(/\A[a-zA-Z0-9_-]{1,128}\z/)
+
+    document = read_document("Empresas/#{empresa_id}/general_configuration/app")
+    field = document.dig('fields', key)
+    return si_ausente if field.nil? && si_ausente != :error && document.key?('name')
+
+    raise ConfiguracionNoDefinida, "La configuración #{key} no está definida" unless field.is_a?(Hash) && [true, false].include?(field['booleanValue'])
+
+    field['booleanValue']
   end
 
   def read_document(document_path)

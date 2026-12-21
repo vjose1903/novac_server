@@ -34,6 +34,7 @@ class CabeceraConduce < ApplicationRecord
       return res
     end
 
+
     operation = read_param(params, :id).present? ? 'update' : 'create'
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :cabecera_conduce)
@@ -52,6 +53,12 @@ class CabeceraConduce < ApplicationRecord
           res = Response.new(nil, HTTP_STATUS_CODE[:ok], request.response_payload)
           res.add_msg('Conduce ya procesado; se devolvió la respuesta original.')
           next
+        end
+
+        if SecuenciaFactura.bloquear(tipo_factura_id).nil?
+          res.add_msg('No existe la secuencia del conduce; contacte a soporte.')
+          res.set_status(HTTP_STATUS_CODE[:conflict])
+          raise ActiveRecord::Rollback
         end
 
         conduce = read_param(params, :id).present? ? CabeceraConduce.lock.find_by(id: read_param(params, :id)) : CabeceraConduce.new
@@ -102,8 +109,13 @@ class CabeceraConduce < ApplicationRecord
           end
         end
 
-        conduce.numero_conduce    = SecuenciaFactura.find_secuencia(tipo_factura_id)
-        conduce.fecha_equivalente = read_param(params, :fecha_equivalente).presence || DateTime.now
+        nuevo_conduce = !conduce.persisted?
+        conduce.numero_conduce    ||= SecuenciaFactura.find_secuencia(tipo_factura_id)
+        conduce.fecha_equivalente = if nuevo_conduce
+                                      CajaOperativa.fecha_documento(read_param(params, :fecha_equivalente))
+                                    else
+                                      conduce.fecha_equivalente
+                                    end
         conduce.cliente_id        = read_param(params, :cliente_id)
         conduce.user_id           = get_current_user[:id]
         conduce.estado            = true
@@ -128,7 +140,7 @@ class CabeceraConduce < ApplicationRecord
           end
         end
 
-        secuencia_resultado = updateSecuencias(tipo_factura_id)
+        secuencia_resultado = nuevo_conduce ? updateSecuencias(tipo_factura_id) : Response.new
         unless secuencia_resultado.status_valid
           res.add_msgs(secuencia_resultado.get_msgs.to_a)
           res.set_status(HTTP_STATUS_CODE[:conflict])

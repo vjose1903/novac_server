@@ -24,7 +24,7 @@ module Reportes
                .select(select_sql)
                .joins(:cliente)
                .where(query)
-               .order("recibos_ingresos.id #{order}")
+               .order("recibos_ingresos.id #{order.to_s.casecmp('desc').zero? ? 'DESC' : 'ASC'}")
 
         if mostrar_forma_pago
           temp = temp.joins(<<~SQL.squish)
@@ -37,15 +37,15 @@ module Reportes
           SQL
         end
 
-        total_recibido = 0
-        total_mora = 0
-        total_bruto = 0
+        total_recibido = BigDecimal('0')
+        total_mora = BigDecimal('0')
+        total_bruto = BigDecimal('0')
 
         temp.each do |recibo|
           att = recibo.attributes
-          total_bruto += recibo['bruto']
-          total_mora += recibo['mora']
-          total_recibido += recibo['total']
+          total_bruto += decimal(recibo['bruto'])
+          total_mora += decimal(recibo['mora'])
+          total_recibido += decimal(recibo['total'])
           recibos.push(att.with_indifferent_access)
 		end
 
@@ -55,7 +55,7 @@ module Reportes
         sub_titulo = "Desde: #{formatearFecha(params['desde'], TipoFecha.sin_hora)}, Hasta: #{formatearFecha(params['hasta'], TipoFecha.sin_hora)}"
         sub_titulo = "Cliente: #{cliente.nombre_completo}, #{sub_titulo}" if buscar_por == Report::ReciboBuscarPor.por_cliente
 
-        { body: recibos, totalizacion: { bruto: total_bruto, mora: total_mora, total: total_recibido, devuelto: 0, facturado: 0 }, sub_t: sub_titulo }
+        { body: recibos, totalizacion: { bruto: a_numero(total_bruto), mora: a_numero(total_mora), total: a_numero(total_recibido), devuelto: 0, facturado: 0 }, sub_t: sub_titulo }
       end
 
       alias call get_recibos
@@ -64,11 +64,20 @@ module Reportes
         records.group_by { |record| record[:fecha_equivalente].to_date }.map do |date, group|
           {
             fecha: formatearFecha(date.to_s, TipoFecha.sin_hora),
-            total_bruto: group.sum { |item| item[:bruto] },
-            total_mora: group.sum { |item| item[:mora] },
-            total_general: group.sum { |item| item[:total] }
+            total_bruto: a_numero(group.sum(BigDecimal('0')) { |item| decimal(item[:bruto]) }),
+            total_mora: a_numero(group.sum(BigDecimal('0')) { |item| decimal(item[:mora]) }),
+            total_general: a_numero(group.sum(BigDecimal('0')) { |item| decimal(item[:total]) })
           }
         end
+      end
+
+      # Sumas en BigDecimal exacto; half-up a 2 decimales y Number al final (el JSON hacia el FE sigue siendo numerico, no string).
+      def decimal(valor)
+        BigDecimal((valor || 0).to_s)
+      end
+
+      def a_numero(valor)
+        valor.round(2, BigDecimal::ROUND_HALF_UP).to_f
       end
     end
   end

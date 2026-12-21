@@ -241,7 +241,6 @@ class Nota < ApplicationRecord
       end
 
       data_facturas = check.get_data
-      today_cuadre = CuadreCaja.blocks_documents_today?
       nota = Nota.new(
         cliente_id: params[:cliente_id] || params['cliente_id'],
         user_id: get_current_user[:id],
@@ -251,7 +250,7 @@ class Nota < ApplicationRecord
         total: params[:total] || params['total'],
         numero_documento: sequences[:numero_documento],
         numero_comprobante: sequences[:numero_comprobante],
-        fecha_equivalente: params[:fecha_equivalente] || (today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now),
+        fecha_equivalente: fecha_documento_nota(params),
         fecha_valida: params[:fecha_valida] || params['fecha_valida'],
         serie: params[:serie] || params['serie'] || SerieFactura.electronica,
         estado: false,
@@ -638,7 +637,6 @@ class Nota < ApplicationRecord
     end
 
     data_facturas = check.get_data
-    today_cuadre = CuadreCaja.blocks_documents_today?
     nota = Nota.new(
       cliente_id: params[:cliente_id] || params['cliente_id'],
       user_id: get_current_user[:id],
@@ -648,7 +646,7 @@ class Nota < ApplicationRecord
       total: params[:total] || params['total'],
       numero_documento: sequences[:numero_documento],
       numero_comprobante: sequences[:numero_comprobante],
-      fecha_equivalente: params[:fecha_equivalente] || (today_cuadre ? CabeceraFactura.calculateNextDay : DateTime.now),
+      fecha_equivalente: fecha_documento_nota(params),
       fecha_valida: params[:fecha_valida] || params['fecha_valida'],
       serie: params[:serie] || params['serie'],
       estado: true,
@@ -694,6 +692,15 @@ class Nota < ApplicationRecord
     response.set_data(nota, { all: true })
     response.add_msg("#{nota.tipo_factura.descripcion} creada correctamente.")
     response
+  end
+
+  # Las notas de compra conservan su fecha; las de venta respetan la caja operativa.
+  def self.fecha_documento_nota(params)
+    aplicaciones = params[:facturas_aplicadas] || params['facturas_aplicadas'] || []
+    ids = aplicaciones.map { |fila| fila[:cabecera_factura_id] || fila['cabecera_factura_id'] }
+    compra = CabeceraFactura.where(id: ids).where('LOWER(tipo) = ?', TiposFacturasDescripcion.compra.to_s.downcase).exists?
+    fecha = params[:fecha_equivalente] || params['fecha_equivalente']
+    compra ? (FechaOperativa.en_zona(fecha) || Time.zone.now) : CajaOperativa.fecha_documento(fecha)
   end
 
   def self.respuesta_conflicto(message)
@@ -1412,8 +1419,13 @@ class Nota < ApplicationRecord
     next_secuencia_comprobante                    = data_secuencias[:actual_paquete_comprobante][:secuencia]
 
 
-    data_secuencias[:actual_secuencia_nota]       = tipo_de_factura.secuencia_factura
-    data_secuencias[:numero_documento]            = data_secuencias[:actual_secuencia_nota][:secuencia] + 1
+    data_secuencias[:actual_secuencia_nota]       = SecuenciaFactura.bloquear(tipo_de_factura.id)
+    if data_secuencias[:actual_secuencia_nota].nil?
+      res.add_msg('No existe la secuencia para este tipo de nota; contacte a soporte.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    data_secuencias[:numero_documento]            = (data_secuencias[:actual_secuencia_nota][:secuencia] || 0) + 1
 
     numero_comprobante                            = Nota.format_comprobante(
       next_secuencia_comprobante, tipo_de_factura: tipo_de_factura, is_electronica: is_electronica

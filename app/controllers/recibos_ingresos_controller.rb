@@ -1,5 +1,6 @@
 class RecibosIngresosController < ApplicationController
-  before_action :set_recibos_ingreso, only: [:show, :destroy]
+  before_action :autorizar_cobro!, only: [:create, :update, :destroy, :revertirRecibos]
+  before_action :set_recibos_ingreso, only: [:show, :update, :destroy]
 
 
   # GET /recibos_ingresos
@@ -82,6 +83,8 @@ class RecibosIngresosController < ApplicationController
   def crear_actualizar_recibo
 		parametros = params
 		parametros["id"] = params["id"] if params["id"]
+    # Empresa de la solicitud (misma cabecera que usa el modulo de viajes); se valida contra la instalacion en MoraConfiguracion.
+    parametros["empresa_id"] = request.headers['X-Empresa-Id'].presence || params['empresa_id']
 
     resultado = RecibosIngreso.create_update_recibo(parametros, true)
 		resultado.send_response self
@@ -99,7 +102,7 @@ class RecibosIngresosController < ApplicationController
 
   def revertirRecibos
     unless request.post?
-      unless tiene_permiso_recibo_ingreso?('destroy')
+      unless tiene_permiso_recibo_ingreso?('revertir_recibo')
         return render json: { data: nil, msg: ['No tiene permiso para anular recibos de ingreso.'] }, status: :forbidden
       end
 
@@ -145,6 +148,8 @@ class RecibosIngresosController < ApplicationController
 
 
   # DELETE /recibos_ingresos/1
+  # Un recibo con detalles tiene efecto financiero (balances de facturas y cliente): borrarlo sin revertir dejaria los saldos
+  # inconsistentes. Se rechaza con 409 y se indica la anulacion (revertir), que si restaura los saldos bajo lock.
   def destroy
     unless tiene_permiso_recibo_ingreso?('destroy')
       return render json: { data: nil, msg: ['No tiene permiso para eliminar recibos de ingreso.'] }, status: :forbidden
@@ -152,6 +157,13 @@ class RecibosIngresosController < ApplicationController
 
     if recibo_contabilizado?(@recibos_ingreso)
       return render json: { data: nil, msg: ['El recibo ya tiene un asiento contabilizado; debe conservarse y revertirse mediante un asiento compensatorio.'] }, status: :conflict
+    end
+
+    if @recibos_ingreso.detalle_recibos.exists?
+      resultado = Response.new
+      resultado.add_msg('El recibo tiene efecto financiero y no se puede borrar: anúlelo para revertir los balances.')
+      resultado.set_status(HTTP_STATUS_CODE[:conflict])
+      return resultado.send_response self
     end
 
     resultado = borrar_entidad(@recibos_ingreso)
@@ -193,6 +205,35 @@ class RecibosIngresosController < ApplicationController
     ).exists?
   end
 
+  # Un permiso por accion, como en el resto del sistema (seedConstantes: permiso `recibo_ingreso` + accion create/update).
+  # POST => recibo_ingreso_create, PUT/PATCH => recibo_ingreso_update. No existe un permiso especifico para mora personalizada
+  # y no se inventa uno: quien puede cobrar puede usarla.
+  # destroy => recibo_ingreso_destroy y revertirRecibos (anulacion) => recibo_ingreso_revertir_recibo (acciones definidas en seedConstantes).
+  PERMISO_POR_ACCION = {
+    'create' => 'recibo_ingreso_create', 'update' => 'recibo_ingreso_update', 'destroy' => 'recibo_ingreso_destroy',
+    'revertirRecibos' => 'recibo_ingreso_revertir_recibo'
+  }.freeze
+
+  # Mensaje por accion (el permiso exigido no cambia). Formato estandar de errores del API: { data: nil, msg: [..] } (lista), que el
+  # interceptor del FE muestra como notificacion; un string en msg no se mostraba y el usuario veia un 403 silencioso.
+  MENSAJE_SIN_PERMISO = {
+    'create' => 'No tienes permiso para registrar recibos.',
+    'update' => 'No tienes permiso para modificar recibos.',
+    'destroy' => 'No tienes permiso para eliminar recibos.',
+    'revertirRecibos' => 'No tienes permiso para anular recibos.'
+  }.freeze
+
+  def autorizar_cobro!
+    usuario = current_user
+    permiso = if action_name == 'revertirRecibos' && !request.post?
+      'recibo_ingreso_revertir_recibo'
+    else
+      PERMISO_POR_ACCION.fetch(action_name)
+    end
+    return if usuario && usuario.get_permisos.map { |registro| registro['permiso'] }.include?(permiso)
+
+    render json: { data: nil, msg: [MENSAJE_SIN_PERMISO.fetch(action_name)] }, status: HTTP_STATUS_CODE[:forbidden]
+  end
 
   def get_parametros_opcionales
     return {

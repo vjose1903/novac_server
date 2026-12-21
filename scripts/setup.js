@@ -23,7 +23,9 @@ const setup = {
     USE_DGII_MICROSERVICE: 'false',
     HOST_ID: '10.0.0.9',
     RAILS_MAX_THREADS: '5',
-    WEB_CONCURRENCY: '2'
+    WEB_CONCURRENCY: '2',
+    FIREBASE_PROJECT_ID: 'novac-pc-configuration',
+    FIREBASE_EMPRESA_ID: 'WnABWZ3NAL3jt7WJBZvK'
   },
   agrodemi: {
     ALMACEN: 'ADM',
@@ -42,7 +44,9 @@ const setup = {
 		USE_DGII_MICROSERVICE: 'true',
 		HOST_ID: '10.0.0.9',
     RAILS_MAX_THREADS: '5',
-    WEB_CONCURRENCY: '2'
+    WEB_CONCURRENCY: '2',
+    FIREBASE_PROJECT_ID: 'novac-pc-configuration',
+    FIREBASE_EMPRESA_ID: 'eeYXT1CD3EzaEruOgbmH'
   },
   brendy: {
     ALMACEN: 'panaderia_brendy',
@@ -61,7 +65,9 @@ const setup = {
     USE_DGII_MICROSERVICE: 'false',
     HOST_ID: '10.0.0.9',
     RAILS_MAX_THREADS: '5',
-    WEB_CONCURRENCY: '2'
+    WEB_CONCURRENCY: '2',
+    FIREBASE_PROJECT_ID: 'novac-pc-configuration',
+    FIREBASE_EMPRESA_ID: 'cTY2LFFxdprEadg29Lf3'
   },
   vasquez: {
     ALMACEN: 'vasquez_services',
@@ -80,7 +86,9 @@ const setup = {
     USE_DGII_MICROSERVICE: 'false',
     HOST_ID: '10.0.0.9',
     RAILS_MAX_THREADS: '5',
-    WEB_CONCURRENCY: '2'
+    WEB_CONCURRENCY: '2',
+    FIREBASE_PROJECT_ID: 'novac-pc-configuration',
+    FIREBASE_EMPRESA_ID: 'e5nZbwgfg1v7WcDBpyEG'
   },
 };
 

@@ -4,7 +4,7 @@ module Reportes
       extend self
       extend ActionView::Helpers::NumberHelper
 
-      TOTALIZATION_KEYS = %i[itbis bruto descuento devuelto total facturado mora pagado balance].freeze
+      TOTALIZATION_KEYS = %i[itbis bruto descuento devuelto total facturado mora total_general pagado balance].freeze
       PRODUCT_PLURALS = {
         Quintal: 'Quintales',
         Libra: 'Libras',

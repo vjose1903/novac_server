@@ -51,6 +51,10 @@ class Produccion < ApplicationRecord
           next
         end
 
+        if es_nueva && SecuenciaFactura.bloquear(tipo_factura_id).nil?
+          raise ProductionStockError, 'No existe la secuencia de producción; contacte a soporte.'
+        end
+
         produccion = params['id'].present? ? Produccion.lock.find(params['id']) : Produccion.new
         editando = produccion.persisted?
         detalles_anteriores = editando ? produccion.detalles_produccion.includes(ingredientes_produccion: :articulo).lock.to_a : []
@@ -75,7 +79,7 @@ class Produccion < ApplicationRecord
 
         produccion.user_id = get_current_user[:id]
         produccion.numero ||= SecuenciaFactura.find_secuencia(tipo_factura_id)
-        produccion.fecha_equivalente = params['fecha_equivalente'].presence || DateTime.now
+        produccion.fecha_equivalente = CajaOperativa.fecha_documento(params['fecha_equivalente'] || params[:fecha_equivalente]) if es_nueva
         if es_nueva
           produccion.idempotency_key = idempotency_key
           produccion.request_fingerprint = fingerprint

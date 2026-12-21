@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_18_330000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_19_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -785,6 +785,31 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_330000) do
     t.index ["periodo_fiscal_id"], name: "index_cabezas_asientos_contables_on_periodo_fiscal_id"
     t.index ["usuario_anulador_id"], name: "index_cabezas_asientos_contables_on_usuario_anulador_id"
     t.index ["usuario_creador_id"], name: "index_cabezas_asientos_contables_on_usuario_creador_id"
+  end
+
+  create_table "caja_operativa_eventos", force: :cascade do |t|
+    t.bigint "caja_operativa_id", null: false
+    t.bigint "user_id", null: false
+    t.string "accion", null: false
+    t.text "motivo"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["caja_operativa_id"], name: "index_caja_operativa_eventos_on_caja_operativa_id"
+    t.index ["user_id"], name: "index_caja_operativa_eventos_on_user_id"
+  end
+
+  create_table "caja_operativas", force: :cascade do |t|
+    t.date "fecha_operativa", null: false
+    t.string "estado", null: false
+    t.datetime "cerrada_at"
+    t.date "siguiente_fecha_laboral"
+    t.bigint "cerrada_por_id"
+    t.bigint "cuadre_caja_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cerrada_por_id"], name: "index_caja_operativas_on_cerrada_por_id"
+    t.index ["cuadre_caja_id"], name: "index_caja_operativas_on_cuadre_caja_id"
+    t.index ["fecha_operativa"], name: "index_caja_operativas_on_fecha_operativa", unique: true
   end
 
   create_table "calendar_event_links", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -3782,7 +3807,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_330000) do
     t.integer "secuencia"
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
-    t.index ["tipo_factura_id"], name: "index_secuencia_facturas_on_tipo_factura_id"
+    t.index ["tipo_factura_id"], name: "index_secuencia_facturas_on_tipo_factura_id", unique: true
   end
 
   create_table "solicitudes_contables_pendientes", force: :cascade do |t|
@@ -4205,6 +4230,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_330000) do
   add_foreign_key "cabezas_asientos_contables", "periodos_fiscales"
   add_foreign_key "cabezas_asientos_contables", "users", column: "usuario_anulador_id"
   add_foreign_key "cabezas_asientos_contables", "users", column: "usuario_creador_id"
+  add_foreign_key "caja_operativa_eventos", "caja_operativas"
+  add_foreign_key "caja_operativa_eventos", "users"
+  add_foreign_key "caja_operativas", "cuadre_cajas", on_delete: :nullify
+  add_foreign_key "caja_operativas", "users", column: "cerrada_por_id"
   add_foreign_key "calendar_event_links", "calendar_events"
   add_foreign_key "calendar_events", "calendar_event_types"
   add_foreign_key "calendar_events", "users", column: "created_by_id"
@@ -4213,7 +4242,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_18_330000) do
   add_foreign_key "categorias_entidades_contables", "configuraciones_entidades_cuentas"
   add_foreign_key "categorias_entidades_contables", "cuentas_contables", column: "cuenta_contable_auxiliar_id"
   add_foreign_key "categorias_entidades_contables", "cuentas_contables", column: "cuenta_contable_control_id"
-  add_foreign_key "cheques", "cuentas_bancarias"
+  add_foreign_key "cheques", "cuentas_bancarias", column: "cuenta_bancaria_id"
   add_foreign_key "cheques", "divisas"
   add_foreign_key "cheques", "pago_facturas"
   add_foreign_key "cheques", "users", column: "last_user_update_id"

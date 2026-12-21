@@ -544,7 +544,9 @@ class CabeceraFactura < ApplicationRecord
       end
     end
 
-    res_cuadre = validar_fecha_equivalente_sin_cuadre(params)
+    compra = compra_para_caja?(params)
+    params[:fecha_equivalente] = CajaOperativa.fecha_documento(params[:fecha_equivalente]) unless compra
+    res_cuadre = validar_fecha_equivalente_sin_cuadre(params, bloquear_caja: !compra)
     return res_cuadre unless res_cuadre.status_valid
 
     res_secuencias = CabeceraFactura.find_secuencias(params)
@@ -899,7 +901,7 @@ class CabeceraFactura < ApplicationRecord
     end
   end
 
-  private_class_method def self.validar_fecha_equivalente_sin_cuadre(params)
+  private_class_method def self.validar_fecha_equivalente_sin_cuadre(params, bloquear_caja: true)
     res = Response.new
     raw_datetime = params[:fecha_equivalente]
     return res unless raw_datetime.present?
@@ -907,6 +909,8 @@ class CabeceraFactura < ApplicationRecord
     document_datetime = Time.zone.parse(raw_datetime.to_s)
     return set_error_response(res, 'La fecha equivalente enviada no es valida.') unless document_datetime
 
+    return res unless bloquear_caja
+    return res if CajaOperativa.find_by(fecha_operativa: document_datetime.to_date)&.estado == 'abierta'
     return res unless CuadreCaja.blocking_for_documents_on(document_datetime.to_date).exists?
 
     set_error_response(res, 'No se puede crear la factura en esta fecha/hora porque ya existe un cuadre realizado para esa fecha.')
@@ -1022,6 +1026,11 @@ class CabeceraFactura < ApplicationRecord
     }
   end
 
+  private_class_method def self.compra_para_caja?(params)
+    compra = TiposFacturasDescripcion.compra.to_s.downcase
+    [params[:tipo], dgii_creation_context[:tipo_de_documento]&.descripcion].compact.any? { |tipo| tipo.to_s.downcase == compra }
+  end
+
   private_class_method def self.factura_sin_metodo_pago?(*tipos)
     tipos_sin_pago = [TiposFacturasDescripcion.cotizacion, TiposFacturasDescripcion.pre_venta]
       .map { |tipo| tipo.to_s.downcase }
@@ -1083,13 +1092,11 @@ class CabeceraFactura < ApplicationRecord
   end
 
   private_class_method def self.build_cabecera_factura(params, data_secuencias)
-    today_cuadre = CuadreCaja.blocks_documents_today?
-
     cabecera_factura                          = CabeceraFactura.new
 
     # Despues de un cuadre cerrado, facturas/notas/recibos comparten
     # CalendarEvent.next_working_day_after para saltar domingos y dias no laborables.
-    cabecera_factura.fecha_equivalente        = params[:fecha_equivalente].present? ? FechaOperativa.en_zona(params[:fecha_equivalente]) : (today_cuadre ? CabeceraFactura.calculateNextDay : Time.current)
+    cabecera_factura.fecha_equivalente        = params[:fecha_equivalente].present? ? FechaOperativa.en_zona(params[:fecha_equivalente]) : Time.current
     cabecera_factura.fecha_completada         = params[:condicion] == 'Contado' ? cabecera_factura.fecha_equivalente : nil
     cabecera_factura.user_id                  = get_current_user[:id]
     cabecera_factura.numero_comprobante       = data_secuencias[:numero_comprobante]
@@ -1517,8 +1524,13 @@ class CabeceraFactura < ApplicationRecord
 
     entidad_secuencia_id                            = params[:FACTURA_DE].present? && !params[:FACTURA_DE].nil? ? params[:FACTURA_DE] : params[:tipo_factura_id]
 
-    data_secuencias[:actual_secuencia_entidad]      = SecuenciaFactura.find_by_tipo_factura_id(entidad_secuencia_id)
-    data_secuencias[:numero_factura]                = data_secuencias[:actual_secuencia_entidad][:secuencia] + 1
+    data_secuencias[:actual_secuencia_entidad]      = SecuenciaFactura.bloquear(entidad_secuencia_id)
+    if data_secuencias[:actual_secuencia_entidad].nil?
+      res.add_msg('No existe la secuencia para este tipo de documento; contacte a soporte.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
+    data_secuencias[:numero_factura]                = (data_secuencias[:actual_secuencia_entidad][:secuencia] || 0) + 1
 
     numero_comprobante                              = CabeceraFactura.format_comprobante(next_secuencia_comprobante, params)
     data_secuencias[:numero_comprobante]            = numero_comprobante
@@ -2793,8 +2805,10 @@ class CabeceraFactura < ApplicationRecord
         end
         is_pago_total = newBalance.zero?
       else
-        newBalance = factura_a_pagar['balance'] - recibo['deposito']
-        is_pago_total = is_pago_total ? is_pago_total : newBalance < 1 || recibo['deposito'] == factura_a_pagar['balance']
+        deposito = DetalleRecibo.monto_decimal(recibo['deposito']) || BigDecimal('0')
+        balance_actual = BigDecimal((factura_a_pagar.balance || 0).to_s)
+        newBalance = (balance_actual - deposito).round(2)
+        is_pago_total = is_pago_total ? is_pago_total : newBalance < 1 || deposito == balance_actual
       end
 
       factura_a_pagar.balance             = factura_a_pagar.es_apertura_auxiliar? ? newBalance : (newBalance >= 1 ? newBalance : 0)
@@ -3027,27 +3041,37 @@ class CabeceraFactura < ApplicationRecord
   end
 
   # =====================================================================================================================
+  # Debe llamarse dentro de una transacción: re-lee el balance bajo lock (FOR UPDATE) y rechaza capital > balance.
   def self.calculateNextBalanceFactura(id, monto_recibido)
     res = Response.new
 
-      factura = CabeceraFactura.find_by(id: id)
-      unless factura&.disponible_para_recibo?
-        return set_error_response(res, 'La factura ya no está disponible para recibir pagos.')
-      end
+    factura = CabeceraFactura.lock.find_by(id: id)
+    unless factura&.disponible_para_recibo?
+      return set_error_response(res, 'La factura ya no está disponible para recibir pagos.')
+    end
 
-      balance                     = factura.balance
+    deposito = DetalleRecibo.monto_decimal(monto_recibido)
+    return set_error_response(res, 'El depósito del recibo debe ser un número válido.') if deposito.nil?
+    return set_error_response(res, 'El depósito del recibo no puede ser negativo.') if deposito.negative?
 
-      if monto_recibido.to_f > balance
-        res.set_data({ :balance => 0, :balance_anterior => balance, :devolucion => (monto_recibido.to_f - balance), :factura => factura})
-      else
-        sumatoria = (balance - monto_recibido.to_f).to_d.truncate(2).to_f
-        res.set_data({ :balance => sumatoria, :balance_anterior => balance, :devolucion => 0, :factura => factura})
-      end
+    balance = BigDecimal((factura.balance || 0).to_s)
+    if deposito > balance
+      return set_error_response(res, "El depósito (#{format('%.2f', deposito)}) es mayor que el balance pendiente de la factura (#{format('%.2f', balance)}).")
+    end
+
+    res.set_data({ :balance => (balance - deposito).round(2).to_f, :balance_anterior => factura.balance, :devolucion => 0, :factura => factura })
 
     return res
   end
 
   # =====================================================================================================================
+  # balance (+|-) |monto| en BigDecimal exacto; half-up a 2 decimales solo al final. Sin Float ni eval.
+  def self.aplicar_monto_a_balance(balance, monto, operador)
+    actual = BigDecimal((balance || 0).to_s)
+    delta  = BigDecimal((monto || 0).to_s).abs
+    (operador == '-' ? actual - delta : actual + delta).round(2, BigDecimal::ROUND_HALF_UP).to_f
+  end
+
   def self.agregar_nota_a_cabecera_factura(factura_aplicada, nota)
     res                 = Response.new
     factura             = CabeceraFactura.find_by_id(factura_aplicada[:cabecera_factura_id])
@@ -3055,7 +3079,7 @@ class CabeceraFactura < ApplicationRecord
     dias_de_creada      = (DateTime.now - Date.parse(factura.fecha_equivalente.to_s)).to_i
     operador            = nota.tipo_nota == TiposNotas.credito ? '-' : '+'
 
-    factura.balance      = eval "#{factura.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
+    factura.balance      = aplicar_monto_a_balance(factura.balance, factura_aplicada[:total], operador) if !factura.is_contado || ( factura.is_viaje && !factura.pagada )
     if factura.tipo.to_s.downcase == 'venta'
       if nota.tipo_nota == TiposNotas.credito
         unless nota.serie == SerieFactura.electronica
@@ -3104,7 +3128,7 @@ class CabeceraFactura < ApplicationRecord
     res               = Response.new
     operador          = factura_aplicada.tipo_nota == TiposNotas.credito ? '+' : '-'
 
-    self.balance      = eval "#{self.balance} #{operador} #{(factura_aplicada[:total].to_d).abs}" if !self.is_contado || (self.is_viaje && !self.pagada)
+    self.balance      = CabeceraFactura.aplicar_monto_a_balance(self.balance, factura_aplicada[:total], operador) if !self.is_contado || (self.is_viaje && !self.pagada)
     self.estado       = true
     self.tiene_nota   = self.facturas_aplicadas.any? { |factura_ap| factura_ap.id != factura_aplicada.id && factura_ap.nota.estado }
 

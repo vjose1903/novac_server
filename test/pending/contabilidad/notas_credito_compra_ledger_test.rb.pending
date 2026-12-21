@@ -1,0 +1,54 @@
+# Tests de precursor ledger/reversa extraídos de notas_credito_compra_test.rb.
+# No forman parte del slice de detalle ni se cargan en la suite actual: requieren
+# migration 130000, asociaciones/estado de ledger y APIs aún no aceptadas.
+# Restaurar cuando el ledger de NC de compra pase QA.
+
+# test 'una nota pendiente no crea partida ni modifica el saldo operativo sin posting procesado' do
+#   with_source do
+#     note = register
+#     balance_before = @invoice.reload.balance
+#
+#     error = assert_raises(Contabilidad::RegistrarNotaCreditoCompraCxpFx::Error) do
+#       Contabilidad::RegistrarNotaCreditoCompraCxpFx.call(nota_id: note.id)
+#     end
+#
+#     assert_includes error.message, 'posting automático procesado'
+#     assert_equal 0, PartidaCuentaPagarDivisa.where(nota_credito_compra_id: note.id).count
+#     assert_equal balance_before, @invoice.reload.balance
+#     assert_not note.reload.contabilizada?
+#     assert_not note.afecta_saldo?
+#     assert_includes NotaCreditoCompra.pendientes_de_contabilizar.pluck(:id), note.id
+#   end
+# end
+
+# test 'el reintento idempotente de reversa devuelve la partida CxP FX' do
+#   request_key = 'reverse-note-retry'
+#   fecha = Date.new(2026, 12, 10)
+#   motivo = 'Corrección'
+#   fingerprint = Inventario::Idempotency.fingerprint({
+#     nota_credito_compra_id: 77, fecha_efectiva: fecha.iso8601, motivo: motivo, actor_id: @actor.id
+#   })
+#   reversion = OpenStruct.new(id: 88, request_fingerprint: fingerprint)
+#   partida = Object.new
+#   reversion_relation = Object.new
+#   reversion_relation.define_singleton_method(:find_by) { |**| reversion }
+#   partida_relation = Object.new
+#   partida_relation.define_singleton_method(:find_by) { |**| partida }
+#   params = ActionController::Parameters.new({
+#     request_key: request_key, fecha_efectiva: fecha.iso8601, motivo: motivo
+#   })
+#
+#   ActiveRecord::Base.stub(:transaction, ->(*, **, &block) { block.call }) do
+#     Contabilidad::AdvisoryLock.stub(:acquire!, ->(*) {}) do
+#       ReversionNotaCreditoCompra.stub(:lock, reversion_relation) do
+#         PartidaCuentaPagarDivisa.stub(:lock, partida_relation) do
+#           resultado = Contabilidad::RevertirNotaCreditoCompraCxpFx.call(
+#             nota_id: 77, params: params, actor: @actor
+#           )
+#
+#           assert_same partida, resultado
+#         end
+#       end
+#     end
+#   end
+# end

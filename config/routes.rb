@@ -152,6 +152,8 @@ Rails.application.routes.draw do
       get "check_datetime_cuadre" => "cuadre_cajas#checkDateTimeCuadre"
       get "system_income_preview" => "cuadre_cajas#systemIncomePreview"
       post "prepare"           => "cuadre_cajas#prepare"
+      post "estado_caja"       => "cuadre_cajas#estado_caja"
+      get "validar_reapertura_caja" => "cuadre_cajas#validar_reapertura_caja"
     end
     member do
       post "submit"            => "cuadre_cajas#submit"
@@ -403,7 +405,7 @@ Rails.application.routes.draw do
 
   get "ruta/test"              => "application#testFunction"
 
-  resources :permisos, only: [:index, :show] do
+  resources :permisos do
     collection do
       scope "custom" do
         get "parse_permisos_front"        => "permisos#parsePermisosFront"
