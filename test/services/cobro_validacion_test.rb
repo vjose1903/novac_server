@@ -372,7 +372,7 @@ class CobroValidacionTest < ActiveSupport::TestCase
 
   test 'un deadlock durante el cobro devuelve 409 controlado' do
     original = RecibosIngreso.method(:bloquear_para_cobro)
-    RecibosIngreso.singleton_class.send(:define_method, :bloquear_para_cobro) { |_params| raise ActiveRecord::Deadlocked, 'simulado' }
+    RecibosIngreso.singleton_class.send(:define_method, :bloquear_para_cobro) { |_params, _tipo| raise ActiveRecord::Deadlocked, 'simulado' }
     begin
       res = cobrar(payload_recibo([detalle(@facturas[1], 100, 0)]))
       refute res.status_valid

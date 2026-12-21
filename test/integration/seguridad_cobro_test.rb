@@ -62,11 +62,11 @@ class SeguridadCobroTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test 'cobro normal sigue funcionando y el recibo queda activo, del tipo 17 y a nombre del usuario autenticado' do
+  test 'cobro normal conserva el tipo configurado y el usuario autenticado' do
     estado_http, = cobrar
     assert_equal 200, estado_http, response.body
     recibo = RecibosIngreso.where(cliente_id: @cliente.id).last
-    assert_equal [true, 17, @user.id], [recibo.estado, recibo.tipo_factura_id, recibo.user_id]
+    assert_equal [true, @tipo_recibo.id, @user.id], [recibo.estado, recibo.tipo_factura_id, recibo.user_id]
     assert_equal 4_900.0, @facturas[0].reload.balance
   end
 
@@ -80,14 +80,14 @@ class SeguridadCobroTest < ActionDispatch::IntegrationTest
     assert_equal antes, estado
   end
 
-  test 'tipo_factura_id distinto de 17 se rechaza' do
+  test 'tipo_factura_id distinto del configurado se rechaza' do
     antes = estado
     [@tipo_factura.id, 1, '17abc', 0].each do |valor|
       estado_http, = cobrar({ tipo_factura_id: valor })
       assert_equal 409, estado_http, valor.inspect
     end
     assert_equal antes, estado
-    assert_equal 200, cobrar({ tipo_factura_id: '17', estado: 'true' }).first
+    assert_equal 200, cobrar({ tipo_factura_id: @tipo_recibo.id.to_s, estado: 'true' }).first
   end
 
   test 'user_id y numero_recibo enviados por el cliente se ignoran (los define el servidor)' do

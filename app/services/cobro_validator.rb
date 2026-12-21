@@ -5,7 +5,6 @@ require 'bigdecimal'
 #
 # Devuelve un Response: status 200 si todo es válido; si no, 409 con msg y data = { codigo:, facturas: [...] }.
 class CobroValidator
-  TIPO_RECIBO       = 17
   CODIGO_CONTRATO   = 'contrato_desactualizado'.freeze
   CODIGO_VALIDACION = 'cobro_invalido'.freeze
   CODIGO_MORA       = 'mora_discrepancia'.freeze
@@ -28,7 +27,7 @@ class CobroValidator
   # Normalización previa a cualquier lock o escritura: estructura del cuerpo e identificadores enteros estrictos.
   # Los ids normalizados se escriben de vuelta en params para que todo el flujo use el mismo entero.
   # Devuelve nil si es válido o un Response 409 `cobro_invalido`.
-  def self.preparar(params)
+  def self.preparar(params, tipo_recibo_id:)
     error = lambda do |mensaje|
       Response.new.tap do |res|
         res.add_msg(mensaje)
@@ -51,10 +50,11 @@ class CobroValidator
       end
     end
 
-    # Campos que define el servidor: un recibo se crea siempre activo y del tipo recibo (17). Con estado=false el cobro movía balances
+    # El servidor define el tipo de recibo y lo crea siempre activo. Con estado=false el cobro movía balances
     # pero el recibo quedaba fuera de reportes y no se podía anular.
     return error.call('El recibo se crea siempre activo: no envíe estado distinto de true.') unless params[:estado].nil? || params[:estado] == true || params[:estado].to_s == 'true'
-    return error.call("tipo_factura_id debe ser #{TIPO_RECIBO} (recibo de ingreso).") unless params[:tipo_factura_id].nil? || params[:tipo_factura_id].to_s == TIPO_RECIBO.to_s
+    return error.call('El tipo de recibo de ingreso no coincide con la configuración del servidor.') unless
+      params[:tipo_factura_id].nil? || params[:tipo_factura_id].to_s == tipo_recibo_id.to_s
 
     cliente_id = entero_estricto(params[:cliente_id])
     return error.call('cliente_id debe ser un entero válido.') if cliente_id.nil?
@@ -65,7 +65,7 @@ class CobroValidator
 
     params[:cliente_id] = cliente_id
     params[:estado] = true
-    params[:tipo_factura_id] = TIPO_RECIBO
+    params[:tipo_factura_id] = tipo_recibo_id
     detalles.each_with_index { |d, i| d[:cabecera_factura_id] = ids[i] }
     nil
   end

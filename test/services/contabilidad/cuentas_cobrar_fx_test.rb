@@ -5,6 +5,12 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
   self.fixture_table_names = []
 
   setup do
+    travel_to Time.zone.local(2026, 12, 11, 12)
+    @empresa_previa = ENV['FIREBASE_EMPRESA_ID']
+    @proveedor_mora_previo = MoraConfiguracion.proveedor
+    ENV['FIREBASE_EMPRESA_ID'] = 'empresa-prueba'
+    MoraConfiguracion.reiniciar!
+    MoraConfiguracion.proveedor = ->(_empresa) { true }
     qa_assert_database_contable! if name.include?('QA')
     uid = SecureRandom.uuid
     @actor = User.create!(
@@ -40,6 +46,13 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
       existencia: 0, costo_principal: 0, precio_principal: 100, medida: 'Unidad', vendido_en: 'Unidad')
     preparar_cuentas_y_politica!
     preparar_plantillas!
+  end
+
+  teardown do
+    travel_back
+    MoraConfiguracion.reiniciar!
+    MoraConfiguracion.proveedor = @proveedor_mora_previo
+    ENV['FIREBASE_EMPRESA_ID'] = @empresa_previa
   end
 
   test 'gate off bloquea venta y recibo FX sin persistencia parcial' do
@@ -290,7 +303,7 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
           origen_entidad_id: @article.id).update_all(cuenta_contable_id: sustituta.id)
       end
       recibo_params_fx = recibo_params(factura, importe: 100)
-      recibo_params_fx[:fecha_equivalente] = '2026-12-10'
+      recibo_params_fx[:fecha_esperada_fx] = '2026-12-10'
       recibo = with_actor { with_open_period { RecibosIngreso.create_update_recibo(recibo_params_fx, true) } }
       assert recibo.status_valid, recibo.get_msgs.to_a.join(' | ')
       recibo_id = DetalleRecibo.find_by!(cabecera_factura_id: factura.id).recibos_ingreso_id
@@ -381,7 +394,10 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
         { forma_pago: 'Transferencia', monto: 55, divisa_id: @divisa.id, tasa_aplicada: '60', cuenta_bancaria_id: @bank_account.id },
         { forma_pago: 'Tarjeta', monto: 45, divisa_id: @divisa.id, tasa_aplicada: '61', cuenta_bancaria_id: @bank_account.id }
       ]
-      params[:detalle_recibos] = facturas.zip([40, 60]).map { |f, monto| { cabecera_factura_id: f.id, deposito: monto, mora: 0, pago_total: false } }
+      params[:detalle_recibos] = facturas.zip([40, 60]).map do |f, monto|
+        { cabecera_factura_id: f.id, deposito: monto, mora: 0, pago_total: false,
+          modo_mora: 'personalizada', mora_aplicable: 0, balance_esperado: f.reload.balance }
+      end
       params[:distribuciones_fx] = [[0, 0, 20], [0, 1, 20], [1, 0, 35], [1, 1, 25]].map do |f, t, monto|
         { cabecera_factura_id: facturas[f].id, metodo_pago_indice: t, importe_divisa: monto }
       end
@@ -1329,12 +1345,14 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
 
   def recibo_params(invoice, importe:)
     ActionController::Parameters.new({
-      tipo_factura_id: @tipo_recibo.id, fecha_equivalente: '2026-12-11', cliente_id: @cliente.id,
+      tipo_factura_id: @tipo_recibo.id, fecha_esperada_fx: Date.current.iso8601, fecha_calculo: Date.current.iso8601,
+      usa_mora: true, cliente_id: @cliente.id,
       total: importe, bruto: importe, mora: 0, devuelta: 0, balance_cliente: @cliente.balance,
       estado: true, metodos_de_pago: [{ forma_pago: 'Transferencia', monto: importe,
         divisa_id: @divisa.id, tasa_aplicada: '60', cuenta_bancaria_id: @bank_account.id }],
       # El FE calcula depósito/mora con Big.js y envía ambos como number mediante toNumber().
-      detalle_recibos: [{ cabecera_factura_id: invoice.id, deposito: importe, mora: 0, pago_total: false }]
+      detalle_recibos: [{ cabecera_factura_id: invoice.id, deposito: importe, mora: 0, pago_total: false,
+        modo_mora: 'personalizada', mora_aplicable: 0, balance_esperado: invoice.reload.balance }]
     })
   end
 

@@ -4,12 +4,24 @@ module CobrosHelper
 
   def crear_base_cobros(balance_cliente: 1000.0, balances_facturas: [1000.0])
     @cobros_ids = Hash.new { |h, k| h[k] = [] }
+    unless ConfiguracionSistema.current
+      @configuracion_cobros_prueba = ConfiguracionSistema.create!(
+        singleton_key: ConfiguracionSistema::SINGLETON_KEY,
+        firebase_empresa_id: EMPRESA_PRUEBA, has_contabilidad: false
+      )
+    end
     @user = registrar(User.new(id: next_id(User), email: "cobro#{SecureRandom.hex(4)}@test.local", usuario: "u#{SecureRandom.hex(4)}", nombre: 'Test', apellido: 'Cobro',
                                telefono: '8090000000', sexo: 'M', fecha_nacimiento: Date.new(1990, 1, 1), provider: 'email', uid: SecureRandom.hex(6), encrypted_password: 'x'))
-    @tipo_recibo = TipoFactura.find_by(id: 17) || registrar(TipoFactura.new(id: 17))
-    @tipo_factura = TipoFactura.where.not(id: 17).first || registrar(TipoFactura.new(id: next_id(TipoFactura)))
-    SecuenciaFactura.where(tipo_factura_id: 17).delete_all # BD de pruebas aislada: la secuencia del recibo parte de 0
-    @secuencia = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: 17, secuencia: 0))
+    @tipo_recibo = TipoFactura.find_by(key: TiposFacturasKey.recibo_ingreso) ||
+      TipoFactura.find_by(id: 17, key: nil) ||
+      registrar(TipoFactura.new(id: TipoFactura.exists?(17) ? next_id(TipoFactura) : 17, key: TiposFacturasKey.recibo_ingreso))
+    if @tipo_recibo.key.nil?
+      @tipo_recibo_sin_key = @tipo_recibo
+      @tipo_recibo.update_column(:key, TiposFacturasKey.recibo_ingreso)
+    end
+    @tipo_factura = TipoFactura.where.not(id: @tipo_recibo.id).first || registrar(TipoFactura.new(id: next_id(TipoFactura)))
+    SecuenciaFactura.where(tipo_factura_id: @tipo_recibo.id).delete_all # BD de pruebas aislada: la secuencia parte de 0
+    @secuencia = registrar(SecuenciaFactura.new(id: next_id(SecuenciaFactura) + 100_000, tipo_factura_id: @tipo_recibo.id, secuencia: 0))
     @cliente = registrar(Cliente.new(nombre: 'Cliente', apellido: 'Prueba', telefono: '8090000001', sexo: 'M', direccion: 'x', balance: balance_cliente, limite_credito: 30, maximo_credito: 100_000, vendedor_id: @user.id))
     @facturas = balances_facturas.map do |balance|
       registrar(CabeceraFactura.new(tipo_factura_id: @tipo_factura.id, user_id: @user.id, cliente_id: @cliente.id, balance: balance, total_factura: balance, estado: true, pagada: false, tipo: 'venta'))
@@ -28,6 +40,10 @@ module CobrosHelper
   def limpiar_cobros
     MoraConfiguracion.reiniciar!
     ENV.delete('FIREBASE_EMPRESA_ID')
+    @configuracion_cobros_prueba&.destroy!
+    @configuracion_cobros_prueba = nil
+    @tipo_recibo_sin_key&.update_column(:key, nil)
+    @tipo_recibo_sin_key = nil
     return unless @cobros_ids
 
     DetalleRecibo.where(cabecera_factura_id: @facturas.map(&:id)).delete_all
@@ -52,7 +68,7 @@ module CobrosHelper
     bruto = detalles.sum { |d| DetalleRecibo.monto_decimal(d[:deposito]) || 0 }
     mora  = detalles.sum { |d| DetalleRecibo.monto_decimal(d[:mora]) || 0 }
     total ||= (bruto + mora).to_f
-    { cliente_id: @cliente.id, bruto: bruto.to_f, mora: mora.to_f, total: total, forma_pago: 'Efectivo', tipo_factura_id: 17,
+    { cliente_id: @cliente.id, bruto: bruto.to_f, mora: mora.to_f, total: total, forma_pago: 'Efectivo', tipo_factura_id: @tipo_recibo.id,
       metodos_de_pago: [{ forma_pago: 'Efectivo', monto: total }], devuelta: 0, estado: true, fecha_calculo: fecha_calculo, empresa_id: EMPRESA_PRUEBA, usa_mora: true,
       detalle_recibos: detalles, balance_cliente: 0 }.with_indifferent_access
   end

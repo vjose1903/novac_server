@@ -47,14 +47,15 @@ class RecibosIngreso < ApplicationRecord
   # =========================================================================================================================================================
   def self.create_update_recibo(params, is_save=false)
     res                            = Response.new
-    tipo_factura_id = TipoFacturaManagement.get_by_key(TiposFacturasKey.recibo_ingreso)&.id
+    tipos_recibo = TipoFactura.where(key: TiposFacturasKey.recibo_ingreso).limit(2).pluck(:id)
+    tipo_factura_id = tipos_recibo.one? ? tipos_recibo.first : nil
     unless tipo_factura_id
       res.set_status(HTTP_STATUS_CODE[:conflict])
       res.add_msg('No se encontró el tipo de factura para generar el número del recibo.')
       return res
     end
     # Estructura del cuerpo e ids enteros estrictos, antes de bloquear nada.
-    error_contrato                 = CobroValidator.preparar(params)
+    error_contrato                 = CobroValidator.preparar(params, tipo_recibo_id: tipo_factura_id)
     return error_contrato if error_contrato
 
     # Configuración de mora (Firebase): lectura de red FUERA de la transacción y de los locks; sin escritura si falla.
@@ -199,7 +200,8 @@ class RecibosIngreso < ApplicationRecord
   # Bloquea (SELECT ... FOR UPDATE) los clientes y las facturas involucradas, siempre en el mismo orden
   # (cliente primero, como delete_documentos; luego facturas ordenadas por id, luego la secuencia del recibo)
   # para evitar doble aplicación y deadlocks entre cobros concurrentes.
-  def self.bloquear_para_cobro(params, tipo_factura_id = 17)
+  def self.bloquear_para_cobro(params, tipo_factura_id = nil)
+    tipo_factura_id ||= TipoFacturaManagement.get_by_key(TiposFacturasKey.recibo_ingreso)&.id
     detalles    = Array(params[:detalle_recibos]).select { |detalle| detalle.respond_to?(:[]) && !detalle.is_a?(String) }
     factura_ids = detalles.map { |detalle| detalle[:cabecera_factura_id] }.reject(&:blank?).map(&:to_i).uniq.sort
 
