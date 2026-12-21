@@ -1,0 +1,2430 @@
+{
+  "reference": "47fe2e90adc232c80aff521e064503f4f166384f",
+  "versions": {
+    "20230306211602": "61924cf193d3c67da9395c67853d4dbb1ee5094673cb4112aaaa42fbed6f2942",
+    "20230306211616": "f2ec03aab89b585ba217310940c6a784ad24a580fecc583d0b2dd1063cbfa99b",
+    "20230308130513": "bcaf5db82b5bb4be798502607089f6136a20682d49b79c276c2be65b0ec5e3aa",
+    "20230309130127": "0d040ef35d9542fb54ea0cf7a07d757c8cf695b453f489a080ec24b04a2be81c",
+    "20230314204728": "9dcd9f1601dd80e8913dc6a11dc84a64867b41e43e066cc46a45b8f6f7e28a5b",
+    "20230315181838": "7567a491bc2f1eaaaa1b77fabc60338a9346161afab64182411915b69a76adbd",
+    "20230324125611": "f1028e33ed2358927cfa5e3705b692573c98df9e515d3062742c658998a4bbfd",
+    "20230324133235": "4b1aab6db9c630308357037a3559bbc6d60c65647db19c52571d093af0101c6e",
+    "20230324145704": "a1c922298579c881531da7f027dcedfbb43710e76828ed53b597dafa908d1b8c",
+    "20230327131940": "386b323b20b312e60dee34665775cc471a92debcd1ff1bd61d627e673cf439c5",
+    "20230327185543": "2fe36be9ab6c28fbe2d1db197f684874cafc9367657ec0921380726b0d38f34d",
+    "20230327205421": "ba1e70f48163bfd98e8409bd70f665f83042f786650954df5fef777084f885d8",
+    "20230328133019": "2fe4ae7616971e5bff8740e420ab3e4f0fa4ef666b0e151f7cb748e40014828c",
+    "20230328133025": "11d2584a87a3cb9aa07ce5b769e5ec177ca813370c821cd01a8f4e1cabe4db3e",
+    "20230329192311": "06ef3f57091aa5d52157fd94718dc079fa8663e744f87c0151ff23d8bc7f2755",
+    "20230329192411": "7bf801dda5d16e62caa53fced0aef527bf7e7e8cd0290e7c9c3433afc64f9ab0",
+    "20230331131521": "b56a185be3e7685e2d1fb873dc3e984e974bd456fda89f198ee9fec16b217409",
+    "20230401131150": "1138fa5762a993b08d7604fcbe954368feac868b7eb67660728c505ffc497613",
+    "20230403134948": "7189a0f1e6891da6560ec72c545b25d9e374b714731ac396f847daba8fee8b50",
+    "20230426190243": "e0a41d5e87f109b8121cf093044dcc612c6ff698320e9f5d7e1329ef5d82bce7",
+    "20230426193320": "c7e31dc1c9c095351676d8ea0787d9f5cda212685f485d2838be80968627fd4d",
+    "20230427132913": "70f2f55b8d85e30f30d65e4b3c4e6b1413827390bade57dd32d3721dc450fdcd",
+    "20230427132943": "32a46e8b6ce6543d464cee31e874ed03ae155a3084ed34a708cbc8bb1fde03b0",
+    "20230718201427": "281e38e7888c86c9e9f8bc2ad5f6251d99bb718aaf883680ef12cf99ae15adf5",
+    "20230718201438": "c4ae1e4cdaf3dc02bf12c440c4fc6347000be30fcdf791fc58118dcd626e6045",
+    "20231021140338": "d7d8e51a724de210a12cb9fe51355a383594ba39c667af1aa99ee7ecee17c96b",
+    "20231021140411": "12524da5420a2cdd36858ce4732e713cd1ceb9dbd7b6ec691aff6894c6c695b8",
+    "20231104120937": "61021f153bb86462d787924c9e4b489abb9dafb01d02a9b86a016539be37a62f",
+    "20231121155159": "a973254b1d8e9cc7546c8882e02d17696cdbf8a69339a846af9a9f5bd9c28def",
+    "20231209144922": "d01389ebfe92474855f9e96b2b226b6805e56f2e196335a85ac143ff94d3be33",
+    "20240504150601": "2181a5ace650e093bffa0777c3bb95e80e22d1173b687f77e52d00821eaf3e4d",
+    "20240801184816": "c2d99cf15e107daab9fa4e3000d03a51c3e7ce56cf8aa6abcb92e21362dbc369",
+    "20240810132157": "89de8b36776ab181f321744c30518c6712439af04ee4cfa57bfb9fc4afbbd8f8",
+    "20240817134708": "de2c10a127dd4e362f121c15201aafceefffd092f30764c2eac4881bef8a7a00",
+    "20240824121232": "b35d513cc944df74dc7a862ae4e8e58079270f443d4ff42e84a2d870db62eae4",
+    "20240921130114": "e4d58475fb9e6e3bbdf3f84545d78de637a916a56a15f92de4c4ee2d3bfc2f14",
+    "20241103141203": "1a4c16844f3568dd1c80932bca91ddd80f4874b1463fa36fe34158fffa46cd35",
+    "20241103142552": "ef1df89acdd25328edf378c929707dd95f79aaff3933f84966c5e180acecbbba",
+    "20241104182116": "abae93ed7eeb14c8414a948942ad982513499f2dffaa5177ff1ebb9057a8654a",
+    "20241104182129": "23cb3d05a88c25291b3818bb34d6a2a41e652abd533b7a871e7a12db653a12e5",
+    "20251213142622": "dd7f886933f4cce492d07f351a2132e457ccc78d19b225851b40aa7bcc6d3ea3",
+    "20261125120000": "6b704cad481bb1c83d0b82a0a50e0ffe5028570b2cd2a910a012eb30b944149e",
+    "20261126100000": "f569c82d479f84a076825ec285c16e58c6c6d48cb41e1ff89d1d8fa1bf445967"
+  },
+  "tables": {
+    "grupos_de_cuentas": {
+      "owned": true,
+      "columns": {
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "grupo": {
+          "type": "integer",
+          "null": true,
+          "default": null
+        },
+        "origen": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "tipo": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [],
+      "foreign_keys": []
+    },
+    "cuentas_contables": {
+      "owned": true,
+      "columns": {
+        "grupo_cuenta_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "codigo": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "nivel": {
+          "type": "integer",
+          "null": true,
+          "default": null
+        },
+        "origen": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "tipo": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "is_control": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "cuenta_control_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "is_auto_created": {
+          "type": "boolean",
+          "null": true,
+          "default": false
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_cuentas_contables_on_grupo_cuenta_id",
+          "columns": [
+            "grupo_cuenta_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_control_id"
+        },
+        {
+          "to": "grupos_de_cuentas",
+          "column": "grupo_cuenta_id"
+        }
+      ]
+    },
+    "periodos_fiscales": {
+      "owned": true,
+      "columns": {
+        "fecha_inicio": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "fecha_cierre": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "is_open": {
+          "type": "boolean",
+          "null": true,
+          "default": false
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "fecha_cerrado": {
+          "type": "datetime",
+          "null": true,
+          "default": null,
+          "precision": 6
+        },
+        "usuario_cerrador_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_periodos_fiscales_on_usuario_cerrador_id",
+          "columns": [
+            "usuario_cerrador_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "users",
+          "column": "usuario_cerrador_id"
+        }
+      ]
+    },
+    "detalles_periodos_fiscales": {
+      "owned": true,
+      "columns": {
+        "periodo_fiscal_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "enero": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "febrero": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "marzo": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "abril": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "mayo": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "junio": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "julio": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "agosto": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "septiembre": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "octubre": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "noviembre": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "diciembre": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_detalles_periodos_fiscales_on_periodo_fiscal_id",
+          "columns": [
+            "periodo_fiscal_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "periodos_fiscales",
+          "column": "periodo_fiscal_id"
+        }
+      ]
+    },
+    "cierre_cuentas": {
+      "owned": true,
+      "columns": {
+        "periodo_fiscal_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_contable_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "enero": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "enero_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "enero_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "febrero": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "febrero_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "febrero_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "marzo": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "marzo_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "marzo_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "abril": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "abril_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "abril_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "mayo": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "mayo_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "mayo_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "junio": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "junio_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "junio_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "julio": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "julio_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "julio_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "agosto": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "agosto_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "agosto_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "septiembre": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "septiembre_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "septiembre_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "octubre": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "octubre_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "octubre_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "noviembre": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "noviembre_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "noviembre_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "diciembre": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "diciembre_debito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "diciembre_credito": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "total_anual": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_cierre_cuentas_on_cuenta_contable_id",
+          "columns": [
+            "cuenta_contable_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cierre_cuentas_on_periodo_fiscal_id",
+          "columns": [
+            "periodo_fiscal_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_id"
+        },
+        {
+          "to": "periodos_fiscales",
+          "column": "periodo_fiscal_id"
+        }
+      ]
+    },
+    "configuraciones_entidades_cuentas": {
+      "owned": true,
+      "columns": {
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "entidad": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "cuenta_contable_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "key": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "is_nacional": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "has_comun": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "has_individual": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "has_categoria": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "has_sub_categoria": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "agrupacion_default": {
+          "type": "string",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_configuraciones_entidades_cuentas_on_cuenta_contable_id",
+          "columns": [
+            "cuenta_contable_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_id"
+        }
+      ]
+    },
+    "tipo_cuentas_bancarias": {
+      "owned": true,
+      "columns": {
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [],
+      "foreign_keys": []
+    },
+    "bancos": {
+      "owned": true,
+      "columns": {
+        "nombre": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "rnc": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "telefono": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "direccion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "ejecutivo_cuenta": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "telefono_ejecutivo_cuenta": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [],
+      "foreign_keys": []
+    },
+    "cuentas_bancarias": {
+      "owned": true,
+      "columns": {
+        "banco_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "tipo_cuenta_bancaria_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "divisa_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_contable_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_contable_prima_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "fecha_apertura": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "numero_cuenta": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "is_nacional": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "balance_inicial_banco": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "balance_inicial_libro": {
+          "type": "float",
+          "null": true,
+          "default": 0.0
+        },
+        "fecha_primera_conciliacion": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "has_chequera": {
+          "type": "boolean",
+          "null": true,
+          "default": false
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_cuentas_bancarias_on_banco_id",
+          "columns": [
+            "banco_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cuentas_bancarias_on_cuenta_contable_id",
+          "columns": [
+            "cuenta_contable_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cuentas_bancarias_on_cuenta_contable_prima_id",
+          "columns": [
+            "cuenta_contable_prima_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cuentas_bancarias_on_divisa_id",
+          "columns": [
+            "divisa_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cuentas_bancarias_on_tipo_cuenta_bancaria_id",
+          "columns": [
+            "tipo_cuenta_bancaria_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "bancos",
+          "column": "banco_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_prima_id"
+        },
+        {
+          "to": "divisas",
+          "column": "divisa_id"
+        },
+        {
+          "to": "tipo_cuentas_bancarias",
+          "column": "tipo_cuenta_bancaria_id"
+        }
+      ]
+    },
+    "cabezas_asientos_contables": {
+      "owned": true,
+      "columns": {
+        "usuario_creador_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "usuario_anulador_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "periodo_fiscal_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "tipo": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "fecha_equivalente": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "is_validated": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "codigo": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "fecha_anulacion": {
+          "type": "datetime",
+          "null": true,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_cabezas_asientos_contables_on_periodo_fiscal_id",
+          "columns": [
+            "periodo_fiscal_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cabezas_asientos_contables_on_usuario_anulador_id",
+          "columns": [
+            "usuario_anulador_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cabezas_asientos_contables_on_usuario_creador_id",
+          "columns": [
+            "usuario_creador_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "periodos_fiscales",
+          "column": "periodo_fiscal_id"
+        },
+        {
+          "to": "users",
+          "column": "usuario_anulador_id"
+        },
+        {
+          "to": "users",
+          "column": "usuario_creador_id"
+        }
+      ]
+    },
+    "detalles_asientos_contables": {
+      "owned": true,
+      "columns": {
+        "cabeza_asiento_contable_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_contable_auxiliar_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_contable_control_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "valor_debito": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "valor_credito": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "idx_det_as_cont_cabeza_asi_cont",
+          "columns": [
+            "cabeza_asiento_contable_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_det_as_cont_cuenta_cont_aux",
+          "columns": [
+            "cuenta_contable_auxiliar_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_det_as_cont_cuenta_cont_cont",
+          "columns": [
+            "cuenta_contable_control_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cabezas_asientos_contables",
+          "column": "cabeza_asiento_contable_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_auxiliar_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_control_id"
+        }
+      ]
+    },
+    "sub_tipo_articulos": {
+      "owned": true,
+      "columns": {
+        "tipo_articulo_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_sub_tipo_articulos_on_tipo_articulo_id",
+          "columns": [
+            "tipo_articulo_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "tipo_articulos",
+          "column": "tipo_articulo_id"
+        }
+      ]
+    },
+    "tipo_articulo_cuentas_contables": {
+      "owned": true,
+      "columns": {
+        "origen_tipo_type": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "origen_tipo_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "configuracion_entidad_cuenta_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "cuenta_contable_control_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "cuenta_contable_auxiliar_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "key": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "entidad": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "idx_tipo_art_config_ent_cuenta",
+          "columns": [
+            "configuracion_entidad_cuenta_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_tipo_art_cuenta_cont_aux",
+          "columns": [
+            "cuenta_contable_auxiliar_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_tipo_art_cuenta_cont_cont",
+          "columns": [
+            "cuenta_contable_control_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_tipo_articulo_cuentas_contables_on_origen_tipo",
+          "columns": [
+            "origen_tipo_type",
+            "origen_tipo_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "configuraciones_entidades_cuentas",
+          "column": "configuracion_entidad_cuenta_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_auxiliar_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_control_id"
+        }
+      ]
+    },
+    "categorias_entidades_contables": {
+      "owned": true,
+      "columns": {
+        "cuenta_contable_control_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_contable_auxiliar_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "configuracion_entidad_cuenta_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "key": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "entidad": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "idx_cat_ent_cont_cuenta_cont_config_ent",
+          "columns": [
+            "configuracion_entidad_cuenta_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_cat_ent_cont_cuenta_cont_aux",
+          "columns": [
+            "cuenta_contable_auxiliar_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_cat_ent_cont_cuenta_cont_cont",
+          "columns": [
+            "cuenta_contable_control_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "configuraciones_entidades_cuentas",
+          "column": "configuracion_entidad_cuenta_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_auxiliar_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_control_id"
+        }
+      ]
+    },
+    "entidad_cuentas_contables": {
+      "owned": true,
+      "columns": {
+        "origen_entidad_type": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "origen_entidad_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "key": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "tipo_agrupacion_contable": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "cuenta_contable_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "origen_categoria_type": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "origen_categoria_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "configuracion_entidad_cuenta_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "is_comun": {
+          "type": "boolean",
+          "null": true,
+          "default": false
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "idx_ent_cuenta_cont_config_ent",
+          "columns": [
+            "configuracion_entidad_cuenta_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_entidad_cuentas_contables_on_cuenta_contable_id",
+          "columns": [
+            "cuenta_contable_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_entidad_cuentas_contables_on_origen_categoria",
+          "columns": [
+            "origen_categoria_type",
+            "origen_categoria_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_entidad_cuentas_contables_on_origen_entidad",
+          "columns": [
+            "origen_entidad_type",
+            "origen_entidad_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "configuraciones_entidades_cuentas",
+          "column": "configuracion_entidad_cuenta_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_id"
+        }
+      ]
+    },
+    "depositos": {
+      "owned": true,
+      "columns": {
+        "cuenta_bancaria_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "divisa_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "user_creador_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "user_anulador_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "last_user_update_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "tasa": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto_local": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "numero_referencia": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "fecha_equivalente": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "fecha_anulacion": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_depositos_on_cuenta_bancaria_id",
+          "columns": [
+            "cuenta_bancaria_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_depositos_on_divisa_id",
+          "columns": [
+            "divisa_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_depositos_on_last_user_update_id",
+          "columns": [
+            "last_user_update_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_depositos_on_user_anulador_id",
+          "columns": [
+            "user_anulador_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_depositos_on_user_creador_id",
+          "columns": [
+            "user_creador_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cuentas_bancarias",
+          "column": "cuenta_bancaria_id"
+        },
+        {
+          "to": "divisas",
+          "column": "divisa_id"
+        },
+        {
+          "to": "users",
+          "column": "last_user_update_id"
+        },
+        {
+          "to": "users",
+          "column": "user_anulador_id"
+        },
+        {
+          "to": "users",
+          "column": "user_creador_id"
+        }
+      ]
+    },
+    "transferencias": {
+      "owned": true,
+      "columns": {
+        "cuenta_bancaria_origen_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cuenta_bancaria_destino_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "divisa_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "user_creador_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "last_user_update_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "user_anulador_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "tasa": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto_local": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "nombre_banco_tercero": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "cuenta_bancaria_tercero": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "numero_referencia": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "fecha_equivalente": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "fecha_anulacion": {
+          "type": "datetime",
+          "null": true,
+          "default": null,
+          "precision": 6
+        },
+        "fecha_update": {
+          "type": "date",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_transferencias_on_cuenta_bancaria_destino_id",
+          "columns": [
+            "cuenta_bancaria_destino_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_transferencias_on_cuenta_bancaria_origen_id",
+          "columns": [
+            "cuenta_bancaria_origen_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_transferencias_on_divisa_id",
+          "columns": [
+            "divisa_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_transferencias_on_last_user_update_id",
+          "columns": [
+            "last_user_update_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_transferencias_on_user_anulador_id",
+          "columns": [
+            "user_anulador_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_transferencias_on_user_creador_id",
+          "columns": [
+            "user_creador_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cuentas_bancarias",
+          "column": "cuenta_bancaria_destino_id"
+        },
+        {
+          "to": "cuentas_bancarias",
+          "column": "cuenta_bancaria_origen_id"
+        },
+        {
+          "to": "divisas",
+          "column": "divisa_id"
+        },
+        {
+          "to": "users",
+          "column": "last_user_update_id"
+        },
+        {
+          "to": "users",
+          "column": "user_anulador_id"
+        },
+        {
+          "to": "users",
+          "column": "user_creador_id"
+        }
+      ]
+    },
+    "pago_facturas": {
+      "owned": true,
+      "columns": {
+        "user_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "suplidor_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "tipo_factura_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "numero": {
+          "type": "integer",
+          "null": true,
+          "default": null
+        },
+        "forma_pago": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": true,
+          "default": true
+        },
+        "total": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "fecha_equivalente": {
+          "type": "datetime",
+          "null": true,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_pago_facturas_on_suplidor_id",
+          "columns": [
+            "suplidor_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_pago_facturas_on_tipo_factura_id",
+          "columns": [
+            "tipo_factura_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_pago_facturas_on_user_id",
+          "columns": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "suplidores",
+          "column": "suplidor_id"
+        },
+        {
+          "to": "tipo_facturas",
+          "column": "tipo_factura_id"
+        },
+        {
+          "to": "users",
+          "column": "user_id"
+        }
+      ]
+    },
+    "pago_factura_detalles": {
+      "owned": true,
+      "columns": {
+        "pago_factura_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "cabecera_factura_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "balance_anterior_factura": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "balance_factura": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "deposito": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "is_ultimo": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "descripcion": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "pago_a_tiempo": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_pago_factura_detalles_on_cabecera_factura_id",
+          "columns": [
+            "cabecera_factura_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_pago_factura_detalles_on_pago_factura_id",
+          "columns": [
+            "pago_factura_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cabecera_facturas",
+          "column": "cabecera_factura_id"
+        },
+        {
+          "to": "pago_facturas",
+          "column": "pago_factura_id"
+        }
+      ]
+    },
+    "nombre_bancos": {
+      "owned": true,
+      "columns": {
+        "nombre": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "identificador": {
+          "type": "string",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [],
+      "foreign_keys": []
+    },
+    "secuencia_documentos": {
+      "owned": true,
+      "columns": {
+        "origen_secuencia_type": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "origen_secuencia_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "secuencia": {
+          "type": "integer",
+          "null": true,
+          "default": 1
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_secuencia_documentos_on_origen_secuencia",
+          "columns": [
+            "origen_secuencia_type",
+            "origen_secuencia_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": []
+    },
+    "cheques": {
+      "owned": true,
+      "columns": {
+        "cuenta_bancaria_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "divisa_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "tasa": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto_local": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "balance": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "fecha_equivalente": {
+          "type": "datetime",
+          "null": true,
+          "default": null,
+          "precision": 6
+        },
+        "user_creador_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "last_user_update_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "fecha_update": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "user_anulador_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "fecha_anulacion": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "secuencia": {
+          "type": "integer",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "string",
+          "null": true,
+          "default": "active"
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_cheques_on_cuenta_bancaria_id",
+          "columns": [
+            "cuenta_bancaria_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cheques_on_divisa_id",
+          "columns": [
+            "divisa_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cheques_on_last_user_update_id",
+          "columns": [
+            "last_user_update_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cheques_on_user_anulador_id",
+          "columns": [
+            "user_anulador_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "index_cheques_on_user_creador_id",
+          "columns": [
+            "user_creador_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cuentas_bancarias",
+          "column": "cuenta_bancaria_id"
+        },
+        {
+          "to": "divisas",
+          "column": "divisa_id"
+        },
+        {
+          "to": "users",
+          "column": "last_user_update_id"
+        },
+        {
+          "to": "users",
+          "column": "user_anulador_id"
+        },
+        {
+          "to": "users",
+          "column": "user_creador_id"
+        }
+      ]
+    },
+    "detalle_cheques": {
+      "owned": true,
+      "columns": {
+        "cheque_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "comentario": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "tasa": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "monto_local": {
+          "type": "float",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_detalle_cheques_on_cheque_id",
+          "columns": [
+            "cheque_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "cheques",
+          "column": "cheque_id"
+        }
+      ]
+    },
+    "plantillas_asientos_automaticos": {
+      "owned": true,
+      "columns": {
+        "key": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "nombre": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "descripcion": {
+          "type": "text",
+          "null": true,
+          "default": null
+        },
+        "version": {
+          "type": "integer",
+          "null": false,
+          "default": 1
+        },
+        "vigente_desde": {
+          "type": "date",
+          "null": false,
+          "default": null
+        },
+        "vigente_hasta": {
+          "type": "date",
+          "null": true,
+          "default": null
+        },
+        "estado": {
+          "type": "boolean",
+          "null": false,
+          "default": false
+        },
+        "publicada_at": {
+          "type": "datetime",
+          "null": true,
+          "default": null,
+          "precision": 6
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "idx_plantillas_asientos_auto_vigencia",
+          "columns": [
+            "key",
+            "estado",
+            "vigente_desde"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_plantillas_asientos_auto_key_version",
+          "columns": [
+            "key",
+            "version"
+          ],
+          "unique": true
+        }
+      ],
+      "foreign_keys": []
+    },
+    "lineas_plantillas_asientos_automaticos": {
+      "owned": true,
+      "columns": {
+        "plantilla_asiento_automatico_id": {
+          "type": "bigint",
+          "null": false,
+          "default": null
+        },
+        "orden": {
+          "type": "integer",
+          "null": false,
+          "default": null
+        },
+        "concepto": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "lado": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "importe_key": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "selector_tipo": {
+          "type": "string",
+          "null": false,
+          "default": null
+        },
+        "selector_entidad": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "selector_key": {
+          "type": "string",
+          "null": true,
+          "default": null
+        },
+        "cuenta_contable_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "configuracion_entidad_cuenta_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        },
+        "created_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        },
+        "updated_at": {
+          "type": "datetime",
+          "null": false,
+          "default": null,
+          "precision": 6
+        }
+      },
+      "indexes": [
+        {
+          "name": "idx_on_configuracion_entidad_cuenta_id_906051a7d5",
+          "columns": [
+            "configuracion_entidad_cuenta_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_on_cuenta_contable_id_ca73f501aa",
+          "columns": [
+            "cuenta_contable_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_lineas_plantillas_asientos_auto_orden",
+          "columns": [
+            "plantilla_asiento_automatico_id",
+            "orden"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_on_plantilla_asiento_automatico_id_dea2e7a4ee",
+          "columns": [
+            "plantilla_asiento_automatico_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": [
+        {
+          "to": "configuraciones_entidades_cuentas",
+          "column": "configuracion_entidad_cuenta_id"
+        },
+        {
+          "to": "cuentas_contables",
+          "column": "cuenta_contable_id"
+        },
+        {
+          "to": "plantillas_asientos_automaticos",
+          "column": "plantilla_asiento_automatico_id"
+        }
+      ]
+    },
+    "articulos": {
+      "owned": false,
+      "columns": {
+        "sub_tipo_articulo_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_articulos_on_sub_tipo_articulo_id",
+          "columns": [
+            "sub_tipo_articulo_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": []
+    },
+    "suplidores": {
+      "owned": false,
+      "columns": {
+        "divisa_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [
+        {
+          "name": "index_suplidores_on_divisa_id",
+          "columns": [
+            "divisa_id"
+          ],
+          "unique": false
+        }
+      ],
+      "foreign_keys": []
+    },
+    "cabecera_facturas": {
+      "owned": false,
+      "columns": {
+        "can_pagar": {
+          "type": "boolean",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [],
+      "foreign_keys": []
+    },
+    "formulas_productos_terminados": {
+      "owned": false,
+      "columns": {
+        "articulo_combo_id": {
+          "type": "bigint",
+          "null": true,
+          "default": null
+        }
+      },
+      "indexes": [],
+      "foreign_keys": [
+        {
+          "to": "articulos",
+          "column": "articulo_combo_id"
+        }
+      ]
+    }
+  }
+}

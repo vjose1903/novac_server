@@ -12,6 +12,7 @@
 *.sql.bz2
 *.sql
 !db/schema_support.sql
+!db/notifications_dgii_v1.sql
 /tmp/*
 !/log/.keep
 !/tmp/.keep

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_19_000000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_19_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -29,6 +29,17 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_19_000000) do
       SELECT public.unaccent('public.unaccent', $1)
     $$
   SQL
+
+  create_table "adopciones_migraciones_contables", id: :string, limit: nil, force: :cascade do |t|
+    t.jsonb "adopted_versions", null: false
+    t.jsonb "previous_versions", null: false
+    t.string "manifest_digest", null: false
+    t.string "evidence_digest", null: false
+    t.jsonb "evidence", null: false
+    t.string "reviewer", null: false
+    t.timestamptz "adopted_at", null: false
+    t.timestamptz "rolled_back_at"
+  end
 
   create_table "acciones", force: :cascade do |t|
     t.string "nombre"
