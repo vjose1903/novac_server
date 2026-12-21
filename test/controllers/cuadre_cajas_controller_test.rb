@@ -20,6 +20,14 @@ class CuadreCajasControllerTest < ActionDispatch::IntegrationTest
     CuadreCaja.where(id: @cuadres).destroy_all
     CuadreCaja.where(user_id: @user.id).destroy_all
     @divisa.destroy
+    if @rol_cuadre_prueba
+      RolPermisoAccion.where(role_id: @rol_cuadre_prueba.id).delete_all
+      ActiveRecord::Base.connection.execute("DELETE FROM users_roles WHERE role_id = #{@rol_cuadre_prueba.id}")
+      @rol_cuadre_prueba.destroy!
+    end
+    @permiso_accion_cuadre_prueba&.destroy!
+    @accion_cuadre_prueba&.destroy!
+    @permiso_cuadre_prueba&.destroy!
     limpiar_cobros
   end
 
@@ -88,6 +96,7 @@ class CuadreCajasControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'update permitido: solo observaciones en un cuadre enviado, y datos completos tras reabrirlo' do
+    conceder_reapertura
     id = crear('2026-07-22')
     patch "/cuadre_cajas/#{id}", headers: @headers, params: { cuadre_caja: { notes: 'Revisado' } }.to_json
     assert_equal 200, response.status, response.body
@@ -112,6 +121,24 @@ class CuadreCajasControllerTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def conceder_reapertura
+    permiso = Permiso.find_or_create_by!(descripcion: 'cuadre_caja') do |record|
+      record.nombre = 'Cuadres caja'
+    end
+    @permiso_cuadre_prueba = permiso if permiso.previously_new_record?
+    accion = Accion.find_or_create_by!(descripcion: 'reopen') do |record|
+      record.nombre = 'Reabrir cuadre'
+      record.metodo = 'reopen'
+    end
+    @accion_cuadre_prueba = accion if accion.previously_new_record?
+    permiso_accion = PermisoAccion.find_or_create_by!(permiso: permiso, accion: accion)
+    @permiso_accion_cuadre_prueba = permiso_accion if permiso_accion.previously_new_record?
+    @rol_cuadre_prueba = @user.roles.create!(
+      nombre: "Cuadre #{SecureRandom.hex(4)}", descripcion: 'Prueba de reapertura', estado: true
+    )
+    @rol_cuadre_prueba.roles_permisos_acciones.create!(permiso_accion: permiso_accion)
+  end
 
   def crear(fecha)
     post '/cuadre_cajas', headers: @headers, params: detailed_params(fecha).to_json

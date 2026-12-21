@@ -336,20 +336,31 @@ def borrar_entidad(obj)
   res  = Response.new
   data = { deleted: false, disabled: false }.with_indifferent_access
 
-  tipo       = get_typeof(obj, :estado)
+  tipo       = obj.class.type_for_attribute('estado').type if obj.has_attribute?(:estado)
   is_boolean = tipo == :boolean
   is_string  = tipo == :string
 
 
   begin
-    obj.destroy
+    destruido = obj.class.transaction(requires_new: true) { obj.destroy }
+    unless destruido
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.add_msgs(obj.errors.full_messages.presence || ["No se pudo borrar #{obj.model_name.element}."])
+      return res
+    end
     data[:deleted] = true
-  rescue => exception
+  rescue ActiveRecord::DeleteRestrictionError, ActiveRecord::InvalidForeignKey
+    # Solo los registros con estado admiten la desactivación como alternativa.
+    unless is_boolean || is_string
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      res.add_msg("No se pudo borrar #{obj.model_name.element} porque tiene registros relacionados.")
+      return res
+    end
     obj.estado = false         if is_boolean
     obj.estado = STATUS.delete if is_string
 
-    unless obj.save!
-      res.set_status(HTTP_STATUS.conflict)
+    unless obj.save
+      res.set_status(HTTP_STATUS_CODE[:conflict])
       res.add_msg("Error borrando #{obj.model_name.element}.")
       return res
     end
