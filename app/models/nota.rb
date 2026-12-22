@@ -52,6 +52,20 @@ class Nota < ApplicationRecord
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
+    if system_has_contabilidad == true && is_electronica
+      aplicaciones = params[:facturas_aplicadas] || params['facturas_aplicadas'] || []
+      filas = aplicaciones.is_a?(Array) ? aplicaciones : []
+      ids = filas.map do |fila|
+        (fila[:cabecera_factura_id] || fila['cabecera_factura_id']).to_s.to_i if fila.respond_to?(:key?)
+      end
+      credito_fx = tipo_nota_id == TiposNotasId.credito_electronica&.to_i && ids.length == 1 && ids.first.to_s.to_i.positive? &&
+        PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: ids.first, evento: 'factura')
+      unless credito_fx
+        res.add_msg('Las notas electrónicas locales con contabilidad requieren un flujo fiscal y contable aprobado; no se reservó secuencia ni se envió la nota.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        return res
+      end
+    end
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :nota)
       fingerprint_payload = Inventario::Idempotency.payload_from(params, wrapper: :nota)

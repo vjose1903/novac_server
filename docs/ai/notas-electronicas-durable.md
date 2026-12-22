@@ -28,6 +28,10 @@ La secuencia se reserva antes de enviar para impedir que otra solicitud use el m
 
 La receipt JSON conserva la respuesta DGII necesaria para completar `accepted_pending_apply`; no se requiere migración ni endpoint adicional. `prepared` se puede enviar de forma segura una vez porque aún no se inició una llamada DGII. `submitted` o `uncertain` sin evidencia fiscal durable no pueden reconciliarse automáticamente porque el servicio actual no expone consulta de estado; requieren revisión manual antes de cambiar su estado. La persistencia atómica del callback evita un guardado tardío del manager después de liberar el lock; si la respuesta se recibió pero no pudo confirmarse el commit conjunto, la operación permanece conservadora y no se reenvía.
 
+## Límite contable de documentos electrónicos
+
+Con contabilidad activa, la venta electrónica y su reemplazo se bloquean antes de registrar o transmitir: falta una política aprobada para el reconocimiento y la compensación del rechazo fiscal. La nota electrónica local también se bloquea antes de reservar secuencia o transmitir hasta disponer de conciliación y protección de reenvíos para ese circuito. La nota de crédito FX conserva sus controles y su gate específico. Sin contabilidad se mantiene el flujo existente. Estas restricciones no autorizan ni transmiten documentos a DGII.
+
 ## Autorización de anulación local
 
 `POST /notas/anular_nota/:id` exige sesión en todos los entornos. El controlador carga la nota usando el ID de ruta; el ID del payload no puede cambiar el recurso autorizado. Según el tipo, exige la acción `cancelar_nota` dentro del permiso `nota_credito` o `nota_debito`, consultando `roles_permisos_acciones` con sus relaciones `permiso_accion`, `permiso` y `accion`. Responde 401 sin sesión, 404 si el ID no existe y 403 si el tipo no corresponde a una nota autorizable o falta el permiso. No acepta identidad del actor desde el payload: el modelo mantiene como fuente al usuario autenticado de la petición. La validación de sesión/permiso es independiente de las reglas contables/fiscales que luego pueden rechazar la anulación.

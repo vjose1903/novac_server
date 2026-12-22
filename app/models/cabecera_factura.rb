@@ -407,6 +407,10 @@ class CabeceraFactura < ApplicationRecord
 
   def self.create_factura(params, is_save = false, encolar_fallo: true, solicitud_reproceso: nil)
     res = Response.new
+    if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
+        obtener_parametro(params, :serie).to_s == SerieFactura.electronica.to_s
+      return set_error_response(res, 'La venta electrónica con contabilidad requiere una política aprobada de reconocimiento y reversa fiscal. No se registró ni envió la factura.')
+    end
     dgii_result = nil
     dgii_job_id = nil
     dgii_route = nil
@@ -3168,6 +3172,7 @@ class CabeceraFactura < ApplicationRecord
   def self.encf_remplace(current_factura)
     return Response.new(nil, HTTP_STATUS_CODE[:conflict], nil, ['El documento de apertura no admite reemplazo fiscal.']) if current_factura.es_apertura_auxiliar?
     return Response.new(nil, HTTP_STATUS_CODE[:bad_request], nil, ['Solo se pueden reemplazar facturas de venta']) if current_factura.tipo != 'venta'
+    return Response.new(nil, HTTP_STATUS_CODE[:conflict], nil, ['El reemplazo electrónico requiere una política aprobada de reconocimiento y reversa fiscal.']) if system_has_contabilidad == true
 
     res = Response.new
     DgiiServiceStatusPoller.refresh_snapshot if dgii_microservice_enabled?
