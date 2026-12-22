@@ -2,7 +2,8 @@ class AperturasContablesController < ApplicationController
   wrap_parameters false
   before_action :authorize_action!
   rescue_from ActiveRecord::RecordNotFound, with: :not_found
-  rescue_from Contabilidad::AperturaContable::Error, Contabilidad::AperturaAuxiliares::Error, ActiveRecord::RecordInvalid,
+  rescue_from Contabilidad::AperturaContable::Error, Contabilidad::AperturaAuxiliares::Error,
+    Contabilidad::ImportacionAperturaContable::Error, ActiveRecord::RecordInvalid,
     ActiveRecord::RecordNotUnique, PeriodoFiscal::PeriodoCerradoError, with: :invalid
   rescue_from ActionController::ParameterMissing, with: :invalid
 
@@ -30,6 +31,28 @@ class AperturasContablesController < ApplicationController
     render json: { data: servicio.serializar(apertura), msg: ['Borrador de apertura capturado.'] }, status: :created
   end
 
+  def previsualizar_importacion
+    datos = params.require(:importacion).permit(:periodo_id, :fecha_asiento, :archivo_base64)
+    data = Contabilidad::ImportacionAperturaContable.new.previsualizar!(periodo_id: datos[:periodo_id],
+      fecha_asiento: datos[:fecha_asiento], archivo_base64: datos[:archivo_base64])
+    render json: { data: data, msg: [] }
+  end
+
+  def importar
+    datos = params.require(:importacion).permit(:periodo_id, :fecha_asiento, :archivo_base64, :lote)
+    apertura = Contabilidad::ImportacionAperturaContable.new.importar!(periodo_id: datos[:periodo_id],
+      fecha_asiento: datos[:fecha_asiento], archivo_base64: datos[:archivo_base64], lote: datos[:lote], actor: current_user)
+    render json: { data: servicio.serializar(apertura), msg: ['Borrador de apertura importado.'] }, status: :created
+  end
+
+  def archivo_importado
+    importacion = AperturaImportacionContable.find_by!(apertura_contable_id: params[:id])
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    send_data importacion.archivo, type: 'application/octet-stream', disposition: 'attachment',
+      filename: "apertura-#{importacion.id}.csv"
+  end
+
   def approve
     datos = params.require(:apertura_contable).permit(:request_key)
     apertura = servicio.aprobar!(apertura_id: params[:id], request_key: datos[:request_key], actor: current_user)
@@ -50,14 +73,19 @@ class AperturasContablesController < ApplicationController
 
   def authorize_action!
     accion = { 'index' => 'read_all', 'candidatos' => 'read_candidates', 'create' => 'create',
-      'approve' => 'approve', 'discard' => 'discard' }.fetch(action_name)
+      'approve' => 'approve', 'discard' => 'discard', 'previsualizar_importacion' => 'create',
+      'importar' => 'create', 'archivo_importado' => 'read_all' }.fetch(action_name)
     unless current_user
       render json: { data: nil, msg: ['Inicie sesión para realizar esta acción.'] }, status: :unauthorized
       return
     end
     autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
       .where(permisos: { descripcion: 'apertura_contable' }, acciones: { descripcion: accion }).exists?
-    render json: { data: nil, msg: ['No tiene permiso para administrar aperturas contables.'] }, status: :forbidden unless autorizado
+    if autorizado && %w[previsualizar_importacion importar].include?(action_name)
+      autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+        .where(permisos: { descripcion: 'cabeza_asiento_contable' }, acciones: { descripcion: 'create' }).exists?
+    end
+    render json: { data: nil, msg: ['No tiene permiso para administrar aperturas contables o crear asientos.'] }, status: :forbidden unless autorizado
   end
 
   def not_found(error)

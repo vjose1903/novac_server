@@ -87,7 +87,7 @@ class CabezaAsientoContable < ApplicationRecord
 
       cabeza_asiento_contable = existing || CabezaAsientoContable.new
       snapshot_detalles_antes = snapshot_clasificaciones_manual_efe(existing)
-      cabeza_asiento_contable.usuario_creador_id = get_current_user[:id]
+      cabeza_asiento_contable.usuario_creador_id = actor&.id || get_current_user[:id]
       cabeza_asiento_contable.periodo_fiscal_id = current_periodo_fiscal.id
       cabeza_asiento_contable.comentario = params[:comentario]
       cabeza_asiento_contable.tipo = tipo_solicitado

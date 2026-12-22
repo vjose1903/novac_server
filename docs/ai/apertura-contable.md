@@ -1,6 +1,6 @@
 # Apertura contable inicial
 
-La apertura captura y aprueba asientos manuales existentes. No crea ni modifica asientos, saldos de clientes, suplidores o inventario. Seleccione un período abierto con enero abierto y los asientos completos anteriores a su inicio, validados y con comentario iniciado por `APERTURA CONTABLE:`. Para efectivo FX se admite también `APERTURA EFECTIVO FX:` si ya existe su posición aprobada para ese período.
+La apertura captura y aprueba asientos manuales existentes. La importación CSV puede crear los asientos mediante el servicio manual antes de capturarlos. Seleccione un período abierto con enero abierto y los asientos completos anteriores a su inicio, validados y con comentario iniciado por `APERTURA CONTABLE:`. Para efectivo FX se admite también `APERTURA EFECTIVO FX:` si ya existe su posición aprobada para ese período.
 
 La captura exige que todo el GL activo anterior al corte corresponda exactamente a los asientos seleccionados y que cada asiento esté balanceado. Cada línea conserva cuenta, control, entidad, importes y evidencia. Patrimonio requiere clasificación financiera vigente explícita; inventario requiere un auxiliar individual de artículo, mapeo único y apertura WAC aprobada en la fecha de corte; efectivo FX requiere su snapshot aprobado. Los auxiliares sin evidencia, cuentas comunes de inventario y partidas previas CxC/CxP sin contrato de apertura verificable bloquean la captura. No se infieren saldos a partir del catálogo actual.
 
@@ -17,3 +17,11 @@ Si no existe un ejercicio previo, primero debe habilitarse y operarse el ejercic
 - `POST /aperturas_contables/:id/discard`: `{ apertura_contable: { request_key, motivo } }`.
 
 El permiso `apertura_contable` separa `read_all`, `read_candidates`, `create`, `approve` y `discard`. El seed debe sincronizarse por el procedimiento habitual antes de asignar los permisos.
+
+## Importación CSV
+
+La pantalla descarga la plantilla UTF-8. Seleccione el período de corte y la fecha anterior en un período y mes abiertos. El CSV usa coma, encabezado exacto de la plantilla, hasta 2 MB y 5000 filas. Cada fila `linea` indica `asiento`, `linea`, cuenta auxiliar, `cuenta_comun` y un solo lado (`debito` o `credito`). Agrupe cada cuenta en una línea por asiento; indique la dimensión de entidad cuando corresponda y la regla EFE manual si la cuenta la exige. Las filas `cxc`/`cxp` referencian `asiento` y `linea`, y contienen entidad, documento, fechas, divisas, tasa e importes. Cada asiento debe balancear y los documentos deben sumar exactamente su línea en moneda funcional. Los importes usan punto decimal.
+
+`POST /aperturas_contables/importacion/previsualizar` recibe `{ importacion: { periodo_id, fecha_asiento, archivo_base64 } }` y devuelve errores por fila y SHA-256. `POST /aperturas_contables/importacion` añade `lote` y crea los asientos mediante el servicio manual y un borrador de apertura en una transacción. El lote repetido con igual archivo, fecha y período devuelve la misma apertura. Requiere permisos `apertura_contable:create` y `cabeza_asiento_contable:create`. Solo se permite importar sin historia GL previa al corte; si ya existe, use la captura de asientos existentes. La aprobación sigue siendo independiente.
+
+El archivo original y su huella se conservan con el lote y el actor. `GET /aperturas_contables/:id/archivo` requiere `apertura_contable:read_all` y devuelve el archivo como descarga autenticada. El soporte no acredita por sí solo la validez contable; la aprobación verifica las evidencias del circuito de apertura.

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_21_100000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_21_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -282,6 +282,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_21_100000) do
     t.index ["user_actualizador_id"], name: "index_apertura_inventarios_on_user_actualizador_id"
     t.index ["user_aprobador_id"], name: "index_apertura_inventarios_on_user_aprobador_id"
     t.index ["user_creador_id"], name: "index_apertura_inventarios_on_user_creador_id"
+  end
+
+  create_table "aperturas_importaciones_contables", force: :cascade do |t|
+    t.bigint "apertura_contable_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "lote", null: false
+    t.string "huella", null: false
+    t.date "fecha_asiento", null: false
+    t.binary "archivo", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_aperturas_importaciones_contables_on_actor_id"
+    t.index ["apertura_contable_id"], name: "idx_on_apertura_contable_id_9862f5a738", unique: true
+    t.index ["lote"], name: "index_aperturas_importaciones_contables_on_lote", unique: true
   end
 
   create_table "aperturas_contables", force: :cascade do |t|
@@ -4172,6 +4186,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_21_100000) do
   add_foreign_key "apertura_inventarios", "users", column: "user_actualizador_id"
   add_foreign_key "apertura_inventarios", "users", column: "user_aprobador_id"
   add_foreign_key "apertura_inventarios", "users", column: "user_creador_id"
+  add_foreign_key "aperturas_importaciones_contables", "aperturas_contables", column: "apertura_contable_id"
+  add_foreign_key "aperturas_importaciones_contables", "users", column: "actor_id"
   add_foreign_key "aperturas_contables", "periodos_fiscales"
   add_foreign_key "aperturas_contables", "users", column: "user_aprobador_id"
   add_foreign_key "aperturas_contables", "users", column: "user_creador_id"

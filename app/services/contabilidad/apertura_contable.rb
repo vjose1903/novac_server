@@ -90,8 +90,10 @@ module Contabilidad
     end
 
     def serializar(apertura)
+      importacion = AperturaImportacionContable.find_by(apertura_contable_id: apertura.id)
       { id: apertura.id, periodo_id: apertura.periodo_fiscal_id, estado: apertura.estado,
         aprobada_at: apertura.aprobada_at, snapshot_fingerprint: apertura.snapshot_fingerprint,
+        importacion: importacion && { lote: importacion.lote, huella: importacion.huella, fecha_asiento: importacion.fecha_asiento },
         lineas: apertura.lineas.order(:detalle_asiento_contable_id).map(&:snapshot),
         documentos: apertura.documentos_auxiliares.order(:id).map { |d| d.snapshot.merge('id' => d.id, 'cabecera_factura_id' => d.cabecera_factura_id, 'saldo' => d.saldo) } }
     end
