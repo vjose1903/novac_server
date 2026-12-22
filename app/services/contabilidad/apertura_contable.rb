@@ -98,8 +98,80 @@ module Contabilidad
         documentos: apertura.documentos_auxiliares.order(:id).map { |d| d.snapshot.merge('id' => d.id, 'cabecera_factura_id' => d.cabecera_factura_id, 'saldo' => d.saldo) } }
     end
 
-    # Compartido con los callbacks GL: primero los períodos, después el lock del circuito.
+    # Solo saldos del mayor sin un auxiliar operativo propio. La clasificación
+    # debe estar declarada en la cuenta posteable al corte.
+    def evidencia_mayor!(linea, cuenta, periodo)
+      control = cuenta.cuenta_control
+      unless cuenta.estado? && !cuenta.is_control && cuenta.tipo == 'R' && control&.estado? &&
+          control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id &&
+          control.tipo == cuenta.tipo && control.origen == cuenta.origen
+        raise Error, "Línea #{linea.id}: se requiere una cuenta auxiliar real activa con control válido."
+      end
+      clasificacion = ClasificacionFinancieraCuenta.where(cuenta_contable_id: cuenta.id)
+        .where('vigente_desde <= ?', periodo.fecha_inicio).order(vigente_desde: :desc, id: :desc).first
+      unless %w[activo contraactivo pasivo patrimonio].include?(clasificacion&.balance_categoria)
+        raise Error, "Línea #{linea.id}: falta evidencia de clasificación de balance explícita vigente en la cuenta auxiliar."
+      end
+      origen_esperado = { 'activo' => 'D', 'contraactivo' => 'C', 'pasivo' => 'C', 'patrimonio' => 'C' }
+      unless cuenta.origen == origen_esperado.fetch(clasificacion.balance_categoria)
+        raise Error, "Línea #{linea.id}: el origen de la cuenta no coincide con su clasificación."
+      end
+      bancos = CuentaBancaria.where(cuenta_contable_id: cuenta.id)
+        .or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta.id)).to_a
+      mapeos = EntidadCuentaContable.includes(:configuracion_entidad_cuenta).where(cuenta_contable_id: cuenta.id).to_a
+      evidencia = linea.persisted? ? linea.evidencia_moneda_detalle_asiento : nil
+      if evidencia && (!evidencia.es_moneda_funcional_snapshot || evidencia.tasa_aplicada.to_d != 1 ||
+          evidencia.importe_divisa.to_d != (linea.valor_debito.to_d + linea.valor_credito.to_d))
+        raise Error, "Línea #{linea.id}: una posición en moneda extranjera requiere su apertura FX."
+      end
+      base = { 'tipo' => 'saldo_mayor', 'clasificacion_id' => clasificacion.id,
+        'categoria' => clasificacion.balance_categoria, 'vigente_desde' => clasificacion.vigente_desde.iso8601 }
+      # También se revisan las raíces: una cuenta operativa sin mapeo no es
+      # elegible como saldo genérico.
+      ancestros, actual = [], cuenta
+      while actual
+        raise Error, "Línea #{linea.id}: jerarquía de cuentas inválida." if ancestros.include?(actual.id)
+        ancestros << actual.id
+        actual = actual.cuenta_control
+      end
+      configuraciones = ConfiguracionEntidadCuenta.where(cuenta_contable_id: ancestros)
+      operativas = configuraciones.where(entidad: 'cliente', key: 'cobrar')
+        .or(configuraciones.where(entidad: 'suplidor', key: 'pagar'))
+        .or(configuraciones.where(entidad: 'articulo', key: 'inventario'))
+      banco_raiz = configuraciones.where(entidad: 'cuenta_bancaria', key: 'efectivo_banco')
+      if operativas.exists? || (bancos.empty? && banco_raiz.exists?)
+        raise Error, "Línea #{linea.id}: falta evidencia de auxiliar operativo."
+      end
+      if bancos.any?
+        banco = bancos.first
+        principal = Divisa.where(estado: true, is_principal: true).to_a
+        mapeo_valido = mapeos.empty? || (mapeos.one? && mapeos.first.origen_entidad_type == 'CuentaBancaria' &&
+          mapeos.first.origen_entidad_id == banco.id && !mapeos.first.is_comun &&
+          mapeos.first.configuracion_entidad_cuenta&.entidad == 'cuenta_bancaria' &&
+          mapeos.first.configuracion_entidad_cuenta&.key == 'efectivo_banco' &&
+          mapeos.first.configuracion_entidad_cuenta&.is_nacional == true)
+        dimension_valida = linea.entidad_type.blank? && linea.entidad_id.blank? ||
+          (linea.entidad_type == 'CuentaBancaria' && linea.entidad_id == banco.id)
+        unless bancos.one? && banco.estado? && banco.cuenta_contable_id == cuenta.id &&
+            principal.one? && banco.divisa_id == principal.first.id && (!evidencia || evidencia.divisa_id == principal.first.id) &&
+            !linea.cuenta_comun && dimension_valida && mapeo_valido
+          raise Error, "Línea #{linea.id}: banco sin vínculo único en moneda funcional; use el circuito FX cuando corresponda."
+        end
+        return base.merge('tipo' => 'banco_funcional', 'banco_id' => banco.id, 'divisa_id' => principal.first.id)
+      end
+      if mapeos.any? || linea.cuenta_comun || linea.entidad_id.present? || linea.entidad_type.present?
+        raise Error, "Línea #{linea.id}: falta evidencia inicial verificable del auxiliar operativo."
+      end
+      return { 'tipo' => 'patrimonio', 'clasificacion_id' => clasificacion.id } if clasificacion.balance_categoria == 'patrimonio'
+
+      base
+    end
+
+    # Mismo orden que los escritores de divisa, banco y mayor.
     def self.bloquear!
+      AdvisoryLock.acquire!('divisa-moneda-funcional')
+      AdvisoryLock.acquire!('cuenta-bancaria-mapping')
+      AdvisoryLock.acquire!('clasificacion-financiera-cuentas')
       PeriodoFiscal.order(:id).lock.load
       AdvisoryLock.acquire!(LOCK)
     end
@@ -217,17 +289,7 @@ module Contabilidad
         return { 'tipo' => 'inventario', 'id' => detalle.id, 'articulo_id' => detalle.articulo_id,
           'movimiento_id' => movimiento.id, 'cantidad' => detalle.cantidad_base.to_s('F'), 'valor' => detalle.valor_funcional.to_s('F') }
       end
-      if CuentaBancaria.where(cuenta_contable_id: cuenta.id).or(CuentaBancaria.where(cuenta_contable_prima_id: cuenta.id)).exists? ||
-          EntidadCuentaContable.where(cuenta_contable_id: cuenta.id).exists? || linea.cuenta_comun ||
-          linea.entidad_id.present? || linea.entidad_type.present?
-        raise Error, "Línea #{linea.id}: auxiliar operativo sin evidencia inicial verificable."
-      end
-      clasificacion = ClasificacionFinancieraCuenta.where(cuenta_contable_id: cuenta.id)
-        .where('vigente_desde <= ?', periodo.fecha_inicio).order(vigente_desde: :desc, id: :desc).first
-      unless cuenta.tipo == 'R' && clasificacion&.balance_categoria == 'patrimonio'
-        raise Error, "Línea #{linea.id}: falta evidencia de subledger o clasificación explícita de patrimonio."
-      end
-      { 'tipo' => 'patrimonio', 'clasificacion_id' => clasificacion.id }
+      evidencia_mayor!(linea, cuenta, periodo)
     end
 
     def validar_cobertura!(periodo, snapshots)
