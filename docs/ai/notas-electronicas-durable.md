@@ -30,7 +30,7 @@ La receipt JSON conserva la respuesta DGII necesaria para completar `accepted_pe
 
 ## Límite contable de documentos electrónicos
 
-Con contabilidad activa, la venta electrónica y su reemplazo se bloquean antes de registrar o transmitir: falta una política aprobada para el reconocimiento y la compensación del rechazo fiscal. La nota electrónica local también se bloquea antes de reservar secuencia o transmitir hasta disponer de conciliación y protección de reenvíos para ese circuito. La nota de crédito FX conserva sus controles y su gate específico. Sin contabilidad se mantiene el flujo existente. Estas restricciones no autorizan ni transmiten documentos a DGII.
+Con contabilidad activa, la venta electrónica local a crédito puede usar el circuito descrito en [reconocimiento de ventas electrónicas](reconocimiento-ventas-electronicas.md). El reemplazo y las variantes fuera de ese alcance se bloquean antes de registrar o transmitir. La nota electrónica local también se bloquea antes de reservar secuencia o transmitir hasta disponer de conciliación y protección de reenvíos para ese circuito. La nota de crédito FX conserva sus controles y su gate específico. Sin contabilidad se mantiene el flujo existente.
 
 ## Autorización de anulación local
 

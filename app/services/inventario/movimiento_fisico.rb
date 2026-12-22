@@ -405,6 +405,9 @@ module Inventario
       if operador == '-' && nueva_existencia < 0
         raise Error, "#{ConfiguracionCosteo.mensaje_bloqueo_salida_negativa} Artículo: #{articulo.nombre.titleize}."
       end
+      if operador == '-' && nueva_existencia < Contabilidad::ReconocimientoVentaElectronica.reservado(articulo.id)
+        raise Error, 'La salida consumiría existencia reservada para ventas electrónicas pendientes de aceptación.'
+      end
 
       registro = construir_movimiento(
         movimiento.merge('cantidad_en_unidades' => cantidad_aplicada), operador, fecha_movimiento, accion, padre, cantidad_aplicada,

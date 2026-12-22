@@ -26,6 +26,7 @@ module Inventario
         validar_fuentes!(articulo, origen, origen_detalle, actor)
         request_key = validar_key!(request_key)
         fecha = parsear_fecha(fecha_efectiva)
+        Contabilidad::ReconocimientoVentaElectronica.validar_fecha_inventario!(articulo.id, fecha)
         tipo = tipo.to_s
         direccion = direccion.to_s
         validar_tipo!(tipo, direccion, origen, origen_detalle, articulo, apertura_inventario_detalle, reversa_de,

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_21_111000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_100001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1349,6 +1349,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_21_111000) do
     t.index ["user_creacion_id"], name: "index_configuraciones_monedas_extranjeras_on_user_creacion_id"
     t.index ["version"], name: "idx_config_moneda_extranjera_version_unica", unique: true
     t.index ["vigente_desde"], name: "idx_config_moneda_extranjera_vigencia_unica", unique: true
+  end
+
+  create_table "configuraciones_reconocimiento_electronico", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "reconocimiento", null: false
+    t.string "fecha_contable", null: false
+    t.string "inventario", null: false
+    t.string "motivo", limit: 1000, null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_configuraciones_reconocimiento_electronico_on_actor_id"
+    t.index ["version"], name: "idx_recon_electronico_version", unique: true
+    t.index ["vigente_desde"], name: "idx_recon_electronico_vigencia", unique: true
   end
 
   create_table "configuraciones_revaluacion_auxiliares_fx", force: :cascade do |t|
@@ -3281,6 +3296,38 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_21_111000) do
     t.index ["vehiculo_id"], name: "index_recibos_ingresos_on_vehiculo_id"
   end
 
+  create_table "reconocimientos_ventas_electronicas", force: :cascade do |t|
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "configuracion_reconocimiento_electronico_id", null: false
+    t.bigint "actor_id", null: false
+    t.date "fecha_contable", null: false
+    t.string "estado", null: false
+    t.string "huella", null: false
+    t.jsonb "snapshot", default: {}, null: false
+    t.datetime "resuelto_at"
+    t.string "ultimo_error"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_reconocimientos_ventas_electronicas_on_actor_id"
+    t.index ["cabecera_factura_id"], name: "idx_recon_venta_factura", unique: true
+    t.index ["configuracion_reconocimiento_electronico_id"], name: "idx_recon_venta_config"
+    t.index ["estado", "fecha_contable"], name: "idx_recon_ventas_estado_fecha"
+  end
+
+  create_table "reconsultas_reconocimiento_electronico", force: :cascade do |t|
+    t.bigint "reconocimiento_venta_electronica_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "clave", limit: 128, null: false
+    t.string "motivo", limit: 1000, null: false
+    t.string "estado_fiscal_previo", null: false
+    t.string "encf", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_reconsultas_reconocimiento_electronico_on_actor_id"
+    t.index ["clave"], name: "idx_reconsulta_recon_clave", unique: true
+    t.index ["reconocimiento_venta_electronica_id"], name: "idx_reconsulta_recon_venta"
+  end
+
   create_table "reglas_flujo_efectivo", force: :cascade do |t|
     t.bigint "configuracion_flujo_efectivo_id", null: false
     t.string "selector_tipo", limit: 30, null: false
@@ -4742,4 +4789,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_21_111000) do
   # Rails no exporta funciones y triggers PostgreSQL al schema.rb.
   execute File.read(Rails.root.join('db/schema_support.sql'))
 
+  add_foreign_key "configuraciones_reconocimiento_electronico", "users", column: "actor_id"
+  add_foreign_key "reconocimientos_ventas_electronicas", "cabecera_facturas"
+  add_foreign_key "reconocimientos_ventas_electronicas", "configuraciones_reconocimiento_electronico", column: "configuracion_reconocimiento_electronico_id", name: "fk_recon_venta_config"
+  add_foreign_key "reconocimientos_ventas_electronicas", "users", column: "actor_id"
+  add_foreign_key "reconsultas_reconocimiento_electronico", "reconocimientos_ventas_electronicas", column: "reconocimiento_venta_electronica_id", name: "fk_reconsulta_recon_venta"
+  add_foreign_key "reconsultas_reconocimiento_electronico", "users", column: "actor_id"
 end

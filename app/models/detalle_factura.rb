@@ -8,6 +8,16 @@ class DetalleFactura < ApplicationRecord
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_distribucion_cargos
   before_destroy -> { proteger_distribucion_cargos(true) }
+  before_update :proteger_reconocimiento_electronico
+  before_destroy :proteger_reconocimiento_electronico
+
+  def proteger_reconocimiento_electronico
+    return if Thread.current[:novac_aplicando_reconocimiento_electronico] == cabecera_factura_id
+    return unless ReconocimientoVentaElectronica.exists?(cabecera_factura_id: cabecera_factura_id)
+
+    errors.add(:base, 'La línea conserva evidencia de reconocimiento electrónico.')
+    throw :abort
+  end
 
   has_one :detalles_facturas_notas
   has_many :asignaciones_despachos_independientes, class_name: 'AsignacionConduceFactura',
@@ -157,6 +167,8 @@ class DetalleFactura < ApplicationRecord
 
   # ===================================================================================================================================================
   def procesos_detalle(params, cabecera, idempotency_key: nil, origen_factura: nil)
+    factura_diferida = origen_factura || (cabecera if cabecera.respond_to?(:diferir_efectos_venta_electronica))
+    return Response.new if factura_diferida&.diferir_efectos_venta_electronica
     return Response.new if cabecera["tipo"] == TiposFacturasDescripcion.cotizacion
     return Response.new if cabecera["pre_factura"].present? && (!params['is_devuelto'] || params['is_defectuoso'])
     if ActiveModel::Type::Boolean.new.cast(cabecera["is_adelantada"]) &&

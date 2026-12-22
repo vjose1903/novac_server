@@ -9,7 +9,7 @@ class CabeceraFactura < ApplicationRecord
   TOLERANCIA_IMPORTES_FACTURA = BigDecimal('0.01').freeze
   MENSAJE_BLOQUEO_ASIENTO_PROCESADO = 'La factura tiene un asiento automático procesado y no se puede modificar, anular ni eliminar. Se requiere un flujo seguro de reversa antes de cambiarla; ese flujo todavía no está disponible.'.freeze
 
-  attr_accessor :inventory_idempotency_key, :inventario_costeo_configuracion_snapshot
+  attr_accessor :inventory_idempotency_key, :inventario_costeo_configuracion_snapshot, :diferir_efectos_venta_electronica
 
   belongs_to :tipo_factura
   belongs_to :suplidor, optional: true
@@ -30,8 +30,12 @@ class CabeceraFactura < ApplicationRecord
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_many :facturas_aplicadas
   has_one :dgii_send_job, as: :document, dependent: :restrict_with_error
+  has_one :reconocimiento_venta_electronica, dependent: :restrict_with_error
 
   def dgii_print_mode
+    if (reconocimiento = reconocimiento_venta_electronica) && reconocimiento.estado != 'aplicado'
+      return reconocimiento.estado == 'rechazado' ? 'blocked' : 'wait'
+    end
     return 'normal' if %w[accepted accepted_conditional].include?(dgii_fiscal_status)
     return 'blocked' if dgii_fiscal_status == 'rejected' || dgii_send_status == 'needs_review'
     return 'contingency' if dgii_contingency
@@ -71,6 +75,8 @@ class CabeceraFactura < ApplicationRecord
   before_destroy -> { proteger_factura_recepcion_compra(true) }
   before_create :proteger_creacion_apertura_auxiliar
   before_update :proteger_apertura_auxiliar
+  before_update :proteger_reconocimiento_electronico
+  before_destroy -> { proteger_reconocimiento_electronico(true) }
   before_destroy :proteger_apertura_auxiliar
 
   # Callbacks
@@ -344,6 +350,20 @@ class CabeceraFactura < ApplicationRecord
         ['aceptado', 'aceptado condicional', 'rechazado'].include?(is_aceptada.to_s.strip.downcase))
   end
 
+  def proteger_reconocimiento_electronico(destruyendo = false)
+    return if Thread.current[:novac_aplicando_reconocimiento_electronico] == id
+    registro = ReconocimientoVentaElectronica.find_by(cabecera_factura_id: id)
+    return unless registro
+    return if !destruyendo && registro.estado == 'aplicado' &&
+      (changes_to_save.keys - %w[balance pagada fecha_completada tiene_nota updated_at]).empty?
+    return if !destruyendo && registro.estado == 'aplicado' &&
+      (changes_to_save.keys - %w[balance pagada fecha_completada tiene_nota estado updated_at]).empty? &&
+      FacturaAplicada.exists?(cabecera_factura_id: id)
+
+    errors.add(:base, 'La venta electrónica conserva un reconocimiento histórico; use el flujo autorizado.')
+    throw :abort
+  end
+
   # ===================================================================================================================================================
 
   def otras_validaciones(params, tipo_de_factura)
@@ -409,7 +429,11 @@ class CabeceraFactura < ApplicationRecord
     res = Response.new
     if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
         obtener_parametro(params, :serie).to_s == SerieFactura.electronica.to_s
-      return set_error_response(res, 'La venta electrónica con contabilidad requiere una política aprobada de reconocimiento y reversa fiscal. No se registró ni envió la factura.')
+      begin
+        Contabilidad::ReconocimientoVentaElectronica.validar_solicitud!(params)
+      rescue Contabilidad::ReconocimientoVentaElectronica::Error => error
+        return set_error_response(res, error.message)
+      end
     end
     dgii_result = nil
     dgii_job_id = nil
@@ -511,6 +535,14 @@ class CabeceraFactura < ApplicationRecord
       DgiiSendWorker.process_direct_initial_job!(dgii_job_id) if dgii_route == :direct
       DgiiSendWorker.prepare_contingency_initial_job!(dgii_job_id) if dgii_route == :contingency_prepare
       job = DgiiSendJob.find(dgii_job_id)
+      if job.document_type == 'CabeceraFactura' && (reconocimiento = ReconocimientoVentaElectronica.find_by(cabecera_factura_id: job.document_id))
+        begin
+          Contabilidad::ReconocimientoVentaElectronica.reconciliar!(reconocimiento.id)
+        rescue StandardError => error
+          Rails.logger.error({ event: 'venta_electronica_reconocimiento_pendiente', reconocimiento_id: reconocimiento.id,
+            code: error.class.name }.to_json)
+        end
+      end
       res.set_data(job.document,
         { all: true, movimientos_viaje: true, dgii_send_job_id: true, dgii_print_mode: true })
       if job.document.dgii_print_mode == 'contingency'
@@ -617,6 +649,8 @@ class CabeceraFactura < ApplicationRecord
     end
 
     cabecera_factura.inventory_idempotency_key = idempotency_key
+    cabecera_factura.diferir_efectos_venta_electronica = system_has_contabilidad == true &&
+      cabecera_factura.tipo.to_s.casecmp('venta').zero? && cabecera_factura.serie == SerieFactura.electronica
     # Persist the document first to give every physical event a stable source ID.
     unless cabecera_factura.save!
       return set_error_response(Response.new, cabecera_factura.errors.to_a)
@@ -637,12 +671,13 @@ class CabeceraFactura < ApplicationRecord
       return set_error_response(Response.new, error.message)
     end
 
-    res_balance = validar_balance_credito(
-      params,
-      total_funcional: cabecera_factura.total_funcional_decimal
-    )
-    return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
+    unless cabecera_factura.diferir_efectos_venta_electronica
+      res_balance = validar_balance_credito(params, total_funcional: cabecera_factura.total_funcional_decimal)
+      return set_error_response(Response.new, res_balance.get_msgs.to_a) unless res_balance.status_valid
+    end
 
+    # La reserva del e-NCF y el avance del paquete deben quedar en la misma transacción.
+    dgii_creation_context[:increment_secuencia_comprobante] = true if cabecera_factura.diferir_efectos_venta_electronica
     res_valid = finalizar_cabecera_factura(cabecera_factura, data_secuencias)
 
     return set_error_response(res, res_valid.get_msgs.to_a) unless res_valid.status_valid
@@ -654,6 +689,9 @@ class CabeceraFactura < ApplicationRecord
       return set_error_response(Response.new, error.message)
     end
 
+    if cabecera_factura.diferir_efectos_venta_electronica
+      mensajes_contabilidad = ['La venta queda pendiente de aceptación fiscal y aplicación contable.']
+    else
     mensajes_contabilidad = begin
       mensajes = contabilizar_venta_si_aplica!(cabecera_factura) + contabilizar_compra_si_aplica!(cabecera_factura) +
         contabilizar_costo_venta_si_aplica!(cabecera_factura) +
@@ -690,11 +728,24 @@ class CabeceraFactura < ApplicationRecord
       dgii_creation_context[:divisa_fallo_contable] = cabecera_factura.divisa_id
       return set_error_response(Response.new, "No se pudo crear el asiento automático de la factura; la operación fue revertida. #{error.message}")
     end
+    end
 
-    # En las facturas electrónicas, primero se valida y registra el asiento local.
-    # Así una plantilla incompleta o un período cerrado no envía el documento a DGII.
+    # La venta electrónica diferida conserva el documento y aplica sus efectos al confirmar DGII.
     res_dgii = procesar_dgii(cabecera_factura, data_secuencias)
     return set_error_response(res, res_dgii.get_msgs.to_a) unless res_dgii.status_valid
+
+    if cabecera_factura.diferir_efectos_venta_electronica
+      begin
+        job = cabecera_factura.reload.dgii_send_job
+        raise Contabilidad::ReconocimientoVentaElectronica::Error, 'No se reservó el envío fiscal de la venta.' unless job
+        Contabilidad::ReconocimientoVentaElectronica.registrar_pendiente!(factura: cabecera_factura, actor: cabecera_factura.user, job: job)
+        cabecera_factura.update_columns(estado: false)
+      rescue Contabilidad::ReconocimientoVentaElectronica::Error, PeriodoFiscal::PeriodoCerradoError,
+        Contabilidad::AsientosAutomaticos::ReglaIncompletaError, Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
+        Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError => error
+        return set_error_response(Response.new, error.message)
+      end
+    end
 
     respuesta = success_create_response(cabecera_factura)
     respuesta.add_msgs(mensajes_contabilidad)

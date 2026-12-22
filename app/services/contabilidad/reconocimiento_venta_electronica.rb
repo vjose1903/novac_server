@@ -1,0 +1,283 @@
+module Contabilidad
+  # La política elegida difiere los efectos hasta un resultado fiscal definitivo.
+  # Este servicio nunca transmite ni modifica la fecha del documento.
+  class ReconocimientoVentaElectronica
+    class Error < StandardError; end
+
+    CABECERA = %w[id tipo tipo_factura_id cliente_id user_id numero_comprobante numero_factura condicion serie
+      fecha_equivalente fecha_vencimiento total_factura itbis descuento Bruto divisa_id total_divisa_decimal
+      total_funcional_decimal itbis_funcional_decimal descuento_funcional_decimal divisa_funcional_id
+      is_adelantada is_nota is_viaje is_external pre_factura cotizacion balance pagada devuelta].freeze
+    DETALLE = %w[id articulo_id codigo unidad cantidad cantidad_en_unidades total itbis precio costo descuento_valor
+      descuento_porciento calcular_saco calcular_itbis_snapshot is_devuelto is_defectuoso
+      total_funcional_decimal itbis_funcional_decimal descuento_funcional_decimal].freeze
+
+    def self.habilitada?
+      ENV.fetch('NOVAC_VENTA_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+    end
+
+    def self.configurar!(atributos:, actor:)
+      raise Error, 'Se requiere un usuario activo para configurar el reconocimiento.' unless actor&.id && User.exists?(id: actor.id, estado: true)
+
+      fecha = Date.iso8601(atributos.fetch(:vigente_desde).to_s)
+      raise Error, 'La vigencia debe comenzar el primer día de un mes.' unless fecha.day == 1
+      raise Error, 'No se permiten vigencias anteriores al mes actual.' if fecha < Date.current.beginning_of_month
+
+      ConfiguracionReconocimientoElectronico.transaction do
+        AdvisoryLock.acquire!('configuracion-reconocimiento-electronico')
+        anterior = ConfiguracionReconocimientoElectronico.order(version: :desc).first
+        raise Error, 'La nueva vigencia debe ser posterior a la última registrada.' if anterior && fecha <= anterior.vigente_desde
+
+        ConfiguracionReconocimientoElectronico.create!(atributos.merge(vigente_desde: fecha,
+          version: (anterior&.version || 0) + 1, actor: actor))
+      end
+    rescue KeyError, Date::Error, ArgumentError, ActiveRecord::RecordInvalid => error
+      raise Error, error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : 'La configuración de reconocimiento es inválida.'
+    end
+
+    def self.validar_solicitud!(params)
+      raise Error, 'La venta electrónica con contabilidad requiere una política aprobada de reconocimiento.' unless habilitada?
+      raise Error, 'El servicio de envío electrónico debe estar habilitado para reconocer la venta.' unless
+        ActiveModel::Type::Boolean.new.cast(ENV.fetch('USE_DGII_MICROSERVICE', 'true'))
+      p = (params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h).with_indifferent_access
+      boolean = ActiveModel::Type::Boolean.new
+      flags = %i[is_external is_adelantada is_nota is_viaje pagada tiene_nota]
+      incompatible = flags.any? { |key| boolean.cast(p[key]) == true } ||
+        p[:pre_factura].present? || p[:cotizacion].present? || Array(p[:movimientos_viaje]).any? ||
+        Array(p[:metodos_de_pago]).any? || p[:condicion].to_s != 'Crédito'
+      detalles = Array(p[:detalle_facturas])
+      incompatible ||= detalles.empty? || detalles.any? do |d|
+        next true unless d.respond_to?(:with_indifferent_access)
+
+        d = d.with_indifferent_access
+        boolean.cast(d[:vende_sin_inventario]) == true || boolean.cast(d[:is_devuelto]) == true ||
+          boolean.cast(d[:is_defectuoso]) == true || d[:recepcion_compra_detalle_id].present? ||
+          Array(d[:asignaciones_conduces]).any?
+      end
+      raise Error, 'Solo está habilitada la venta electrónica normal local a crédito, sin conduces, devoluciones ni pagos.' if incompatible
+      tipo = TipoFactura.find_by(id: p[:tipo_factura_id])
+      documento = TipoFactura.find_by(id: p[:FACTURA_DE])
+      unless tipo && documento && tipo.serie == 'electronica' && documento.serie == 'electronica' &&
+          %w[factura_de_credito_fiscal factura_de_consumo].include?(tipo.key) && documento.key == 'venta_credito'
+        raise Error, 'El tipo de documento no corresponde a una venta electrónica a crédito compatible.'
+      end
+      principales = Divisa.where(estado: true, is_principal: true).limit(2).to_a
+      unless principales.one? && (p[:divisa_id].blank? || p[:divisa_id].to_s == principales.first.id.to_s)
+        raise Error, 'El reconocimiento electrónico solo admite la moneda funcional activa.'
+      end
+      true
+    end
+
+    def self.registrar_pendiente!(factura:, actor:, job:)
+      raise Error, 'Se requiere un autor activo y verificable.' unless actor&.id && actor.id == factura.user_id && User.exists?(id: actor.id, estado: true)
+      fecha = factura.fecha_equivalente&.to_date
+      raise Error, 'La venta no tiene fecha contable válida.' unless fecha
+      PeriodoFiscal.with_open_period_for!(fecha)
+      AdvisoryLock.acquire!('configuracion-reconocimiento-electronico')
+      config = ConfiguracionReconocimientoElectronico.vigente(fecha)
+      raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
+      unless factura.divisa&.estado? && factura.divisa.is_principal? && factura.cliente&.estado? && factura.is_external == false
+        raise Error, 'Se requiere cliente activo y moneda funcional local para el reconocimiento.'
+      end
+      raise Error, 'El cliente debe permanecer activo.' unless Cliente.lock.find(factura.cliente_id).estado?
+      raise Error, 'La factura debe conservar el saldo íntegro pendiente.' unless
+        factura.balance.to_d == factura.total_factura.to_d && !factura.pagada?
+      plantillas = validar_plantillas!(factura)
+      reservas = reservas_de(factura)
+      reservas.each do |articulo_id, cantidad|
+        articulo = Articulo.lock.find(articulo_id)
+        disponible = articulo.existencia.to_d - reservado(articulo_id)
+        raise Error, "No hay existencia disponible para reservar el artículo ##{articulo_id}." if disponible < cantidad
+        saldo = SaldoInventarioValorizado.lock.find_by(articulo_id: articulo_id)
+        ultimo = MovimientoInventarioValorizado.where(articulo_id: articulo_id).order(fecha_efectiva: :desc, id: :desc).first
+        unless saldo && saldo.cantidad_base.to_d == articulo.existencia.to_d && saldo.cantidad_base.to_d >= cantidad &&
+            (!ultimo || ultimo.fecha_efectiva <= fecha)
+          raise Error, "El artículo ##{articulo_id} requiere saldo WAC coherente y una fecha sin movimientos posteriores."
+        end
+      end
+      snapshot = snapshot_de(factura, config.id)
+      snapshot['plantillas'] = plantillas
+      snapshot['payload_dgii_sha256'] = Inventario::Ledger.fingerprint(job.payload)
+      ::ReconocimientoVentaElectronica.create!(cabecera_factura: factura, configuracion_reconocimiento_electronico: config,
+        actor: actor, fecha_contable: fecha, estado: 'pendiente', snapshot: snapshot,
+        huella: Inventario::Ledger.fingerprint(snapshot))
+    end
+
+    def self.snapshot_de(factura, config_id)
+      { 'configuracion_id' => config_id, 'cabecera' => factura.attributes.slice(*CABECERA).as_json,
+        'detalles' => factura.detalle_facturas.order(:id).map { |d| d.attributes.slice(*DETALLE).as_json },
+        'reservas' => reservas_de(factura).transform_keys(&:to_s).transform_values { |v| v.to_s('F') } }
+    end
+
+    def self.reservas_de(factura)
+      factura.detalle_facturas.includes(:articulo).each_with_object(Hash.new { |h, k| h[k] = BigDecimal('0') }) do |detalle, cantidades|
+        raise Error, 'Una línea no conserva un artículo válido.' unless detalle.articulo
+        next unless Inventario::MovimientoFisico.inventariable?(detalle.articulo)
+        cantidad = detalle.cantidad_en_unidades.to_d
+        raise Error, 'La cantidad de inventario debe ser positiva.' unless cantidad.positive?
+        cantidades[detalle.articulo_id] += cantidad
+      end
+    end
+
+    # Se consulta bajo el lock global del inventario, tanto al reservar como al retirar.
+    def self.reservado(articulo_id)
+      propio = Thread.current[:novac_aplicando_reconocimiento_electronico]
+      pendientes = ::ReconocimientoVentaElectronica.where(estado: 'pendiente')
+      pendientes = pendientes.where.not(cabecera_factura_id: propio) if propio
+      pendientes.where("jsonb_exists(snapshot->'reservas', ?)", articulo_id.to_s).pluck(:snapshot).sum do |snapshot|
+        snapshot.fetch('reservas').fetch(articulo_id.to_s).to_d
+      end
+    end
+
+    def self.validar_fecha_inventario!(articulo_id, fecha)
+      propio = Thread.current[:novac_aplicando_reconocimiento_electronico]
+      pendientes = ::ReconocimientoVentaElectronica.where(estado: 'pendiente')
+        .where("jsonb_exists(snapshot->'reservas', ?)", articulo_id.to_s)
+      pendientes = pendientes.where.not(cabecera_factura_id: propio) if propio
+      if pendientes.where('fecha_contable < ?', fecha).exists?
+        raise Inventario::LedgerValorizado::Error, 'El artículo tiene una venta electrónica pendiente anterior; resuelva su reconocimiento antes de valorizar movimientos posteriores.'
+      end
+    end
+
+    def self.validar_plantillas!(factura)
+      claves = ['factura_venta_credito']
+      claves << 'factura_venta_costo_ventas' if reservas_de(factura).any?
+      claves.to_h do |clave|
+        plantillas = PlantillaAsientoAutomatico.vigente(clave, factura.fecha_equivalente.to_date).limit(2).to_a
+        raise Error, "Se requiere una plantilla publicada y vigente para #{clave}." unless plantillas.one?
+        plantillas.first.validar_completa!
+        if clave == 'factura_venta_credito'
+          preview = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(plantilla: plantillas.first, factura: factura)
+          raise Error, preview[:bloqueo] unless preview[:puede_contabilizar]
+          resolucion = preview[:lineas].map { |l| l.slice(:orden, :cuenta_contable_id, :rol_contable, :tercero_type, :tercero_id, :entidad_type, :entidad_id) }
+        else
+          resolver = Contabilidad::AsientosAutomaticos::CuentaResolver.new
+          resolucion = factura.detalle_facturas.includes(:articulo).order(:id).flat_map do |detalle|
+            next [] unless Inventario::MovimientoFisico.inventariable?(detalle.articulo)
+
+            plantillas.first.lineas_plantillas_asientos_automaticos.map do |linea|
+              resultado = resolver.resolver(linea, { entidad: detalle.articulo, tercero: factura.cliente })
+              [detalle.id, linea.orden, resultado.fetch(:cuenta).id, resultado[:entidad_cuenta]&.id]
+            end
+          end
+        end
+        [clave, { 'id' => plantillas.first.id, 'version' => plantillas.first.version,
+          'resolucion' => resolucion && Inventario::Ledger.fingerprint(resolucion) }]
+      end
+    end
+
+    # Solo aplica resultados ya persistidos; un fallo conserva el pendiente y revierte todos los efectos locales.
+    def self.reconciliar!(id)
+      usuario_anterior = Thread.current[:current_user]
+      contabilidad_anterior = Thread.current[:has_contabilidad]
+      permiso_anterior = Thread.current[:novac_aplicando_reconocimiento_electronico]
+      CabeceraFactura.transaction do
+        Inventario::Ledger.lock!
+        registro = ::ReconocimientoVentaElectronica.lock.find(id)
+        next unless registro.estado == 'pendiente'
+
+        job = DgiiSendJob.lock.find_by(document_type: 'CabeceraFactura', document_id: registro.cabecera_factura_id)
+        next unless job
+        factura = CabeceraFactura.find(registro.cabecera_factura_id)
+        Cliente.lock.find(factura.cliente_id)
+        factura.lock!
+        next unless job.stage == 'resolved' && job.resolved_at.present? && job.encf.present? &&
+          job.encf == factura.numero_comprobante && job.status == job.fiscal_status && Array(job.track_ids).size <= 1 &&
+          factura.dgii_fiscal_status == job.fiscal_status
+        actual = snapshot_de(factura, registro.configuracion_reconocimiento_electronico_id)
+        actual['payload_dgii_sha256'] = Inventario::Ledger.fingerprint(job.payload)
+        # Las plantillas y cuentas se vuelven a resolver bajo lock antes de aplicar.
+        # La factura debe estar activa para el previsualizador existente.
+        actual['plantillas'] = registro.snapshot['plantillas']
+        raise Error, 'La factura no coincide con la evidencia original del reconocimiento.' unless
+          actual == registro.snapshot && Inventario::Ledger.fingerprint(actual) == registro.huella
+
+        if job.fiscal_status == 'rejected'
+          raise Error, 'La factura rechazada contiene efectos locales inesperados.' if factura.estado? ||
+            ContabilizacionAutomatica.exists?(origen_type: 'CabeceraFactura', origen_id: factura.id, estado: 'procesada')
+          registro.update!(estado: 'rechazado', resuelto_at: Time.current, ultimo_error: nil)
+          next
+        end
+        if job.fiscal_status == 'accepted_conditional'
+          mensaje = 'DGII aceptó condicionalmente; se requiere una aceptación definitiva antes de contabilizar.'
+          registro.update!(ultimo_error: mensaje) unless registro.ultimo_error == mensaje
+          next
+        end
+        next unless job.fiscal_status == 'accepted' && job.sequence_status == 'used'
+        raise Error, 'La factura ya está activa sin reconocimiento aplicado.' if factura.estado?
+        raise Error, 'El reconocimiento requiere contabilidad activa y un autor activo.' unless
+          ConfiguracionSistema.with_firebase_sync_lock { ConfiguracionSistema.current&.has_contabilidad } == true &&
+          (actor = User.find_by(id: registro.actor_id, estado: true)) && actor.id == factura.user_id
+        PeriodoFiscal.with_open_period_for!(registro.fecha_contable)
+        Thread.current[:current_user] = actor
+        Thread.current[:has_contabilidad] = true
+        Thread.current[:novac_aplicando_reconocimiento_electronico] = factura.id
+        factura.update!(estado: true)
+        unless validar_plantillas!(factura) == registro.snapshot['plantillas']
+          raise Error, 'Las plantillas o cuentas cambiaron desde la reserva fiscal; se requiere revisión.'
+        end
+        balance = Cliente.calculate_balance_cliente(factura.cliente_id, factura.total_factura, '+')
+        raise Error, balance.get_msgs.to_a.join(' ') unless balance.status_valid
+        factura.detalle_facturas.order(:id).each do |detalle|
+          result = detalle.procesos_detalle({ vende_sin_inventario: false }, factura,
+            idempotency_key: "reconocimiento-#{registro.id}", origen_factura: factura)
+          raise Error, result.get_msgs.to_a.join(' ') unless result.status_valid
+        end
+        CabeceraFactura.send(:contabilizar_venta_si_aplica!, factura)
+        CabeceraFactura.send(:contabilizar_costo_venta_si_aplica!, factura)
+        registro.update!(estado: 'aplicado', resuelto_at: Time.current, ultimo_error: nil)
+      end
+    ensure
+      Thread.current[:current_user] = usuario_anterior
+      Thread.current[:has_contabilidad] = contabilidad_anterior
+      Thread.current[:novac_aplicando_reconocimiento_electronico] = permiso_anterior
+    end
+
+    # Encola exclusivamente una consulta del comprobante existente. No crea otro envío ni secuencia.
+    def self.reconsultar!(id:, clave:, motivo:, actor:)
+      clave = clave.to_s.strip
+      motivo = motivo.to_s.strip
+      raise Error, 'Debe indicar clave y motivo válidos para la reconsulta.' if
+        clave.blank? || clave.length > 128 || motivo.blank? || motivo.length > 1000
+      raise Error, 'Se requiere un usuario activo.' unless actor&.id && User.exists?(id: actor.id, estado: true)
+
+      ::ReconocimientoVentaElectronica.transaction do
+        AdvisoryLock.acquire!("reconsulta-reconocimiento:#{clave}")
+        registro = ::ReconocimientoVentaElectronica.lock.find(id)
+        existente = ReconsultaReconocimientoElectronico.find_by(clave: clave)
+        if existente
+          raise Error, 'La clave de reconsulta ya se utilizó con otros datos.' unless
+            existente.reconocimiento_venta_electronica_id == registro.id && existente.actor_id == actor.id && existente.motivo == motivo
+          next existente
+        end
+        job = DgiiSendJob.lock.find_by(document_type: 'CabeceraFactura', document_id: registro.cabecera_factura_id)
+        factura = registro.cabecera_factura
+        unless registro.estado == 'pendiente' && job&.stage == 'resolved' && job.status == 'accepted_conditional' &&
+            job.fiscal_status == 'accepted_conditional' && job.sequence_status == 'used' && job.encf.present? &&
+            job.encf == factura.numero_comprobante && Array(job.track_ids).size <= 1
+          raise Error, 'Solo se puede reconsultar una venta pendiente con aceptación condicional verificable.'
+        end
+        evidencia = ReconsultaReconocimientoElectronico.create!(reconocimiento_venta_electronica: registro,
+          actor: actor, clave: clave, motivo: motivo, estado_fiscal_previo: job.fiscal_status, encf: job.encf)
+        job.update!(status: 'unknown', stage: 'reconcile', resolved_at: nil, next_attempt_at: Time.current,
+          last_error_code: 'ACCOUNTING_REQUERY_REQUESTED', last_error_message: 'Reconsulta fiscal solicitada sin retransmisión.')
+        evidencia
+      end
+    rescue ActiveRecord::RecordInvalid => error
+      raise Error, error.record.errors.full_messages.to_sentence
+    end
+
+    def self.reconciliar_pendientes!
+      resueltos = DgiiSendJob.where(document_type: 'CabeceraFactura', stage: 'resolved',
+        fiscal_status: %w[accepted accepted_conditional rejected]).select(:document_id)
+      ::ReconocimientoVentaElectronica.where(estado: 'pendiente', cabecera_factura_id: resueltos).find_each do |registro|
+        reconciliar!(registro.id)
+      rescue StandardError => error
+        ::ReconocimientoVentaElectronica.where(id: registro.id, estado: 'pendiente').update_all(
+          ultimo_error: error.message.to_s.truncate(255), updated_at: Time.current)
+        Rails.logger.error({ event: 'venta_electronica_reconocimiento_pendiente', reconocimiento_id: registro.id,
+          code: error.class.name }.to_json)
+      end
+    end
+  end
+end

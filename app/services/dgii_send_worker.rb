@@ -64,6 +64,7 @@ class DgiiSendWorker
     return if @last_credit_note_reconciliation_at && now - @last_credit_note_reconciliation_at < LEASE_RECOVERY_INTERVAL
 
     Contabilidad::ReservaNotaCreditoVentaFx.reconciliar_pendientes!
+    Contabilidad::ReconocimientoVentaElectronica.reconciliar_pendientes!
     @last_credit_note_reconciliation_at = now
   end
 
@@ -105,6 +106,8 @@ class DgiiSendWorker
 
   def self.process_customer_delivery_one
     job = DgiiSendJob.where(status: %w[accepted accepted_conditional], customer_delivery_status: 'pending')
+      .where("NOT EXISTS (SELECT 1 FROM reconocimientos_ventas_electronicas r WHERE " \
+        "dgii_send_jobs.document_type = 'CabeceraFactura' AND r.cabecera_factura_id = dgii_send_jobs.document_id AND r.estado <> 'aplicado')")
       .order(:id).first
     return false unless job
 
@@ -255,7 +258,7 @@ class DgiiSendWorker
       data = response[:data].is_a?(Hash) ? response[:data].with_indifferent_access : {}
       fiscal_status = normalize_fiscal_status(data[:estado])
 
-      if !nota_fx_reservada? && !successful?(response) && data[:transmissionStatus] == 'not_started' &&
+      if !nota_fx_reservada? && !venta_electronica_contable? && !successful?(response) && data[:transmissionStatus] == 'not_started' &&
           data[:trackId].blank? && !sequence_used?(data) && !fiscal_status && @job.attempts < DIRECT_SEND_ATTEMPTS
         @transmission_started = false
         start_next_direct_attempt!(data[:code], response[:message], stage: 'ready_to_transmit')
@@ -363,7 +366,17 @@ class DgiiSendWorker
     @job.document_type == 'Nota' && Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(@job.document)
   end
 
+  def venta_electronica_contable?
+    @job.document_type == 'CabeceraFactura' && ReconocimientoVentaElectronica.exists?(cabecera_factura_id: @job.document_id)
+  end
+
   def detener_retransmision_nota_fx!
+    if venta_electronica_contable? && @job.attempt_records.where.not(transmission_started_at: nil).exists?
+      finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
+        next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: 'ACCOUNTING_RETRANSMISSION_BLOCKED',
+        last_error_message: 'La venta ya tiene un intento de transmisión. Se consultará su estado sin reenviarla.')
+      return true
+    end
     return false unless nota_fx_reservada? && @job.attempt_records.where.not(transmission_started_at: nil).exists?
 
     finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
@@ -710,6 +723,12 @@ class DgiiSendWorker
   end
 
   def queue_transmission_retry_after_not_found(code:, message:)
+    if venta_electronica_contable?
+      finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
+        next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: code,
+        last_error_message: 'La venta contable tiene un envío incierto. Se consultará a DGII sin retransmitir.')
+      return
+    end
     if @job.document_type == 'Nota' && Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(@job.document)
       finish(status: 'unknown', stage: 'reconcile', sequence_status: 'unknown',
         next_attempt_at: RETRY_INTERVAL.from_now, last_error_code: code,
@@ -912,6 +931,9 @@ class DgiiSendWorker
   def dispatch_customer_delivery(document, result, fiscal_status)
     return unless %w[accepted accepted_conditional].include?(fiscal_status)
     return unless @job.customer_delivery_status == 'pending'
+    if document.is_a?(CabeceraFactura) && (reconocimiento = ReconocimientoVentaElectronica.find_by(cabecera_factura_id: document.id))
+      return unless reconocimiento.estado == 'aplicado'
+    end
 
     claimed = false
     @job.with_lock do
