@@ -9,6 +9,7 @@ La configuración fiscal se versiona por mes. Define RNC, régimen, modo de emis
 3. Registrar las retenciones mediante `POST /retenciones_fiscales`, vinculando una línea de asiento manual validado de la fecha y tercero correspondientes. Una corrección requiere `POST /retenciones_fiscales/:id/revertir` con una línea inversa y motivo. No se generan asientos desde estos endpoints.
 4. Consultar `GET /conciliacion_fiscal?periodo_fiscal_id=...&mes=...`. Identifica documentos sin evidencia, cambios, diferencias de ITBIS y líneas fiscales del mayor sin vincular.
 5. Crear una declaración con `POST /declaraciones_fiscales` y descargar `GET /declaraciones_fiscales/:id/exportar?formato=606|607`. La versión conserva datos, líneas y transiciones. Una reapertura invalida la vigencia de la declaración del mes afectado; se registra una versión nueva después de conciliar. El resumen de consumo está en `snapshot.resumen_consumo` y se transcribe a la Oficina Virtual.
+6. Después de presentar externamente, registrar el acuse en `POST /declaraciones_fiscales/:id/registrar_presentacion` con formato, fecha, referencia, huella del archivo y PDF en base64. La versión, archivo y acuse se conservan aunque se reabra el mes. `GET /declaraciones_fiscales/:id/acuse` y `archivo_presentado` requieren permisos explícitos. La verificación básica del PDF no acredita autenticidad; un responsable debe verificar el acuse contra la presentación externa. No se transmite a DGII desde este flujo.
 
 ## Límites
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_19_200000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_21_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -3757,6 +3757,25 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_19_200000) do
     t.index ["usuario_id"], name: "idx_on_usuario_id_489da404e2"
   end
 
+  create_table "presentaciones_fiscales", force: :cascade do |t|
+    t.bigint "declaracion_fiscal_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "formato", null: false
+    t.date "fecha_presentacion", null: false
+    t.string "referencia", null: false
+    t.string "huella_declaracion", null: false
+    t.string "huella_archivo", null: false
+    t.binary "archivo", null: false
+    t.string "huella_acuse", null: false
+    t.binary "acuse_pdf", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_presentaciones_fiscales_on_actor_id"
+    t.index ["declaracion_fiscal_id"], name: "index_presentaciones_fiscales_on_declaracion_fiscal_id"
+    t.index ["declaracion_fiscal_id", "formato"], name: "idx_presentacion_fiscal_version_formato", unique: true
+    t.check_constraint "formato::text = ANY (ARRAY['606'::character varying, '607'::character varying]::text[])", name: "presentacion_fiscal_formato"
+  end
+
   create_table "roles", force: :cascade do |t|
     t.string "nombre"
     t.string "descripcion"
@@ -4337,6 +4356,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_19_200000) do
   add_foreign_key "declaraciones_fiscales", "configuraciones_fiscales", column: "configuracion_fiscal_id"
   add_foreign_key "declaraciones_fiscales", "periodos_fiscales"
   add_foreign_key "declaraciones_fiscales", "users", column: "actor_id"
+  add_foreign_key "presentaciones_fiscales", "declaraciones_fiscales", column: "declaracion_fiscal_id"
+  add_foreign_key "presentaciones_fiscales", "users", column: "actor_id"
   add_foreign_key "depositos", "cuentas_bancarias"
   add_foreign_key "depositos", "cuentas_contables", column: "cuenta_contable_contrapartida_id", on_delete: :restrict
   add_foreign_key "depositos", "divisas"

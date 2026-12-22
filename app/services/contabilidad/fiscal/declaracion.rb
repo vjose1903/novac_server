@@ -27,8 +27,13 @@ module Contabilidad
       end
 
       def exportar!(declaracion:, formato:)
-        raise Error, 'Formato inválido.' unless %w[606 607].include?(formato)
         raise Error, 'La declaración cambió; genere una nueva versión.' unless vigente?(declaracion)
+        archivo_historico!(declaracion: declaracion, formato: formato)
+      end
+
+      # Reconstruye el archivo exacto de la versión guardada, incluso tras una reapertura.
+      def archivo_historico!(declaracion:, formato:)
+        raise Error, 'Formato inválido.' unless %w[606 607].include?(formato)
         snapshot = declaracion.snapshot
         raise Error, 'El régimen no presenta este formato.' unless snapshot["presenta_#{formato}"]
         filas = snapshot.fetch('filas').select { |f| f['formato'] == formato }

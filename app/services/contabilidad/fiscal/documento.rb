@@ -36,10 +36,14 @@ module Contabilidad
           fecha = @doc.fecha_equivalente&.to_date
           ncf = @doc.numero_comprobante
           tercero = lado == 'venta' ? ['Cliente', @doc.cliente_id] : ['Suplidor', @doc.suplidor_id]
-          total = @doc.total_funcional_redondeo_decimal || @doc.total_factura
-          itbis = @doc.itbis_funcional_redondeo_decimal || @doc.itbis
           if @doc.divisa && !@doc.divisa.is_principal?
             raise Error, 'Factura FX sin valores funcionales históricos.' unless @doc.total_funcional_redondeo_decimal && @doc.itbis_funcional_redondeo_decimal
+            total = @doc.total_funcional_redondeo_decimal
+            itbis = @doc.itbis_funcional_redondeo_decimal
+          else
+            # En moneda local las columnas de conversión pueden tener cero por defecto.
+            total = @doc.total_factura
+            itbis = @doc.itbis
           end
           moneda = @doc.divisa_codigo_snapshot.presence || @doc.divisa&.code
           tasa = @doc.tasa_aplicada

@@ -476,6 +476,9 @@ Rails.application.routes.draw do
   get 'conciliacion_fiscal' => 'conciliacion_fiscal#show'
   resources :declaraciones_fiscales, only: [:index, :show, :create] do
     get :exportar, on: :member
+    post :registrar_presentacion, on: :member
+    get :acuse, on: :member
+    get :archivo_presentado, on: :member
   end
   resources :configuraciones_revaluacion_auxiliares_fx, only: [:index, :create]
   resources :revaluaciones_auxiliares_fx, only: [:index, :show, :create] do
