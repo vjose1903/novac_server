@@ -27,7 +27,7 @@ module Contabilidad
       existing = owned.select { |name| @connection.table_exists?(name) }
       if existing.empty? && pending.size == @manifest.fetch('versions').size
         return { mode: 'blocked', pending: pending, errors: ['La base tiene columnas históricas compartidas sin sus tablas.'] } if
-          @connection.column_exists?('cabecera_facturas', 'can_pagar')
+          @connection.table_exists?('cabecera_facturas') && @connection.column_exists?('cabecera_facturas', 'can_pagar')
         return { mode: 'new', pending: pending, errors: [] }
       end
 
@@ -162,6 +162,7 @@ module Contabilidad
         'pago_facturas' => %w[fecha_equivalente_old],
         'transferencias' => %w[fecha_anulacion_old],
         'cabezas_asientos_contables' => %w[fecha_anulacion_old] }.each do |table, names|
+        next unless @connection.table_exists?(table)
         names.each { |name| errors << "Columna histórica presente #{table}.#{name}" if @connection.column_exists?(table, name) }
       end
       errors
