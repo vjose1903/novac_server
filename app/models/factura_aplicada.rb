@@ -6,6 +6,15 @@ class FacturaAplicada < ApplicationRecord
 
   before_validation :proteger_contra_nota_credito_con_cxp_fx_activa, on: :create
   before_validation :proteger_origen_tarjeta, on: :create
+  before_save :proteger_nota_electronica_local
+  before_destroy :proteger_nota_electronica_local
+
+  def proteger_nota_electronica_local
+    return unless nota_id && ReservaNotaCreditoElectronicaLocal.exists?(nota_id: nota_id)
+
+    errors.add(:base, 'La aplicación pertenece a una nota electrónica histórica.')
+    throw :abort
+  end
 
   def proteger_origen_tarjeta
     tipos_credito = [TiposNotasId.credito, TiposNotasId.credito_electronica].compact.map(&:to_i)

@@ -491,6 +491,11 @@ class RecibosIngreso < ApplicationRecord
       return res
     end
     facturas = CabeceraFactura.where(id: ids.map(&:to_i)).order(:id).lock.to_a
+    if Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.para_facturas?(ids.map(&:to_i))
+      res.add_msg('Una factura tiene una nota electrónica local pendiente de resolución fiscal.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
     unless facturas.length == ids.length && facturas.all? do |factura|
       factura.estado && factura.tipo.to_s.downcase == 'venta' && factura.cliente_id.to_s == cliente_id.to_s
     end

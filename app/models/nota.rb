@@ -17,8 +17,24 @@ class Nota < ApplicationRecord
   has_many :detalles_facturas_notas, through: :facturas_aplicadas, dependent: :destroy
   has_many :asignaciones_faltantes_nota_credito, class_name: 'AsignacionFaltanteNotaCredito', dependent: :restrict_with_error
   has_one :dgii_send_job, as: :document, dependent: :restrict_with_error
+  has_one :reserva_nota_credito_electronica_local, dependent: :restrict_with_error
+  before_update :proteger_reserva_electronica_local
+  before_destroy -> { proteger_reserva_electronica_local(true) }
+
+  def proteger_reserva_electronica_local(destruyendo = false)
+    return if Thread.current[:novac_aplicando_nota_electronica_local] == id
+    return unless ReservaNotaCreditoElectronicaLocal.exists?(nota_id: id)
+    campos_fiscales = %w[is_aceptada dgii_message fecha_hora_firma trackId security_code xml_file_name qr_url_dgii razon updated_at]
+    return if !destruyendo && !changes_to_save.empty? && (changes_to_save.keys - campos_fiscales).empty?
+
+    errors.add(:base, 'La nota electrónica conserva evidencia histórica y no se puede modificar.')
+    throw :abort
+  end
 
   def dgii_print_mode
+    if (reserva = reserva_nota_credito_electronica_local) && reserva.estado != 'aplicado'
+      return reserva.estado == 'rechazado' ? 'blocked' : 'wait'
+    end
     return 'normal' if %w[accepted accepted_conditional].include?(dgii_fiscal_status)
     return 'blocked' if dgii_fiscal_status == 'rejected' || dgii_send_status == 'needs_review'
     return 'contingency' if dgii_contingency
@@ -52,6 +68,7 @@ class Nota < ApplicationRecord
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
     end
+    validar_nota_local = false
     if system_has_contabilidad == true && is_electronica
       aplicaciones = params[:facturas_aplicadas] || params['facturas_aplicadas'] || []
       filas = aplicaciones.is_a?(Array) ? aplicaciones : []
@@ -60,11 +77,7 @@ class Nota < ApplicationRecord
       end
       credito_fx = tipo_nota_id == TiposNotasId.credito_electronica&.to_i && ids.length == 1 && ids.first.to_s.to_i.positive? &&
         PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: ids.first, evento: 'factura')
-      unless credito_fx
-        res.add_msg('Las notas electrónicas locales con contabilidad requieren un flujo fiscal y contable aprobado; no se reservó secuencia ni se envió la nota.')
-        res.set_status(HTTP_STATUS_CODE[:conflict])
-        return res
-      end
+      validar_nota_local = !credito_fx
     end
     begin
       idempotency_key = Inventario::Idempotency.key_from(params, wrapper: :nota)
@@ -88,6 +101,7 @@ class Nota < ApplicationRecord
           entity_type: 'nota', action: 'create', key: idempotency_key, fingerprint: fingerprint
         )
         unless request
+          Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.validar_solicitud!(params) if validar_nota_local
           request = Inventario::Idempotency.store_request!(
             entity_type: 'nota', action: 'create', key: idempotency_key, fingerprint: fingerprint,
             record_id: 0, actor_id: get_current_user[:id],
@@ -97,6 +111,7 @@ class Nota < ApplicationRecord
         end
       end
     rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict, Inventario::Ledger::Error,
+           Contabilidad::ReconocimientoNotaCreditoElectronicaLocal::Error,
            ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => error
       res.add_msg(error.message)
       res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -187,6 +202,13 @@ class Nota < ApplicationRecord
       if Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(nota)
         reconciled = Contabilidad::ReservaNotaCreditoVentaFx.reconciliar!(nota.id)
         return reconciled if reconciled
+
+        return respuesta_nota_fx_pendiente(nota)
+      end
+      if Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.nota_local?(nota)
+        result = Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.reconciliar!(nota.id)
+        return result if result
+        return replay_nota_request(request.reload, {}, idempotency_key, is_electronica: true) if request.reload.response_payload['state'] == 'failed'
 
         return respuesta_nota_fx_pendiente(nota)
       end
@@ -310,6 +332,10 @@ class Nota < ApplicationRecord
         Contabilidad::Fiscal::NotaVentaFx.new.validar!(nota)
       end
       DgiiWorkerControl.reserve_creation_job!(nota, DGII_MANAGER.snapshot(nota))
+      if system_has_contabilidad == true && !ventas_fx
+        job = DgiiSendJob.find_by!(document_type: 'Nota', document_id: nota.id)
+        Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.reservar!(nota, job)
+      end
     end
     nota
   end
@@ -573,8 +599,13 @@ class Nota < ApplicationRecord
   def self.finalizar_nota_electronica_aceptada!(request:, idempotency_key:)
     response = Response.new
     contexto_fx = false
+    contexto_local = false
+    anterior_nota = nil
+    usuario_anterior = nil
+    contabilidad_anterior = nil
     Nota.transaction do
       Inventario::Ledger.lock!
+      reserva_local = ReservaNotaCreditoElectronicaLocal.lock.find_by(nota_id: request.record_id)
       request.lock!
       if request.response_payload['state'] == 'succeeded'
         payload = request.response_payload
@@ -583,6 +614,7 @@ class Nota < ApplicationRecord
       end
       raise CreationError, 'La nota no tiene un resultado aceptado pendiente de aplicar.' unless request.response_payload['state'] == 'accepted_pending_apply'
 
+      job_local = DgiiSendJob.lock.find_by(document_type: 'Nota', document_id: request.record_id) if reserva_local
       nota = Nota.lock.find(request.record_id)
       Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(nota.facturas_aplicadas.pluck(:cabecera_factura_id))
       if Contabilidad::ReservaNotaCreditoVentaFx.nota_fx?(nota)
@@ -602,6 +634,25 @@ class Nota < ApplicationRecord
         Thread.current[:current_user] = actor
         Thread.current[:has_contabilidad] = habilitada
       end
+      if (reserva = reserva_local&.lock!)
+        anterior_nota = Thread.current[:novac_aplicando_nota_electronica_local]
+        usuario_anterior = Thread.current[:current_user] unless contexto_fx
+        contabilidad_anterior = Thread.current[:has_contabilidad] unless contexto_fx
+        contexto_local = true
+        actor = User.find_by(id: request.actor_id, estado: true)
+        unless actor && actor.id == nota.user_id && ConfiguracionSistema.with_firebase_sync_lock { ConfiguracionSistema.current&.has_contabilidad } == true
+          raise CreationError, 'La nota requiere contabilidad y autor activos para aplicarse.'
+        end
+        job = job_local
+        unless job && job.stage == 'resolved' && job.fiscal_status == 'accepted' && job.sequence_status == 'used' &&
+            job.encf == nota.numero_comprobante && nota.dgii_fiscal_status == 'accepted'
+          raise CreationError, 'No hay aceptación fiscal definitiva verificable.'
+        end
+        Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.validar_aplicacion!(reserva, nota, job)
+        Thread.current[:current_user] = actor
+        Thread.current[:has_contabilidad] = true
+        Thread.current[:novac_aplicando_nota_electronica_local] = nota.id
+      end
       dgii_response = request.response_payload['dgii_response'] || {}
       dgii_data = dgii_response['data'] || {}
       validar_nota_credito_sin_faltantes!(nota)
@@ -613,6 +664,8 @@ class Nota < ApplicationRecord
 
       Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id)
       Contabilidad::ReservaNotaCreditoVentaFx.verificar_contabilizacion!(nota) if contexto_fx
+      Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.verificar_contabilizacion!(nota) if contexto_local
+      reserva.update!(estado: 'aplicado', resuelto_at: Time.current) if contexto_local
 
       estado_response = aplicar_estado_facturas_credito_confirmado!(nota)
       raise CreationError, estado_response.get_msgs.to_a.join(' ') unless estado_response.status_valid
@@ -630,10 +683,11 @@ class Nota < ApplicationRecord
     response.set_status(HTTP_STATUS_CODE[:conflict])
     response
   ensure
-    if contexto_fx
+    if contexto_fx || contexto_local
       Thread.current[:current_user] = usuario_anterior
       Thread.current[:has_contabilidad] = contabilidad_anterior
     end
+    Thread.current[:novac_aplicando_nota_electronica_local] = anterior_nota if contexto_local
   end
 
   def self.create_nota_transaction(params, idempotency_key:)
@@ -734,6 +788,9 @@ class Nota < ApplicationRecord
     invoice_ids = applications.map { |row| (row[:cabecera_factura_id] || row['cabecera_factura_id']).to_i }.uniq.sort
     Contabilidad::AdvisoryLock.acquire_cxc_fx_facturas!(invoice_ids)
     Contabilidad::ReservaNotaCreditoVentaFx.exigir_sin_reserva!(invoice_ids)
+    if Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.para_facturas?(invoice_ids)
+      raise CreationError, 'Una factura tiene una nota electrónica local pendiente de resolución fiscal.'
+    end
     invoices = CabeceraFactura.where(id: invoice_ids).order(:id).lock.to_a
     raise CreationError, 'Una o más facturas seleccionadas ya no existen.' unless invoices.map(&:id) == invoice_ids
     if invoices.any? { |factura| RetencionAplicadaContable.activas.exists?(cabecera_factura_id: factura.id) ||

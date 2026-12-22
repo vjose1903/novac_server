@@ -153,6 +153,9 @@ module Contabilidad
       if ReservaNotaCreditoVentaFx.pendientes(fecha_desde: desde, fecha_hasta: hasta).exists?
         raise ErrorTransicion, 'No se puede cerrar el mes: hay notas de crédito FX pendientes de confirmación o aplicación fiscal.'
       end
+      if ReservaNotaCreditoElectronicaLocal.where(estado: 'pendiente', fecha_contable: desde..hasta).exists?
+        raise ErrorTransicion, 'No se puede cerrar el mes: hay notas electrónicas locales pendientes.'
+      end
       begin
         Inventario::ControlCierreFaltantes.new.verificar!(fecha_corte: hasta)
         RevaluacionAuxiliaresFx.new.verificar_cierre!(fecha: hasta)

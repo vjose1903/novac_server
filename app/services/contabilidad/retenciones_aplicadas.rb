@@ -18,6 +18,7 @@ module Contabilidad
         evidencia = EvidenciaFiscal.find(evidencia_id)
         factura = CabeceraFactura.lock.find(evidencia.documento_id) if evidencia.documento_type == 'CabeceraFactura'
         raise Error, 'Seleccione la evidencia vigente de una factura local a crédito.' unless factura
+        raise Error, 'La factura tiene una nota electrónica pendiente.' if ReconocimientoNotaCreditoElectronicaLocal.para_facturas?([factura.id])
         raise Error, 'La factura tiene descuentos financieros activos.' if AjusteCobroContable.activas.exists?(cabecera_factura_id: factura.id)
         ultima = EvidenciaFiscal.where(documento_type: 'CabeceraFactura', documento_id: factura.id).order(:version).last
         raise Error, 'La evidencia fue reemplazada; seleccione la vigente.' unless ultima&.id == evidencia.id

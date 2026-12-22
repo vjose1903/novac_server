@@ -135,6 +135,9 @@ module Contabilidad
       if ReservaNotaCreditoVentaFx.pendientes(fecha_desde: periodo.fecha_inicio, fecha_hasta: periodo.fecha_cierre).exists?
         raise ErrorCierre, 'No se puede cerrar el ejercicio: hay notas de crédito FX pendientes de confirmación o aplicación fiscal.'
       end
+      if ReservaNotaCreditoElectronicaLocal.where(estado: 'pendiente', fecha_contable: periodo.fecha_inicio..periodo.fecha_cierre).exists?
+        raise ErrorCierre, 'No se puede cerrar el ejercicio: hay notas electrónicas locales pendientes.'
+      end
 
       no_validados = CabezaAsientoContable.where(
         periodo_fiscal_id: periodo.id,

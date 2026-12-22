@@ -12,6 +12,7 @@ module Contabilidad
       datos = datos!(p, actor, ['registrar', factura_id], monto: p[:monto])
       ejecutar!(AjusteCobroContable, datos) do
         factura = CabeceraFactura.lock.find(factura_id)
+        raise Error, 'La factura tiene una nota electrónica pendiente.' if ReconocimientoNotaCreditoElectronicaLocal.para_facturas?([factura.id])
         validar_factura!(factura, datos[:fecha])
         validar_conflictos!(factura)
         validar_fecha_movimientos!(factura, datos[:fecha])

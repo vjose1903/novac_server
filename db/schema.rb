@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_100001) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_110002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1364,6 +1364,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_100001) do
     t.index ["actor_id"], name: "index_configuraciones_reconocimiento_electronico_on_actor_id"
     t.index ["version"], name: "idx_recon_electronico_version", unique: true
     t.index ["vigente_desde"], name: "idx_recon_electronico_vigencia", unique: true
+  end
+
+  create_table "configuraciones_reconocimiento_notas_credito", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "reconocimiento", null: false
+    t.string "fecha_contable", null: false
+    t.string "inventario", null: false
+    t.string "motivo", limit: 1000, null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_configuraciones_reconocimiento_notas_credito_on_actor_id"
+    t.index ["version"], name: "idx_cfg_nota_elec_version", unique: true
+    t.index ["vigente_desde"], name: "idx_cfg_nota_elec_vigencia", unique: true
   end
 
   create_table "configuraciones_revaluacion_auxiliares_fx", force: :cascade do |t|
@@ -3314,6 +3329,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_100001) do
     t.index ["estado", "fecha_contable"], name: "idx_recon_ventas_estado_fecha"
   end
 
+  create_table "reconsultas_notas_credito_locales", force: :cascade do |t|
+    t.bigint "reserva_nota_credito_electronica_local_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "clave", limit: 128, null: false
+    t.string "motivo", limit: 1000, null: false
+    t.string "estado_fiscal_previo", null: false
+    t.string "encf", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_reconsultas_notas_credito_locales_on_actor_id"
+    t.index ["clave"], name: "idx_reconsulta_nota_elec_clave", unique: true
+    t.index ["reserva_nota_credito_electronica_local_id"], name: "idx_reconsulta_nota_elec_reserva"
+  end
+
   create_table "reconsultas_reconocimiento_electronico", force: :cascade do |t|
     t.bigint "reconocimiento_venta_electronica_id", null: false
     t.bigint "actor_id", null: false
@@ -3362,6 +3391,25 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_100001) do
     t.check_constraint "clase_ajuste::text = 'reclasificacion_no_operativa'::text AND actividad_destino IS NOT NULL AND (actividad_destino::text = ANY (ARRAY['inversion'::character varying, 'financiamiento'::character varying]::text[])) AND cuenta_dedicada IS TRUE AND politica_key IS NULL AND ajuste_indirecto IS NULL OR clase_ajuste::text IS DISTINCT FROM 'reclasificacion_no_operativa'::text AND actividad_destino IS NULL", name: "regla_flujo_actividad_destino_consistente"
     t.check_constraint "politica_key IS NULL OR (politica_key::text = ANY (ARRAY['intereses_recibidos'::character varying, 'intereses_pagados'::character varying, 'dividendos_recibidos'::character varying, 'dividendos_pagados'::character varying]::text[])) AND ((selector_tipo::text = ANY (ARRAY['evento'::character varying, 'manual'::character varying]::text[])) OR selector_tipo::text = 'cuenta_contable'::text AND (clase_ajuste::text = ANY (ARRAY['reclasificacion_politica'::character varying, 'saldo_devengado_politica'::character varying]::text[])))", name: "regla_flujo_politica_key_valida"
     t.check_constraint "selector_tipo::text = 'evento'::text AND cuenta_contable_id IS NULL AND length(TRIM(BOTH FROM COALESCE(fuente, ''::character varying))) > 0 AND length(TRIM(BOTH FROM COALESCE(evento, ''::character varying))) > 0 AND length(TRIM(BOTH FROM COALESCE(rol, ''::character varying))) > 0 AND (plantilla_key IS NULL AND plantilla_version IS NULL OR length(TRIM(BOTH FROM plantilla_key)) > 0 AND plantilla_version IS NOT NULL AND plantilla_version > 0) OR selector_tipo::text = 'cuenta_contable'::text AND cuenta_contable_id IS NOT NULL AND fuente IS NULL AND evento IS NULL AND rol IS NULL AND plantilla_key IS NULL AND plantilla_version IS NULL OR selector_tipo::text = 'manual'::text AND cuenta_contable_id IS NULL AND fuente IS NULL AND evento IS NULL AND rol IS NULL AND plantilla_key IS NULL AND plantilla_version IS NULL", name: "regla_flujo_efectivo_selector_exacto"
+  end
+
+  create_table "reservas_notas_credito_electronicas_locales", force: :cascade do |t|
+    t.bigint "nota_id", null: false
+    t.bigint "cabecera_factura_id", null: false
+    t.bigint "configuracion_reconocimiento_nota_credito_id", null: false
+    t.bigint "actor_id", null: false
+    t.date "fecha_contable", null: false
+    t.string "estado", null: false
+    t.jsonb "snapshot", default: {}, null: false
+    t.string "huella", null: false
+    t.datetime "resuelto_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_reservas_notas_credito_electronicas_locales_on_actor_id"
+    t.index ["cabecera_factura_id"], name: "idx_res_nota_elec_factura"
+    t.index ["configuracion_reconocimiento_nota_credito_id"], name: "idx_res_nota_elec_config"
+    t.index ["estado", "fecha_contable"], name: "idx_res_nota_elec_estado_fecha"
+    t.index ["nota_id"], name: "idx_res_nota_elec_nota", unique: true
   end
 
   create_table "retenciones_aplicadas_contables", force: :cascade do |t|
@@ -4795,4 +4843,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_100001) do
   add_foreign_key "reconocimientos_ventas_electronicas", "users", column: "actor_id"
   add_foreign_key "reconsultas_reconocimiento_electronico", "reconocimientos_ventas_electronicas", column: "reconocimiento_venta_electronica_id", name: "fk_reconsulta_recon_venta"
   add_foreign_key "reconsultas_reconocimiento_electronico", "users", column: "actor_id"
+  add_foreign_key "configuraciones_reconocimiento_notas_credito", "users", column: "actor_id"
+  add_foreign_key "reconsultas_notas_credito_locales", "reservas_notas_credito_electronicas_locales", column: "reserva_nota_credito_electronica_local_id", name: "fk_reconsulta_nota_elec_reserva"
+  add_foreign_key "reconsultas_notas_credito_locales", "users", column: "actor_id"
+  add_foreign_key "reservas_notas_credito_electronicas_locales", "cabecera_facturas"
+  add_foreign_key "reservas_notas_credito_electronicas_locales", "configuraciones_reconocimiento_notas_credito", column: "configuracion_reconocimiento_nota_credito_id", name: "fk_res_nota_elec_config"
+  add_foreign_key "reservas_notas_credito_electronicas_locales", "notas"
+  add_foreign_key "reservas_notas_credito_electronicas_locales", "users", column: "actor_id"
 end

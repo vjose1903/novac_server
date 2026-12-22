@@ -38,6 +38,7 @@ module Contabilidad
         anticipo = AnticipoContable.lock.find(id)
         validar_disponible!(anticipo, datos)
         factura = CabeceraFactura.lock.find(factura_id)
+        raise Error, 'La factura tiene una nota electrónica pendiente.' if ReconocimientoNotaCreditoElectronicaLocal.para_facturas?([factura.id])
         raise Error, 'La factura tiene descuentos financieros activos.' if AjusteCobroContable.activas.exists?(cabecera_factura_id: factura.id)
         detalle = documento!(anticipo, factura, datos[:fecha])
         saldo = decimal!(factura.balance)

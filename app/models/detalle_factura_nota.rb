@@ -11,6 +11,17 @@ class DetalleFacturaNota < ApplicationRecord
   has_many :asignaciones_despachos, class_name: 'AsignacionDespachoNotaCredito',
     dependent: :restrict_with_error, inverse_of: :detalle_factura_nota
 
+  before_save :proteger_nota_electronica_local
+  before_destroy :proteger_nota_electronica_local
+
+  def proteger_nota_electronica_local
+    nota_id = factura_aplicada&.nota_id
+    return unless nota_id && ReservaNotaCreditoElectronicaLocal.exists?(nota_id: nota_id)
+
+    errors.add(:base, 'El detalle pertenece a una nota electrónica histórica.')
+    throw :abort
+  end
+
   def self.crear_detalle_factura_nota(params, padre, is_save=false)
     res = Response.new
 
