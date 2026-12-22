@@ -32,8 +32,13 @@ class ConciliacionesBancariasController < ApplicationController
   end
 
   def match
-    detalle_id = params.require(:detalle_asiento_contable_id)
-    data = servicio.emparejar!(conciliacion_id: params[:id], partida_id: params[:partida_id], detalle_id: detalle_id, actor: current_user)
+    if params[:detalle_ids].present?
+      data = servicio.emparejar_grupo!(conciliacion_id: params[:id], partida_id: params[:partida_id],
+        detalle_ids: params[:detalle_ids], actor: current_user)
+    else
+      detalle_id = params.require(:detalle_asiento_contable_id)
+      data = servicio.emparejar!(conciliacion_id: params[:id], partida_id: params[:partida_id], detalle_id: detalle_id, actor: current_user)
+    end
     render json: { data: data, msg: ['Match bancario registrado.'] }, status: :created
   rescue ActionController::ParameterMissing, Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique => error
     render_error(error)

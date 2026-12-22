@@ -82,10 +82,10 @@ Devuelve todas las líneas de la cuenta bancaria del rango que estén activas, v
 `POST /conciliaciones_bancarias/:id/partidas/:partida_id/match`
 
 ```json
-{ "detalle_asiento_contable_id": 821 }
+{ "detalle_ids": [821, 822] }
 ```
 
-Valida explícitamente cuenta GL, rango, asiento activo/validado, una línea por partida, una partida por línea y monto firmado exacto. `POST /conciliaciones_bancarias/:id/partidas/:partida_id/unmatch` desvincula una relación y conserva su historial; solo se permite antes del cierre.
+También acepta `{ "detalle_asiento_contable_id": 821 }` para el contrato anterior. Seleccione de 1 a 100 líneas GL para una partida del extracto. Valida cuenta, rango, asiento activo/validado, disponibilidad exclusiva de cada línea y suma firmada exacta en moneda del extracto. `POST /conciliaciones_bancarias/:id/partidas/:partida_id/unmatch` desvincula todo el grupo y conserva el historial con usuario y fecha; solo se permite antes del cierre.
 
 ### Cerrar
 
@@ -113,9 +113,9 @@ Permiso `conciliacion_bancaria` con acciones separadas: `read_all`, `read_one`, 
 
 - `conciliaciones_bancarias`: rango, apertura/cierre, actores, estado, snapshots de cuenta bancaria, cuenta GL, divisa y período, saldo GL de apertura al crear el borrador; además guarda al cierre saldo GL inicial/final, tránsito, saldo banco ajustado y diferencia calculada.
 - `partidas_extractos_bancarios`: renglones manuales del extracto y usuario que los registró.
-- `conciliaciones_bancarias_matches`: relación uno-a-uno y sus snapshots; desvincular marca el registro con usuario y fecha, no lo elimina.
+- `conciliaciones_bancarias_matches`: una relación por línea GL vinculada a la partida del extracto y sus snapshots; desvincular marca todas las relaciones del grupo con usuario y fecha, sin eliminarlas.
 
-Los FK usan `RESTRICT`, hay índices únicos parciales para una abierta por cuenta y para la relación activa uno-a-uno, y checks de estado/fechas/desvinculación. Crear, cerrar y cancelar adquieren locks en el orden `CuentaBancaria → ConciliacionBancaria → PeriodoFiscal`; el cierre vuelve a comprobar que la conciliación siga asociada a la cuenta bloqueada y usa el snapshot bajo ese lock. Cierre y escrituras GL de la cuenta usan el mismo advisory lock transaccional por cuenta GL; cambios de fecha, estado, validación, importe, cuenta y borrado esperan el lock y, al adquirirlo, se rechazan si tocarían un rango ya cerrado.
+Los FK usan `RESTRICT`, hay índices únicos parciales para una abierta por cuenta y para cada línea GL activa, y checks de estado/fechas/desvinculación. Los grupos se crean y desvinculan bajo el lock de la conciliación y la partida. Crear, cerrar y cancelar adquieren locks en el orden `CuentaBancaria → ConciliacionBancaria → PeriodoFiscal`; el cierre vuelve a comprobar que la conciliación siga asociada a la cuenta bloqueada y usa el snapshot bajo ese lock. Cierre y escrituras GL de la cuenta usan el mismo advisory lock transaccional por cuenta GL; cambios de fecha, estado, validación, importe, cuenta y borrado esperan el lock y, al adquirirlo, se rechazan si tocarían un rango ya cerrado.
 
 ## Límites conocidos del primer slice
 

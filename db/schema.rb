@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_21_110000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_21_111000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1197,7 +1197,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_21_110000) do
     t.decimal "tasa_snapshot", precision: 20, scale: 10
     t.index ["detalle_asiento_contable_id"], name: "idx_conciliacion_match_detalle_activo", unique: true, where: "(desvinculado_at IS NULL)"
     t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_historial_partida"
-    t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_partida_activa", unique: true, where: "(desvinculado_at IS NULL)"
+    t.index ["partida_extracto_bancario_id"], name: "idx_conciliacion_match_partida_activa", where: "(desvinculado_at IS NULL)"
     t.index ["usuario_desvinculador_id"], name: "idx_on_usuario_desvinculador_id_d6d1f4b901"
     t.index ["usuario_id"], name: "index_conciliaciones_bancarias_matches_on_usuario_id"
     t.check_constraint "desvinculado_at IS NULL AND usuario_desvinculador_id IS NULL OR desvinculado_at IS NOT NULL AND usuario_desvinculador_id IS NOT NULL", name: "chk_conciliacion_match_desvinculacion"

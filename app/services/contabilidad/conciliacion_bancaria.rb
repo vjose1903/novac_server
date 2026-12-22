@@ -130,16 +130,27 @@ module Contabilidad
     end
 
     def emparejar!(conciliacion_id:, partida_id:, detalle_id:, actor:)
+      emparejar_grupo!(conciliacion_id: conciliacion_id, partida_id: partida_id, detalle_ids: [detalle_id], actor: actor).first
+    end
+
+    def emparejar_grupo!(conciliacion_id:, partida_id:, detalle_ids:, actor:)
+      ids = Array(detalle_ids).map { |id| Integer(id.to_s, 10) }
+      raise ErrorOperacion, 'Seleccione entre 1 y 100 líneas distintas.' unless ids.size.between?(1, 100) && ids.uniq == ids && ids.all?(&:positive?)
       ::ConciliacionBancaria.transaction do
         conciliacion = ::ConciliacionBancaria.lock.find(conciliacion_id)
         exigir_abierta!(conciliacion)
         partida = conciliacion.partidas_extractos_bancarios.lock.find(partida_id)
         raise ErrorOperacion, 'La partida del extracto ya tiene un match activo.' if partida.conciliaciones_bancarias_matches.activos.exists?
-
-        detalle = ::DetalleAsientoContable.lock.includes(:cabeza_asiento_contable).find(detalle_id)
-        cabeza = detalle.cabeza_asiento_contable
-        validar_detalle_emparejable!(conciliacion, partida, detalle, cabeza)
-        match = ::ConciliacionBancariaMatch.create!(
+        detalles = ::DetalleAsientoContable.where(id: ids).order(:id).lock.to_a
+        raise ErrorOperacion, 'Alguna línea GL no existe.' unless detalles.size == ids.size
+        importes = detalles.map do |detalle|
+          validar_detalle_emparejable!(conciliacion, partida, detalle, detalle.cabeza_asiento_contable, comparar_importe: false)
+          importe_partida_gl(conciliacion, detalle)
+        end
+        raise ErrorOperacion, 'La suma firmada de las líneas GL no coincide con el extracto.' unless iguales?(importes.sum, partida.monto)
+        detalles.map do |detalle|
+          cabeza = detalle.cabeza_asiento_contable
+          match = ::ConciliacionBancariaMatch.create!(
           partida_extracto_bancario: partida,
           detalle_asiento_contable: detalle,
           usuario: actor,
@@ -152,9 +163,12 @@ module Contabilidad
           divisa_codigo_snapshot: detalle.evidencia_moneda_detalle_asiento&.divisa_codigo_snapshot,
           monto_divisa_snapshot: detalle.evidencia_moneda_detalle_asiento&.importe_divisa,
           tasa_snapshot: detalle.evidencia_moneda_detalle_asiento&.tasa_aplicada
-        )
-        serializar_match(match)
+          )
+          serializar_match(match)
+        end
       end
+    rescue ArgumentError, TypeError
+      raise ErrorOperacion, 'Identificadores de líneas inválidos.'
     rescue ActiveRecord::RecordInvalid => error
       raise ErrorOperacion, error.record.errors.full_messages.to_sentence
     end
@@ -164,10 +178,12 @@ module Contabilidad
         conciliacion = ::ConciliacionBancaria.lock.find(conciliacion_id)
         exigir_abierta!(conciliacion)
         partida = conciliacion.partidas_extractos_bancarios.lock.find(partida_id)
-        match = partida.conciliaciones_bancarias_matches.activos.lock.first
-        raise ErrorOperacion, 'La partida no tiene un match activo.' unless match
-        match.update!(desvinculado_at: Time.current, usuario_desvinculador: actor)
-        serializar_match(match)
+        matches = partida.conciliaciones_bancarias_matches.activos.order(:id).lock.to_a
+        raise ErrorOperacion, 'La partida no tiene un match activo.' if matches.empty?
+        momento = Time.current
+        matches.each { |match| match.update!(desvinculado_at: momento, usuario_desvinculador: actor) }
+        serializados = matches.map { |match| serializar_match(match) }
+        serializados.size == 1 ? serializados.first : serializados
       end
     rescue ActiveRecord::RecordInvalid => error
       raise ErrorOperacion, error.record.errors.full_messages.to_sentence
@@ -239,14 +255,11 @@ module Contabilidad
         sin_match = partidas.reject { |partida| partida.conciliaciones_bancarias_matches.any?(&:activo?) }
         raise ErrorOperacion, "No se puede cerrar: hay #{sin_match.length} partida(s) del extracto sin emparejar." if sin_match.any?
         partidas.each do |partida|
-          match = partida.conciliaciones_bancarias_matches.find(&:activo?)
-          detalle = match&.detalle_asiento_contable
-          cabeza = detalle&.cabeza_asiento_contable
-          unless detalle && cabeza&.estado? && cabeza.is_validated? &&
-              detalle.cuenta_contable_auxiliar_id == conciliacion.cuenta_contable_id &&
-              cabeza.fecha_equivalente && (conciliacion.fecha_desde..conciliacion.fecha_hasta).cover?(cabeza.fecha_equivalente) &&
-              cabeza.periodo_fiscal_id == conciliacion.periodo_fiscal_id &&
-              iguales?(monto_firmado(detalle), partida.monto)
+          matches = partida.conciliaciones_bancarias_matches.select(&:activo?)
+          detalles = matches.map(&:detalle_asiento_contable)
+          unless detalles.any? && detalles.all? { |d| detalle_vigente?(conciliacion, d, d&.cabeza_asiento_contable) } &&
+              matches.all? { |m| snapshot_match_vigente?(m) } &&
+              iguales?(detalles.sum { |d| monto_firmado(d) }, partida.monto)
             raise ErrorOperacion, "El match de la partida #{partida.referencia} cambió o dejó de estar validado; revise la línea GL antes del cierre."
           end
         end
@@ -353,18 +366,22 @@ module Contabilidad
       raise ErrorOperacion, 'Hay líneas GL FX del intervalo asociadas a otro período fiscal; corríjalas antes del cierre.' if movimientos_periodo.exists?
       partidas = conciliacion.partidas_extractos_bancarios.includes(:conciliaciones_bancarias_matches).lock.to_a
       partidas.each do |partida|
-        match = partida.conciliaciones_bancarias_matches.find(&:activo?)
-        raise ErrorOperacion, "No se puede cerrar: la partida #{partida.referencia} no tiene match activo." unless match
-        detalle = match.detalle_asiento_contable
-        cabeza = detalle&.cabeza_asiento_contable
-        validar_detalle_emparejable!(conciliacion, partida, detalle, cabeza)
-        evidencia = detalle.evidencia_moneda_detalle_asiento
-        unless match.divisa_id_snapshot.to_s == evidencia.divisa_id.to_s &&
-            match.divisa_codigo_snapshot.to_s == evidencia.divisa_codigo_snapshot.to_s &&
-            iguales?(match.monto_divisa_snapshot, evidencia.importe_divisa) &&
-            iguales?(match.tasa_snapshot, evidencia.tasa_aplicada)
-          raise ErrorOperacion, "El snapshot FX de la partida #{partida.referencia} cambió después del match."
+        matches = partida.conciliaciones_bancarias_matches.select(&:activo?)
+        raise ErrorOperacion, "No se puede cerrar: la partida #{partida.referencia} no tiene match activo." if matches.empty?
+        suma = matches.sum do |match|
+          detalle = match.detalle_asiento_contable
+          validar_detalle_emparejable!(conciliacion, partida, detalle, detalle&.cabeza_asiento_contable, comparar_importe: false, existente: true)
+          raise ErrorOperacion, "El snapshot GL de #{partida.referencia} cambió." unless snapshot_match_vigente?(match)
+          evidencia = detalle.evidencia_moneda_detalle_asiento
+          unless match.divisa_id_snapshot.to_s == evidencia.divisa_id.to_s &&
+              match.divisa_codigo_snapshot.to_s == evidencia.divisa_codigo_snapshot.to_s &&
+              iguales?(match.monto_divisa_snapshot, evidencia.importe_divisa) &&
+              iguales?(match.tasa_snapshot, evidencia.tasa_aplicada)
+            raise ErrorOperacion, "El snapshot FX de la partida #{partida.referencia} cambió después del match."
+          end
+          importe_partida_gl(conciliacion, detalle)
         end
+        raise ErrorOperacion, "El total FX de #{partida.referencia} cambió." unless iguales?(suma, partida.monto)
       end
       total_extracto = conciliacion.saldo_inicial_extracto.to_d + partidas.sum { |partida| partida.monto.to_d }
       raise ErrorOperacion, 'El saldo final en divisa no coincide con el saldo inicial más los movimientos del extracto.' unless iguales?(total_extracto, conciliacion.saldo_final_extracto)
@@ -626,7 +643,26 @@ module Contabilidad
 
     SIGNED_AMOUNT_SQL = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric - COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'.freeze
 
-    def validar_detalle_emparejable!(conciliacion, partida, detalle, cabeza)
+    def detalle_vigente?(conciliacion, detalle, cabeza)
+      cabeza&.estado? && cabeza.is_validated? && detalle.cuenta_contable_auxiliar_id == conciliacion.cuenta_contable_id &&
+        cabeza.fecha_equivalente && (conciliacion.fecha_desde..conciliacion.fecha_hasta).cover?(cabeza.fecha_equivalente) &&
+        cabeza.periodo_fiscal_id == conciliacion.periodo_fiscal_id && detalle.valor_debito.nil? != detalle.valor_credito.nil?
+    end
+
+    def importe_partida_gl(conciliacion, detalle)
+      return monto_firmado(detalle) if conciliacion.configuracion_moneda_extranjera_id.blank?
+      detalle.evidencia_moneda_detalle_asiento.importe_divisa.to_d * (detalle.valor_debito.present? ? 1 : -1)
+    end
+
+    def snapshot_match_vigente?(match)
+      detalle = match.detalle_asiento_contable
+      cabeza = detalle&.cabeza_asiento_contable
+      cabeza && iguales?(match.monto_snapshot, monto_firmado(detalle)) &&
+        match.fecha_libro_snapshot == cabeza.fecha_equivalente &&
+        match.codigo_asiento_snapshot == cabeza.codigo.to_s
+    end
+
+    def validar_detalle_emparejable!(conciliacion, partida, detalle, cabeza, comparar_importe: true, existente: false)
       raise ErrorOperacion, 'El asiento de la línea GL debe estar activo y validado.' unless cabeza&.estado? && cabeza.is_validated?
       raise ErrorOperacion, 'La línea GL no pertenece a la cuenta bancaria conciliada.' unless detalle.cuenta_contable_auxiliar_id == conciliacion.cuenta_contable_id
       raise ErrorOperacion, 'La fecha de la línea GL está fuera del rango conciliado.' unless cabeza.fecha_equivalente && (conciliacion.fecha_desde..conciliacion.fecha_hasta).cover?(cabeza.fecha_equivalente)
@@ -636,11 +672,11 @@ module Contabilidad
         evidencia = detalle.evidencia_moneda_detalle_asiento
         raise ErrorOperacion, 'La línea GL no tiene un snapshot de divisa verificable para esta conciliación.' unless evidencia_conciliable_fx?(conciliacion, evidencia, cabeza.fecha_equivalente)
         monto_fx = evidencia.importe_divisa.to_d * (detalle.valor_debito.present? ? 1 : -1)
-        raise ErrorOperacion, 'El importe en divisa del extracto debe coincidir exactamente con el importe GL de la misma divisa.' unless iguales?(monto_fx, partida.monto)
+        raise ErrorOperacion, 'El importe en divisa del extracto debe coincidir exactamente con el importe GL de la misma divisa.' if comparar_importe && !iguales?(monto_fx, partida.monto)
       else
-        raise ErrorOperacion, 'El importe de la partida no coincide exactamente con la línea GL seleccionada.' unless iguales?(monto_firmado(detalle), partida.monto)
+        raise ErrorOperacion, 'El importe de la partida no coincide exactamente con la línea GL seleccionada.' if comparar_importe && !iguales?(monto_firmado(detalle), partida.monto)
       end
-      raise ErrorOperacion, 'La línea GL ya está emparejada en otra conciliación abierta o cerrada.' if ::ConciliacionBancariaMatch.activos.exists?(detalle_asiento_contable_id: detalle.id)
+      raise ErrorOperacion, 'La línea GL ya está emparejada en otra conciliación abierta o cerrada.' if !existente && ::ConciliacionBancariaMatch.activos.exists?(detalle_asiento_contable_id: detalle.id)
     end
 
     def validar_rango!(desde, hasta)
@@ -696,7 +732,8 @@ module Contabilidad
     end
 
     def monto_firmado(detalle)
-      (detalle.valor_debito || 0).to_d - (detalle.valor_credito || 0).to_d
+      (detalle.valor_debito_decimal || detalle.valor_debito || 0).to_d -
+        (detalle.valor_credito_decimal || detalle.valor_credito || 0).to_d
     end
 
     def iguales?(a, b)
@@ -767,11 +804,13 @@ module Contabilidad
 
     def serializar_partida(partida)
       historial_matches = partida.conciliaciones_bancarias_matches.to_a.sort_by { |item| [item.created_at || Time.at(0), item.id || 0] }
-      match = historial_matches.find(&:activo?)
+      activos = historial_matches.select(&:activo?)
+      match = activos.first
       {
         id: partida.id, fecha: partida.fecha, referencia: partida.referencia, descripcion: partida.descripcion,
         monto: decimal_string(partida.monto), usuario_creador_id: partida.usuario_creador_id,
         match: match && serializar_match(match),
+        matches_activos: activos.map { |item| serializar_match(item) },
         historial_matches: historial_matches.map { |item| serializar_match(item) }
       }
     end
