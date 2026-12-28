@@ -185,3 +185,13 @@ END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER evidencia_ultimo_costo_inmutable BEFORE UPDATE OR DELETE ON evidencias_ultimo_costo
   FOR EACH ROW EXECUTE FUNCTION proteger_evidencia_ultimo_costo();
+
+CREATE OR REPLACE FUNCTION proteger_cheque_recibido_historico() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'La evidencia de cheque recibido es inmutable';
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER configuracion_cheque_inmutable BEFORE UPDATE OR DELETE ON configuraciones_cheques_recibidos
+  FOR EACH ROW EXECUTE FUNCTION proteger_cheque_recibido_historico();
+CREATE TRIGGER cheque_recibido_inmutable BEFORE UPDATE OR DELETE ON cheques_recibidos
+  FOR EACH ROW EXECUTE FUNCTION proteger_cheque_recibido_historico();

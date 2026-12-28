@@ -7,6 +7,7 @@ class RecibosIngreso < ApplicationRecord
   has_many :metodos_de_pago, as: :metodo_de_pago_able, class_name: 'MetodoDePago', dependent: :destroy
   has_many :aplicaciones_recibo_divisas, class_name: 'AplicacionReciboDivisa', dependent: :restrict_with_error
   has_many :tenders_recibo_divisas, class_name: 'TenderReciboDivisa', dependent: :restrict_with_error
+  has_many :cheques_recibidos, class_name: 'ChequeRecibido', dependent: :restrict_with_error
   has_many :distribuciones_tenders_aplicaciones_divisas,
     class_name: 'DistribucionTenderAplicacionDivisa', dependent: :restrict_with_error
   has_one :contabilizacion_automatica_procesada,
@@ -149,7 +150,16 @@ class RecibosIngreso < ApplicationRecord
 
           contabilizacion_exitosa = true
           mensajes_contabilidad = begin
-          res_valid.status_valid ? contabilizar_recibo_si_aplica!(recibo, pagos_fx: pagos, distribuciones_fx: params[:distribuciones_fx]) : []
+          if res_valid.status_valid
+            if params[:cheques_recibidos].present? && system_has_contabilidad != true
+              raise Contabilidad::ChequesRecibidos::Error, 'El registro de cheques requiere contabilidad activa.'
+            end
+            mensajes = contabilizar_recibo_si_aplica!(recibo, pagos_fx: pagos, distribuciones_fx: params[:distribuciones_fx])
+            Contabilidad::ChequesRecibidos.capturar!(recibo: recibo, atributos: params[:cheques_recibidos], actor: User.find(get_current_user[:id])) if system_has_contabilidad == true
+            mensajes
+          else
+            []
+          end
           rescue Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
             Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
             Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
@@ -157,7 +167,7 @@ class RecibosIngreso < ApplicationRecord
             Contabilidad::AsientosAutomaticos::ErrorPersistencia,
             Contabilidad::AsientosAutomaticos::ConflictoIdempotenciaError,
             ActiveRecord::RecordInvalid,
-            ArgumentError => error
+            Contabilidad::ChequesRecibidos::Error, ArgumentError => error
             contabilizacion_exitosa = false
             res.add_msg("No se pudo contabilizar el recibo; la operación fue revertida. #{error.message}")
             res.set_status(HTTP_STATUS_CODE[:conflict])

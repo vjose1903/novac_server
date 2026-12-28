@@ -15,6 +15,7 @@ class LiquidacionDeposito < ApplicationRecord
   belongs_to :cabeza_asiento_contable
   belongs_to :recibo_ingreso, class_name: 'RecibosIngreso', optional: true
   belongs_to :tender_recibo_divisa, optional: true
+  belongs_to :cheque_recibido, optional: true
   has_one :reversion, class_name: 'ReversionLiquidacionDeposito', dependent: :restrict_with_error
 
   validates :tipo_origen_snapshot, inclusion: { in: OrigenConfiguracionLiquidacionDeposito::TIPOS }
@@ -43,16 +44,20 @@ class LiquidacionDeposito < ApplicationRecord
     vinculado = tipo_origen_snapshot == 'cobro_vinculado'
     if vinculado
       errors.add(:recibo_ingreso, 'es obligatorio para un cobro vinculado.') unless recibo_ingreso_id.present?
-      errors.add(:tender_recibo_divisa, 'es obligatorio para un cobro vinculado.') unless tender_recibo_divisa_id.present?
+      errors.add(:base, 'Seleccione exactamente un tender FX o cheque recibido.') unless tender_recibo_divisa_id.present? ^ cheque_recibido_id.present?
       if tender_recibo_divisa && tender_recibo_divisa.recibos_ingreso_id.to_s != recibo_ingreso_id.to_s
         errors.add(:tender_recibo_divisa, 'debe pertenecer al recibo vinculado guardado.')
       end
       snapshot = (snapshot_monetario || {}).with_indifferent_access
-      errors.add(:snapshot_monetario, 'debe conservar la identidad y la cuenta histórica del tender FX.') unless
+      errors.add(:snapshot_monetario, 'debe conservar la identidad y la cuenta histórica del tender FX.') if tender_recibo_divisa_id.present? &&
+        !(
         snapshot[:recibo_ingreso_id].to_s == recibo_ingreso_id.to_s &&
         snapshot[:tender_recibo_divisa_id].to_s == tender_recibo_divisa_id.to_s &&
-        snapshot[:cuenta_bancaria_origen_id].present? && snapshot[:cuenta_contable_origen_id].present?
-    elsif recibo_ingreso_id.present? || tender_recibo_divisa_id.present?
+        snapshot[:cuenta_bancaria_origen_id].present? && snapshot[:cuenta_contable_origen_id].present?)
+      if cheque_recibido && cheque_recibido.recibos_ingreso_id != recibo_ingreso_id
+        errors.add(:cheque_recibido, 'debe pertenecer al recibo vinculado.')
+      end
+    elsif recibo_ingreso_id.present? || tender_recibo_divisa_id.present? || cheque_recibido_id.present?
       errors.add(:base, 'El vínculo a recibo solo aplica al origen cobro_vinculado.')
     end
   end

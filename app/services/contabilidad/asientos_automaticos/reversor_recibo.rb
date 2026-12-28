@@ -364,6 +364,11 @@ module Contabilidad
       end
 
       def bloquear_liquidaciones_deposito_vinculadas!(recibo)
+        cheques = recibo.cheques_recibidos.order(:id).pluck(:id)
+        if LiquidacionDeposito.where(cheque_recibido_id: cheques)
+            .where.not(id: ReversionLiquidacionDeposito.select(:liquidacion_deposito_id)).lock.exists?
+          raise Error, 'Revierta primero la liquidación bancaria del cheque antes de revertir el recibo.'
+        end
         tender_ids = recibo.tenders_recibo_divisas.order(:id).pluck(:id)
         return if tender_ids.empty?
 

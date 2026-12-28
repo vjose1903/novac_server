@@ -2,6 +2,25 @@ class RecibosIngresosController < ApplicationController
   before_action :autorizar_cobro!, only: [:create, :update, :destroy, :revertirRecibos]
   before_action :set_recibos_ingreso, only: [:show, :update, :destroy]
 
+  def cheques_recibidos_capacidad
+    return render(json: { data: nil, msg: ['Inicie sesión.'] }, status: :unauthorized) unless current_user
+    autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'recibo_ingreso' }, acciones: { descripcion: %w[create read_one] }).exists?
+    return render(json: { data: nil, msg: ['Permiso insuficiente.'] }, status: :forbidden) unless autorizado
+    render json: { data: { capacidad_operativa: ConfiguracionChequesRecibidos.habilitada? && system_has_contabilidad == true }, msg: [] }
+  end
+
+  def cheques_recibidos
+    return render(json: { data: nil, msg: ['Inicie sesión.'] }, status: :unauthorized) unless current_user
+    autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+      .where(permisos: { descripcion: 'recibo_ingreso' }, acciones: { descripcion: 'read_one' }).exists?
+    return render(json: { data: nil, msg: ['Permiso insuficiente.'] }, status: :forbidden) unless autorizado
+    recibo = RecibosIngreso.find_by(id: params[:id])
+    return render(json: { data: nil, msg: ['Recibo no encontrado.'] }, status: :not_found) unless recibo
+    render json: { data: { capacidad_operativa: ConfiguracionChequesRecibidos.habilitada?,
+      cheques: recibo.cheques_recibidos.order(:id).map { |c| Contabilidad::ChequesRecibidos.serializar(c) } }, msg: [] }
+  end
+
 
   # GET /recibos_ingresos
   def index

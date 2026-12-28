@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_280000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -995,6 +995,32 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
     t.index ["user_creador_id"], name: "index_cheques_on_user_creador_id"
   end
 
+  create_table "cheques_recibidos", force: :cascade do |t|
+    t.bigint "configuracion_cheques_recibidos_id", null: false
+    t.bigint "recibos_ingreso_id", null: false
+    t.bigint "metodo_de_pago_id", null: false
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.bigint "cuenta_transitoria_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "divisa_id", null: false
+    t.string "divisa_codigo_snapshot", null: false
+    t.string "numero", limit: 100, null: false
+    t.string "banco", limit: 200, null: false
+    t.date "fecha_cheque", null: false
+    t.decimal "monto", precision: 20, scale: 6, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "lower((banco)::text), lower((numero)::text), fecha_cheque", name: "idx_cheque_recibido_identidad", unique: true
+    t.index ["configuracion_cheques_recibidos_id"], name: "idx_cheque_recibido_config"
+    t.index ["cuenta_transitoria_id"], name: "index_cheques_recibidos_on_cuenta_transitoria_id"
+    t.index ["detalle_asiento_contable_id"], name: "idx_cheque_recibido_gl_unico", unique: true
+    t.index ["detalle_asiento_contable_id"], name: "index_cheques_recibidos_on_detalle_asiento_contable_id"
+    t.index ["metodo_de_pago_id"], name: "index_cheques_recibidos_on_metodo_de_pago_id", unique: true
+    t.index ["recibos_ingreso_id"], name: "index_cheques_recibidos_on_recibos_ingreso_id", unique: true
+    t.index ["divisa_id"], name: "index_cheques_recibidos_on_divisa_id"
+    t.index ["user_id"], name: "index_cheques_recibidos_on_user_id"
+  end
+
   create_table "choferes_viajes", force: :cascade do |t|
     t.bigint "user_id", null: false
     t.bigint "recibos_ingreso_id", null: false
@@ -1244,6 +1270,20 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
     t.jsonb "config", default: {}, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+  end
+
+  create_table "configuraciones_cheques_recibidos", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "motivo", limit: 500, null: false
+    t.bigint "cuenta_transitoria_id", null: false
+    t.bigint "user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_transitoria_id"], name: "idx_on_cuenta_transitoria_id_971f613498"
+    t.index ["user_id"], name: "index_configuraciones_cheques_recibidos_on_user_id"
+    t.index ["version"], name: "index_configuraciones_cheques_recibidos_on_version", unique: true
+    t.index ["vigente_desde"], name: "index_configuraciones_cheques_recibidos_on_vigente_desde", unique: true
   end
 
   create_table "configuraciones_cierres_anuales", force: :cascade do |t|
@@ -2695,6 +2735,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
     t.jsonb "snapshot_monetario", default: {}, null: false
     t.bigint "recibo_ingreso_id"
     t.bigint "tender_recibo_divisa_id"
+    t.bigint "cheque_recibido_id"
+    t.index ["cheque_recibido_id"], name: "index_liquidaciones_depositos_on_cheque_recibido_id", unique: true
     t.index ["cabeza_asiento_contable_id"], name: "index_liquidaciones_depositos_on_cabeza_asiento_contable_id"
     t.index ["configuracion_liquidacion_deposito_id"], name: "idx_on_configuracion_liquidacion_deposito_id_3d6f657c32"
     t.index ["contabilizacion_automatica_id"], name: "index_liquidaciones_depositos_on_contabilizacion_automatica_id"
@@ -2714,7 +2756,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
     t.check_constraint "modo_contrapartida_snapshot::text = ANY (ARRAY['cuenta_fija'::character varying, 'cuenta_origen_vinculada'::character varying, 'seleccion_documento'::character varying]::text[])", name: "chk_liquidaciones_depositos_modo"
     t.check_constraint "monto_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND monto_funcional > 0::numeric", name: "chk_liquidaciones_depositos_importes"
     t.check_constraint "politica_fecha_reversa_snapshot::text = ANY (ARRAY['periodo_original'::character varying, 'siguiente_periodo_abierto'::character varying]::text[])", name: "chk_liquidaciones_depositos_reversa"
-    t.check_constraint "tipo_origen_snapshot::text = 'cobro_vinculado'::text AND recibo_ingreso_id IS NOT NULL AND tender_recibo_divisa_id IS NOT NULL OR tipo_origen_snapshot::text <> 'cobro_vinculado'::text AND recibo_ingreso_id IS NULL AND tender_recibo_divisa_id IS NULL", name: "liquidacion_deposito_fuente_recibo_coherente"
+    t.check_constraint "tipo_origen_snapshot::text = 'cobro_vinculado'::text AND recibo_ingreso_id IS NOT NULL AND (tender_recibo_divisa_id IS NOT NULL AND cheque_recibido_id IS NULL OR tender_recibo_divisa_id IS NULL AND cheque_recibido_id IS NOT NULL) OR tipo_origen_snapshot::text <> 'cobro_vinculado'::text AND recibo_ingreso_id IS NULL AND tender_recibo_divisa_id IS NULL AND cheque_recibido_id IS NULL", name: "liquidacion_deposito_fuente_recibo_coherente"
     t.check_constraint "tipo_origen_snapshot::text = ANY (ARRAY['traslado_caja'::character varying, 'cobro_vinculado'::character varying, 'otro'::character varying]::text[])", name: "chk_liquidaciones_depositos_tipo"
   end
 
@@ -5061,6 +5103,17 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
   add_foreign_key "reemplazos_fiscales_electronicos", "users", column: "actor_id"
 
   # Rails no exporta funciones y triggers PostgreSQL al schema.rb.
+  add_foreign_key "cheques_recibidos", "configuraciones_cheques_recibidos", column: "configuracion_cheques_recibidos_id"
+  add_foreign_key "cheques_recibidos", "cuentas_contables", column: "cuenta_transitoria_id"
+  add_foreign_key "cheques_recibidos", "detalles_asientos_contables"
+  add_foreign_key "cheques_recibidos", "metodo_de_pago"
+  add_foreign_key "cheques_recibidos", "recibos_ingresos"
+  add_foreign_key "cheques_recibidos", "users"
+  add_foreign_key "configuraciones_cheques_recibidos", "cuentas_contables", column: "cuenta_transitoria_id"
+  add_foreign_key "configuraciones_cheques_recibidos", "users"
+  add_foreign_key "liquidaciones_depositos", "cheques_recibidos", column: "cheque_recibido_id"
+  add_foreign_key "cheques_recibidos", "divisas"
+
   execute File.read(Rails.root.join('db/schema_support.sql'))
 
   add_foreign_key "configuraciones_reconocimiento_electronico", "users", column: "actor_id"

@@ -841,7 +841,13 @@ module Contabilidad
         when 'cuenta_origen_vinculada'
           recibo = contexto[:recibo_ingreso] || contexto['recibo_ingreso']
           tender = contexto[:tender_recibo_divisa] || contexto['tender_recibo_divisa']
+          cheque = contexto[:cheque_recibido] || contexto['cheque_recibido']
           banco_destino = contexto[:cuenta_bancaria] || contexto['cuenta_bancaria']
+          if cheque.is_a?(::ChequeRecibido) && cheque.persisted? && recibo.is_a?(RecibosIngreso) &&
+              recibo.persisted? && recibo.estado == true && cheque.recibos_ingreso_id == recibo.id &&
+              banco_destino.is_a?(CuentaBancaria) && cheque.cuenta_transitoria_id != banco_destino.cuenta_contable_id
+            cheque.cuenta_transitoria_id
+          else
           unless recibo.is_a?(RecibosIngreso) && recibo.persisted? && recibo.estado == true &&
               tender.is_a?(TenderReciboDivisa) && tender.persisted? && tender.recibos_ingreso_id == recibo.id &&
               tender.cuenta_contable_id.present? && banco_destino.is_a?(CuentaBancaria) &&
@@ -849,6 +855,7 @@ module Contabilidad
             raise CuentaNoResueltaError, 'La línea requiere un recibo FX activo y su cuenta bancaria histórica distinta al banco destino.'
           end
           tender.cuenta_contable_id
+          end
         else
           raise CuentaNoResueltaError, 'El modo de contrapartida del depósito no es compatible.'
         end
