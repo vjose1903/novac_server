@@ -665,8 +665,10 @@ class CabeceraFactura < ApplicationRecord
           cabecera_factura.serie == SerieFactura.electronica && cabecera_factura.condicion == 'Contado' &&
           !(MetodoDePago.contado_en_efectivo_completo?(pagos, cabecera_factura.total_factura) ||
             (Contabilidad::ReconocimientoVentaElectronica.contado_mixto_habilitado? &&
-              Contabilidad::ReconocimientoVentaElectronica.contado_mixto_local?(pagos, total: cabecera_factura.total_factura)))
-        return set_error_response(Response.new, 'El contado requiere efectivo exacto o efectivo y transferencia habilitados que sumen el total.')
+              Contabilidad::ReconocimientoVentaElectronica.contado_mixto_local?(pagos, total: cabecera_factura.total_factura)) ||
+            (Contabilidad::ReconocimientoVentaElectronica.contado_tarjeta_habilitado? &&
+              Contabilidad::ReconocimientoVentaElectronica.contado_tarjeta_local?(pagos, total: cabecera_factura.total_factura)))
+        return set_error_response(Response.new, 'El contado requiere medios habilitados que sumen el total.')
       end
       if system_has_contabilidad == true && compra_local_contado &&
           !MetodoDePago.total_coincide?(pagos, cabecera_factura.total_factura)

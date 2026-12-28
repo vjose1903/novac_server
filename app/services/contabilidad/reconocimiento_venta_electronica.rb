@@ -20,6 +20,21 @@ module Contabilidad
       ENV.fetch('NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
     end
 
+    def self.contado_tarjeta_habilitado?
+      ENV.fetch('NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+    end
+
+    def self.contado_tarjeta_local?(pagos, total: nil)
+      filas = Array(pagos)
+      return false unless filas.one? && MetodoDePago.valor(filas.first, :forma_pago) == 'Tarjeta'
+      return false if %i[divisa_id tasa_cambio_id tasa_aplicada cuenta_bancaria_id].any? { |k| MetodoDePago.valor(filas.first, k).present? }
+
+      monto = BigDecimal(MetodoDePago.valor(filas.first, :monto).to_s)
+      monto.finite? && monto.positive? && monto == monto.round(2) && (total.nil? || monto == BigDecimal(total.to_s).round(2))
+    rescue ArgumentError, TypeError, NoMethodError
+      false
+    end
+
     # Local mixed payments must be exact and fully represented by explicit
     # payment mappings. No change, FX, card settlement or cheque lifecycle.
     def self.contado_mixto_local?(pagos, total: nil)
@@ -109,7 +124,9 @@ module Contabilidad
           ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true')
       elsif contado
         pagos = p[:metodos_de_pago]
-        if contado_mixto_local?(pagos)
+        if contado_tarjeta_local?(pagos)
+          contado_tarjeta_habilitado?
+        elsif contado_mixto_local?(pagos)
           contado_mixto_habilitado?
         else
           ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
@@ -126,7 +143,7 @@ module Contabilidad
       incompatible = flags.any? { |key| boolean.cast(p[key]) == true } ||
         ((p[:pre_factura].present? || p[:cotizacion].present?) &&
           !(ConversionInformativa.electronica_habilitada? && !fx && !contado && !conduces)) || Array(p[:movimientos_viaje]).any? ||
-        (contado ? !(MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || contado_mixto_local?(p[:metodos_de_pago])) || Array(p[:metodos_de_pago]).any? { |m| %i[divisa_id tasa_cambio_id tasa_aplicada cuenta_bancaria_id].any? { |k| MetodoDePago.valor(m, k).present? } } : Array(p[:metodos_de_pago]).any?) ||
+        (contado ? !(MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || contado_mixto_local?(p[:metodos_de_pago]) || contado_tarjeta_local?(p[:metodos_de_pago])) || Array(p[:metodos_de_pago]).any? { |m| %i[divisa_id tasa_cambio_id tasa_aplicada cuenta_bancaria_id].any? { |k| MetodoDePago.valor(m, k).present? } } : Array(p[:metodos_de_pago]).any?) ||
         !%w[Crédito Contado].include?(p[:condicion].to_s)
       detalles = Array(p[:detalle_facturas])
       if conduces && detalles.any? { |d| !d.respond_to?(:[]) || Array(d[:asignaciones_conduces]).empty? }
@@ -176,7 +193,9 @@ module Contabilidad
       if contado
         pagos = factura.metodos_de_pago.order(:id).lock.to_a
         mixto = contado_mixto_local?(pagos, total: factura.total_factura)
+        tarjeta = contado_tarjeta_local?(pagos, total: factura.total_factura)
         alcance = 'contado_mixto_local' if mixto
+        alcance = 'contado_tarjeta_local' if tarjeta
       end
       config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: alcance || (fx ? 'fx' : contado ? 'contado' : 'credito'))
       raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
@@ -185,8 +204,9 @@ module Contabilidad
       end
       raise Error, 'El cliente debe permanecer activo.' unless Cliente.lock.find(factura.cliente_id).estado?
       if contado
-        raise Error, 'El contado requiere efectivo exacto o efectivo y transferencia exactos con política propia.' unless
-          MetodoDePago.contado_en_efectivo_completo?(pagos, factura.total_factura) || (contado_mixto_habilitado? && mixto)
+        raise Error, 'El contado requiere medios habilitados que coincidan exactamente con el total.' unless
+          MetodoDePago.contado_en_efectivo_completo?(pagos, factura.total_factura) || (contado_mixto_habilitado? && mixto) ||
+          (contado_tarjeta_habilitado? && tarjeta)
       else
         if fx
           MonedaExtranjera::TasaFacturaVenta.new.validar_snapshot!(factura: factura)
@@ -282,6 +302,8 @@ module Contabilidad
         if %w[factura_venta_credito factura_venta_contado].include?(clave)
           validar_cuentas_contado_mixto!(plantillas.first) if clave == 'factura_venta_contado' &&
             contado_mixto_local?(factura.metodos_de_pago.to_a, total: factura.total_factura)
+          validar_cuenta_contado_tarjeta!(plantillas.first) if clave == 'factura_venta_contado' &&
+            contado_tarjeta_local?(factura.metodos_de_pago.to_a, total: factura.total_factura)
           preview = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(plantilla: plantillas.first, factura: factura)
           raise Error, preview[:bloqueo] unless preview[:puede_contabilizar]
           resolucion = preview[:lineas].map { |l| l.slice(:orden, :cuenta_contable_id, :rol_contable, :tercero_type, :tercero_id, :entidad_type, :entidad_id) }
@@ -303,7 +325,25 @@ module Contabilidad
       end
     end
 
+    def self.validar_cuenta_contado_tarjeta!(plantilla)
+      AdvisoryLock.acquire!('cuenta-bancaria-mapping')
+      lineas = plantilla.lineas_plantillas_asientos_automaticos.select do |l|
+        l.ambito == 'pago' && l.selector_tipo == 'cuenta_forma_pago' && l.selector_key == 'Tarjeta'
+      end
+      unless lineas.one? && lineas.first.lado == 'debito' && lineas.first.importe_key == 'monto_pago' && lineas.first.omitir_si_cero?
+        raise Error, 'Configure un débito por monto para la tarjeta.'
+      end
+      cuenta = CuentaContable.lock.find_by(id: lineas.first.cuenta_contable_id)
+      control = cuenta&.cuenta_control
+      unless cuenta&.estado? && !cuenta.is_control? && cuenta.tipo == 'R' && cuenta.origen == 'D' &&
+          cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == 1 && control&.estado? && control.is_control? &&
+          control.grupo_cuenta_id == cuenta.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([cuenta.id])
+        raise Error, 'La tarjeta requiere una auxiliar transitoria activa de activo sin vínculo bancario para su liquidación.'
+      end
+    end
+
     def self.validar_cuentas_contado_mixto!(plantilla)
+      AdvisoryLock.acquire!('cuenta-bancaria-mapping')
       lineas = plantilla.lineas_plantillas_asientos_automaticos.select do |linea|
         linea.ambito == 'pago' && linea.selector_tipo == 'cuenta_forma_pago' &&
           %w[Efectivo Transferencia].include?(linea.selector_key)

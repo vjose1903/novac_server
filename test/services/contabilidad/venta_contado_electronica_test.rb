@@ -22,9 +22,11 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
     qa_insert(SecuenciaComprobante, tipo_factura_id: @tipo, secuencia: 9000000000, referencia: '32', desde: 9000000000,
       hasta: 9000000010, fecha_compra: Date.new(2026, 1, 1), fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
     @transferencia = qa_account(@asset, 'D', 'R', 'TRANSF')
+    @tarjeta = qa_account(@asset, 'D', 'R', 'TARJETA')
     qa_template('factura_venta_contado', [
       { lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago', selector_key: 'Efectivo', cuenta_contable_id: @cxc, omitir_si_cero: true },
       { lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago', selector_key: 'Transferencia', cuenta_contable_id: @transferencia, omitir_si_cero: true },
+      { lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago', selector_key: 'Tarjeta', cuenta_contable_id: @tarjeta, omitir_si_cero: true },
       { lado: 'credito', importe_key: 'base_bruta', ambito: 'detalle', selector_tipo: 'cuenta_fija', selector_key: 'ventas', cuenta_contable_id: @ventas }
     ])
     Contabilidad::ReconocimientoVentaElectronica.configurar!(atributos: { vigente_desde: '2026-12-01', reconocimiento: 'al_aceptar_dgii',
@@ -96,6 +98,33 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
       r=crear(p)
       refute r.status_valid
       assert_nil Inventario::IdempotencyRequest.find_by(idempotency_key: p[:idempotency_key])
+    end
+  end
+
+  test 'tarjeta local requiere política propia y conserva el puente para liquidación' do
+    servicio = Contabilidad::ReconocimientoVentaElectronica
+    p = payload
+    p[:metodos_de_pago] = [{ forma_pago: 'Tarjeta', monto: 100 }]
+    anterior = ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA']
+    begin
+      ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA'] = 'false'
+      refute crear(p).status_valid
+      ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA'] = 'true'
+      refute crear(p).status_valid
+      servicio.configurar!(atributos: { vigente_desde: '2026-12-01', reconocimiento: 'al_aceptar_dgii',
+        fecha_contable: 'fecha_documento', inventario: 'al_aceptar_dgii', pago: 'al_aceptar_dgii', motivo: 'QA tarjeta' },
+        actor: @actor, alcance: 'contado_tarjeta_local')
+      r = crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+      f = factura_for(p)
+      rec = ReconocimientoVentaElectronica.find_by!(cabecera_factura: f)
+      terminal!(f, 'accepted')
+      2.times { servicio.reconciliar!(rec.id) }
+      assert_equal 'aplicado', rec.reload.estado
+      linea = qa_gl('factura_venta_contado', f).find_by!(rol_contable: 'medio_pago_tarjeta')
+      assert_equal [@tarjeta, 100], [linea.cuenta_contable_auxiliar_id, linea.valor_debito.to_i]
+      assert_equal 0, @cliente.reload.balance.to_i
+    ensure
+      ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA'] = anterior
     end
   end
 
@@ -230,6 +259,45 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
     assert_nil Inventario::IdempotencyRequest.find_by(idempotency_key:q[:idempotency_key])
   ensure
     ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']=previous
+  end
+
+  test 'tarjeta aceptada liquida con puente historico y revierte sin duplicar' do
+    svc=Contabilidad::ReconocimientoVentaElectronica
+    previous=ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA']
+    ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA']='true'
+    svc.configurar!(atributos:{vigente_desde:'2026-12-01',reconocimiento:'al_aceptar_dgii',
+      fecha_contable:'fecha_documento',inventario:'al_aceptar_dgii',pago:'al_aceptar_dgii',motivo:'QA tarjeta'},actor:@actor,alcance:'contado_tarjeta_local')
+    p=payload; p[:metodos_de_pago]=[{forma_pago:'Tarjeta',monto:100}]
+    r=crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    f=factura_for(p); rec=ReconocimientoVentaElectronica.find_by!(cabecera_factura:f)
+    terminal!(f,'accepted'); 2.times { svc.reconciliar!(rec.id) }
+    assert_equal 'aplicado',rec.reload.estado
+    banco_cuenta=qa_account(@asset,'D','R','BANCO')
+    banco=qa_insert(Banco,nombre:"Banco #{@token}",estado:true)
+    tipo=qa_insert(TipoCuentaBancaria,descripcion:'Banco QA',estado:true)
+    cuenta=qa_insert(CuentaBancaria,banco_id:banco,tipo_cuenta_bancaria_id:tipo,divisa_id:@local.id,
+      cuenta_contable_id:banco_cuenta,numero_cuenta:"QA#{@token}",descripcion:'QA',estado:true)
+    gasto=qa_account(qa_insert(GrupoCuenta,descripcion:'Gasto QA',grupo:6,origen:'D',tipo:'N',estado:true),'D','N','COM')
+    qa_template('liquidacion_tarjeta',[
+      {lado:'debito',importe_key:'neto_tarjeta',ambito:'documento',selector_tipo:'cuenta_bancaria',selector_key:'banco_liquidacion_tarjeta'},
+      {lado:'debito',importe_key:'comision_tarjeta',ambito:'documento',selector_tipo:'cuenta_fija',selector_key:'comision_liquidacion_tarjeta',cuenta_contable_id:gasto,omitir_si_cero:true},
+      {lado:'credito',importe_key:'bruto_tarjeta',ambito:'documento',selector_tipo:'cuenta_origen',selector_key:'cuenta_tarjeta_origen'}])
+    liquidador=Contabilidad::LiquidacionesTarjetas.new
+    params={origen_type:'CabeceraFactura',origen_id:f.id,cuenta_bancaria_id:cuenta,fecha_efectiva:'2026-12-10',
+      bruto:100,comision:3,neto:97,evidencia:'QA',request_key:SecureRandom.uuid}
+    l=liquidador.crear!(params,actor:@actor)
+    assert_equal l.id,liquidador.crear!(params,actor:@actor).id
+    gl=qa_gl('liquidacion_tarjeta',l)
+    assert_equal [97,3,100], [gl.find_by!(rol_contable:'banco_liquidacion_tarjeta').valor_debito.to_i,
+      gl.find_by!(rol_contable:'comision_liquidacion_tarjeta').valor_debito.to_i,
+      gl.find_by!(rol_contable:'cuenta_tarjeta_origen').valor_credito.to_i]
+    assert_equal @tarjeta,gl.find_by!(rol_contable:'cuenta_tarjeta_origen').cuenta_contable_auxiliar_id
+    assert_raises(Contabilidad::LiquidacionesTarjetas::Error) { liquidador.crear!(params.merge(request_key:SecureRandom.uuid),actor:@actor) }
+    rev={fecha_efectiva:'2026-12-10',motivo:'QA',evidencia:'QA',request_key:SecureRandom.uuid}
+    reversa=liquidador.revertir!(liquidacion_id:l.id,params:rev,actor:@actor)
+    assert_equal reversa.id,liquidador.revertir!(liquidacion_id:l.id,params:rev,actor:@actor).id
+  ensure
+    ENV['NOVAC_VENTA_CONTADO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA']=previous
   end
 
 end
