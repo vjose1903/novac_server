@@ -16,7 +16,7 @@ class PoliticaCosteoCompraControllerTest < ActionDispatch::IntegrationTest
       estado: true, password: 'Password123!')
     ConfiguracionSistema.find_or_create_by!(singleton_key: 'principal') { |cfg| cfg.firebase_empresa_id = 'qa'; cfg.has_contabilidad = true }
     ConfiguracionInventarioCosteo.find_or_initialize_by(singleton_key: 'principal').update!(
-      cargos_indirectos: 'capitalizar_prorrateados', base_prorrateo: 'asignacion_manual', revision: 1)
+      cargos_indirectos: 'capitalizar_prorrateados', base_prorrateo: 'asignacion_manual', itbis_recuperable: 'por_linea_explicita', revision: 1)
     path = '/cabecera_facturas/custom/politica_costeo_compra'
     get path, as: :json
     assert_response :unauthorized
@@ -33,7 +33,8 @@ class PoliticaCosteoCompraControllerTest < ActionDispatch::IntegrationTest
     rol.roles_permisos_acciones.create!(permiso_accion: PermisoAccion.find_or_create_by!(permiso: permiso, accion: accion))
     get path, headers: user.reload.create_new_auth_token, as: :json
     assert_response :success
-    assert_equal({ 'cargos_indirectos' => 'capitalizar_prorrateados', 'base_prorrateo' => 'asignacion_manual' },
+    assert_equal({ 'cargos_indirectos' => 'capitalizar_prorrateados', 'base_prorrateo' => 'asignacion_manual',
+      'itbis_recuperable' => 'por_linea_explicita' },
       response.parsed_body.fetch('data'))
 
     rol.roles_permisos_acciones.delete_all

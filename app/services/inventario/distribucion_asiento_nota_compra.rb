@@ -57,17 +57,15 @@ module Inventario
         bloquear!("Configure el rol histórico #{rol} para la nota.") unless @roles.key?(rol)
         next unless detalle.importe_itbis.to_d.positive?
 
-        politica = @factura.itbis_recuperable_compra_snapshot
-        unless ConfiguracionInventarioCosteo::ITBIS_RECUPERABLE.include?(politica)
-          bloquear!('La compra no conserva la política histórica del ITBIS.')
-        end
-        if politica == 'separar_credito_fiscal'
+        if tratamiento(detalle) == 'separar_credito_fiscal'
           fiscal = @fiscal_documento.any? ? @fiscal_documento : filas(origen, 'itbis_compras')
           exigir_rol!('itbis_compras', fiscal, 'debito')
           linea = @roles.fetch('itbis_compras', []).first
           unless linea && linea.ambito == (@fiscal_documento.any? ? 'documento' : 'detalle')
             bloquear!('Configure el ITBIS de la nota con el mismo alcance que el asiento de compra.')
           end
+        elsif filas(origen, 'itbis_compras').any?
+          bloquear!('El ITBIS histórico de esta línea contradice su tratamiento de compra.')
         end
       end
       true
@@ -93,7 +91,7 @@ module Inventario
       tasa = detalle.tasa_factura_snapshot.to_d
       base = detalle.importe_base.to_d
       base -= detalle.importe_descuento.to_d if filas(detalle.detalle_factura_id, 'descuento_compras').empty?
-      base += detalle.importe_itbis.to_d if @factura.itbis_recuperable_compra_snapshot == 'incluir_en_costo'
+      base += detalle.importe_itbis.to_d if tratamiento(detalle) == 'incluir_en_costo'
       importes.merge(valor_funcional: (base * tasa).round(6, BigDecimal::ROUND_HALF_UP))
     end
 
@@ -105,11 +103,20 @@ module Inventario
       return nil unless linea.rol_contable_semantico(@evento) == 'itbis_compras' && @fiscal_documento.any?
 
       @detalles.sum(0.to_d) do |detalle|
+        next 0.to_d unless detalle.importe_itbis.to_d.positive?
+        next 0.to_d unless tratamiento(detalle) == 'separar_credito_fiscal'
+
         (detalle.importe_itbis.to_d * detalle.tasa_factura_snapshot.to_d).round(6, BigDecimal::ROUND_HALF_UP)
       end
     end
 
     private
+
+    def tratamiento(detalle)
+      ItbisCompra.historico!(politica: @factura.itbis_recuperable_compra_snapshot, detalle: detalle.detalle_factura)
+    rescue ItbisCompra::Error => error
+      bloquear!(error.message)
+    end
 
     def validar_recepcion!
       @fiscal_documento = []

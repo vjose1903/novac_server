@@ -41,7 +41,7 @@ Todos los campos de política son nullable y sus valores se verifican con allowl
 
 | Campo | Valores | Dependencia |
 | --- | --- | --- |
-| `itbis_recuperable` | `separar_credito_fiscal`, `incluir_en_costo` | Solo se exige cuando una factura de compra inventariable contiene ITBIS positivo. El primero excluye el ITBIS del costo como crédito fiscal; el segundo lo suma al costo. Se aplica una política uniforme por factura; no se admite clasificar líneas mixtas. Si todas las líneas inventariables tienen ITBIS cero, este campo puede quedar sin configurar. |
+| `itbis_recuperable` | `separar_credito_fiscal`, `incluir_en_costo`, `por_linea_explicita` | Los dos primeros aplican a toda la compra. Con `por_linea_explicita`, cada detalle con ITBIS positivo requiere `itbis_tratamiento` (`separar_credito_fiscal` o `incluir_en_costo`); no hay selección automática. El servidor guarda `itbis_tratamiento_snapshot` y lo usa para WAC, cargos, asiento y notas. Las líneas sin ITBIS no requieren tratamiento. La elección corresponde al responsable fiscal. |
 | `cargos_indirectos` | `capitalizar_prorrateados`, `registrar_como_gasto` | Si capitaliza, necesita `base_prorrateo` |
 | `base_prorrateo` | `valor_compra`, `cantidad_base`, `asignacion_manual` | Se usa cuando los cargos se capitalizan |
 | `devoluciones_compra` | `revertir_costo_origen`, `promedio_vigente` | Ninguna |

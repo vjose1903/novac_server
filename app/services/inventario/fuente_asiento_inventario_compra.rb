@@ -53,6 +53,7 @@ module Inventario
         raise Error, "La línea de compra #{detalle.id} requiere exactamente un débito de inventario por artículo." unless lineas.one?
 
         linea = lineas.first
+        tratamiento_itbis = ItbisCompra.historico!(politica: factura.itbis_recuperable_compra_snapshot, detalle: detalle)
         valor_wac = BigDecimal(movimiento.valor_funcional.to_s)
         valor_gl = BigDecimal((linea.valor_debito || 0).to_s)
         unless linea.valor_credito.nil? && linea.entidad_type == 'Articulo' && linea.entidad_id == detalle.articulo_id &&
@@ -76,9 +77,9 @@ module Inventario
           divisa_codigo_snapshot: factura.divisa_codigo_snapshot,
           tasa_aplicada_snapshot: factura.tasa_aplicada,
           tasa_fecha_aplicada_snapshot: factura.tasa_fecha_aplicada,
-          itbis_recuperable_snapshot: detalle.itbis.to_d.positive? ? reglas_itbis.itbis_recuperable : nil,
+          itbis_recuperable_snapshot: tratamiento_itbis,
           itbis_moneda_factura_snapshot: detalle.itbis.to_d.positive? ? detalle.itbis : BigDecimal('0'),
-          itbis_incluido_en_costo_snapshot: detalle.itbis.to_d.positive? && reglas_itbis.itbis_recuperable == 'incluir_en_costo',
+          itbis_incluido_en_costo_snapshot: tratamiento_itbis == 'incluir_en_costo',
           configuracion_costeo_revision_snapshot: reglas_itbis.revision,
           valor_wac_snapshot: valor_wac,
           valor_funcional_contable_snapshot: valor_gl,
@@ -89,10 +90,12 @@ module Inventario
           request_key: "compra-inventario-fuente:#{movimiento.id}",
           request_fingerprint: Digest::SHA256.hexdigest([
             factura.id, detalle.id, movimiento.id, linea.id, posting.id, valor_wac.to_s('F'), valor_gl.to_s('F'),
-            reglas_itbis.revision, reglas_itbis.itbis_recuperable, detalle.itbis.to_d.to_s('F')
+            reglas_itbis.revision, tratamiento_itbis, detalle.itbis.to_d.to_s('F')
           ].join(':'))
         )
       end
+    rescue ItbisCompra::Error => error
+      raise Error, error.message
     rescue ActiveRecord::RecordInvalid => error
       raise Error, error.record.errors.full_messages.to_sentence
     end

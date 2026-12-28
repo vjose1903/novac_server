@@ -280,7 +280,7 @@ module Contabilidad
               crear_linea_propuesta(linea, monto, contexto_linea, origen_type, origen_id, evento_key)
             end.compact
           else
-            importe_documento = distribucion_nota_compra&.importe_documento(linea)
+            importe_documento = distribucion_compra&.importe_documento(linea) || distribucion_nota_compra&.importe_documento(linea)
             importes_linea = importe_documento.nil? ? importes : { itbis: importe_documento }
             monto = resolver_importe!(linea, importes_linea, nil, conversion_factor)
             next [] if omitir_linea?(linea, monto)

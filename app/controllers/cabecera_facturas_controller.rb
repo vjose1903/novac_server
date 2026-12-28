@@ -28,7 +28,8 @@ class CabeceraFacturasController < ApplicationController
       return render json: { data: nil, msg: ['No tiene permiso para consultar la política de compra.'] }, status: :forbidden unless autorizado
 
       politica = ConfiguracionInventarioCosteo.find_by(singleton_key: 'principal')
-      return render json: { data: { cargos_indirectos: politica&.cargos_indirectos, base_prorrateo: politica&.base_prorrateo }, msg: [] }
+      return render json: { data: { cargos_indirectos: politica&.cargos_indirectos, base_prorrateo: politica&.base_prorrateo,
+        itbis_recuperable: politica&.itbis_recuperable }, msg: [] }
     when 'get_group'
       resultado = CabeceraFactura.get_group_facturas_by_id(params)
     when 'get_documentos'

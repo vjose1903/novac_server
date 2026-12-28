@@ -248,6 +248,11 @@ class CabeceraFactura < ApplicationRecord
   end
 
   def proteger_snapshot_cargos_indirectos(destruyendo = false)
+    if itbis_recuperable_compra_snapshot_in_database == Inventario::ItbisCompra::POR_LINEA &&
+        (destruyendo || will_save_change_to_itbis_recuperable_compra_snapshot?)
+      errors.add(:base, 'La política histórica de ITBIS por línea no se puede modificar ni eliminar.')
+      throw(:abort)
+    end
     return unless cargo_indirecto_total_divisa_in_database.present?
 
     campos = %w[cargos_indirectos_politica_snapshot base_prorrateo_snapshot itbis_recuperable_compra_snapshot cargo_indirecto_total_divisa]
@@ -629,7 +634,8 @@ class CabeceraFactura < ApplicationRecord
           cargo_indirecto_total_divisa: reparto[:total])
         detalles = detalles.map.with_index do |detalle, index|
           detalle.merge(es_cargo_indirecto: reparto[:cargos][index],
-            cargo_indirecto_asignado_divisa: reparto[:asignaciones][index])
+            cargo_indirecto_asignado_divisa: reparto[:asignaciones][index],
+            itbis_tratamiento_snapshot: reparto[:tratamientos_itbis][index])
         end
         params = params.merge(detalle_facturas: detalles)
       rescue Inventario::ProrrateoCargosCompra::Error => error
@@ -2205,6 +2211,13 @@ class CabeceraFactura < ApplicationRecord
             Response.new,
             'La compra ya tiene movimientos valorizados y no se puede editar. Anule y vuelva a registrar la factura cuando exista un flujo seguro de reversa y reproceso.'
           )
+        end
+        if factura_original&.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase
+          configuracion = Inventario::CompraValorizada.bloquear_configuracion_para_transaccion!
+          if factura_original.itbis_recuperable_compra_snapshot == Inventario::ItbisCompra::POR_LINEA ||
+              configuracion&.itbis_recuperable == Inventario::ItbisCompra::POR_LINEA
+            return set_error_response(res, 'Una compra con tratamiento de ITBIS por línea no se puede editar; registre una nota o reversa autorizada.')
+          end
         end
         snapshot_divisa, error_divisa = snapshot_divisa_compra(params, factura_original)
         return set_error_response(Response.new, error_divisa) if error_divisa

@@ -1,7 +1,7 @@
 class ConfiguracionInventarioCosteo < ApplicationRecord
   self.table_name = 'configuraciones_inventario_costeo'
 
-  ITBIS_RECUPERABLE = %w[separar_credito_fiscal incluir_en_costo].freeze
+  ITBIS_RECUPERABLE = %w[separar_credito_fiscal incluir_en_costo por_linea_explicita].freeze
   CARGOS_INDIRECTOS = %w[capitalizar_prorrateados registrar_como_gasto].freeze
   BASES_PRORRATEO = %w[valor_compra cantidad_base asignacion_manual].freeze
   DEVOLUCIONES_COMPRA = %w[revertir_costo_origen promedio_vigente].freeze

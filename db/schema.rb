@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_260000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_270000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1795,6 +1795,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_260000) do
   end
 
   create_table "detalle_facturas", force: :cascade do |t|
+    t.string "itbis_tratamiento_snapshot"
     t.bigint "cabecera_factura_id"
     t.bigint "articulo_id"
     t.string "unidad"
@@ -1828,6 +1829,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_260000) do
     t.index ["cabecera_factura_id"], name: "index_detalle_facturas_on_cabecera_factura_id"
     t.check_constraint "(total_divisa_decimal IS NULL OR total_divisa_decimal >= 0::numeric) AND (total_funcional_decimal IS NULL OR total_funcional_decimal >= 0::numeric)", name: "detalle_factura_snapshot_fx_consistente"
     t.check_constraint "cargo_indirecto_asignado_divisa IS NULL OR cargo_indirecto_asignado_divisa >= 0::numeric", name: "detalle_cargo_indirecto_no_negativo"
+    t.check_constraint "itbis_tratamiento_snapshot IS NULL OR (itbis_tratamiento_snapshot::text = ANY (ARRAY['separar_credito_fiscal'::character varying::text, 'incluir_en_costo'::character varying::text]))", name: "detalle_factura_itbis_tratamiento_valido"
   end
 
   create_table "detalle_recibos", force: :cascade do |t|

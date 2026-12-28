@@ -82,7 +82,10 @@ module Inventario
 
       importe_neto = (costo_comercial * cantidad_comercial) - descuento
       raise Error, 'El descuento de la línea de compra no puede superar su costo bruto.' unless importe_neto.positive?
-      importe_neto += itbis if configuracion.itbis_recuperable == 'incluir_en_costo'
+      if itbis.positive?
+        tratamiento = ItbisCompra.historico!(politica: factura.itbis_recuperable_compra_snapshot, detalle: detalle)
+        importe_neto += itbis if tratamiento == 'incluir_en_costo'
+      end
       cargo = decimal!(detalle.cargo_indirecto_asignado_divisa || 0, 'La asignación del cargo no es válida.')
       if cargo.negative? || (cargo.positive? && factura.cargos_indirectos_politica_snapshot != 'capitalizar_prorrateados')
         raise Error, 'La asignación de cargos no coincide con la política histórica de la compra.'
@@ -120,7 +123,7 @@ module Inventario
         actor: factura.user,
         request_key: request_key
       )
-    rescue LedgerValorizado::Error => error
+    rescue LedgerValorizado::Error, ItbisCompra::Error => error
       raise Error, error.message
     end
 

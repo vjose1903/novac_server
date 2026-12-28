@@ -23,6 +23,7 @@ module Inventario
       if impuestos.any? && !ConfiguracionInventarioCosteo::ITBIS_RECUPERABLE.include?(@politica_itbis)
         bloquear!('La compra no conserva la política histórica de ITBIS.')
       end
+      impuestos.each { |d| tratamiento(d) }
       if cargos.any? && !ConfiguracionInventarioCosteo::CARGOS_INDIRECTOS.include?(@politica_cargos)
         bloquear!('La compra no conserva la política histórica de cargos indirectos.')
       end
@@ -49,11 +50,14 @@ module Inventario
       if compras.first&.importe_key == 'base_bruta' && servicios_contables.any? { |d| d.descuento_valor.to_d.positive? } && descuentos.empty?
         bloquear!('La base bruta de servicios requiere el rol descuento_compras para sus descuentos.')
       end
-      if @politica_itbis == 'incluir_en_costo' && impuestos.any? && compras.first &&
+      if servicios_contables.any? { |d| d.itbis.to_d.positive? && tratamiento(d) == 'incluir_en_costo' } && compras.first &&
           !%w[base_neta base_bruta].include?(compras.first.importe_key)
         bloquear!('El costo del servicio debe incorporar su ITBIS no recuperable.')
       end
-      if impuestos.any? && @politica_itbis == 'separar_credito_fiscal'
+      if @politica_itbis == ItbisCompra::POR_LINEA && compras.any? && compras.first.ambito != 'detalle'
+        bloquear!('El tratamiento de ITBIS por línea requiere el rol compras por detalle.')
+      end
+      if impuestos.any? { |d| tratamiento(d) == 'separar_credito_fiscal' }
         impuestos_lineas = @roles.fetch('itbis_compras', [])
         bloquear!('El ITBIS recuperable requiere un único rol itbis_compras explícito.') unless impuestos_lineas.one?
       end
@@ -69,7 +73,7 @@ module Inventario
       when 'compras', 'descuento_compras'
         !inventariable?(detalle) && !capitaliza_cargo?(detalle)
       when 'itbis_compras'
-        @politica_itbis == 'separar_credito_fiscal'
+        detalle.itbis.to_d.positive? && tratamiento(detalle) == 'separar_credito_fiscal'
       else
         true
       end
@@ -81,15 +85,33 @@ module Inventario
       # La base comercial neta/bruta excluye ITBIS; para un servicio no
       # recuperable el impuesto forma parte del gasto de esa misma línea.
       valores = (importes || {}).merge(descuento_valor: detalle.descuento_valor || 0)
-      valores[:itbis] = 0 if @politica_itbis == 'incluir_en_costo'
+      if detalle.itbis.to_d.positive? && tratamiento(detalle) == 'incluir_en_costo'
+        valores.merge!(total: detalle.total.to_d, itbis: 0)
+      end
       valores
     end
 
     def omitir_documento?(linea)
-      linea.rol_contable_semantico(@evento) == 'itbis_compras' && @politica_itbis == 'incluir_en_costo'
+      linea.rol_contable_semantico(@evento) == 'itbis_compras' && impuestos_recuperables.empty?
+    end
+
+    def importe_documento(linea)
+      return nil unless linea.ambito == 'documento' && linea.rol_contable_semantico(@evento) == 'itbis_compras'
+
+      impuestos_recuperables.sum(0.to_d) { |d| d.itbis.to_d }
     end
 
     private
+
+    def tratamiento(detalle)
+      ItbisCompra.historico!(politica: @politica_itbis, detalle: detalle)
+    rescue ItbisCompra::Error => error
+      bloquear!(error.message)
+    end
+
+    def impuestos_recuperables
+      @detalles.select { |d| d.itbis.to_d.positive? && tratamiento(d) == 'separar_credito_fiscal' }
+    end
 
     def inventariable?(detalle)
       MovimientoFisico.inventariable?(detalle.articulo)

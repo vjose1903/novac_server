@@ -58,6 +58,49 @@ class CompraMixtaCargosIndirectosTest < ActiveSupport::TestCase
   end
 
   [false, true].each do |fx|
+    test "ITBIS explícito por línea en compra #{fx ? 'FX' : 'local'} y su nota conserva el costo" do
+      preparar_compra
+      @costeo.update_columns(itbis_recuperable: 'por_linea_explicita')
+      divisa = fx ? preparar_compra_fx : @local
+      preparar_plantilla_nc(fx: fx, cargo: true)
+      filas = lineas_compra(nil)
+      tratamientos = %w[incluir_en_costo separar_credito_fiscal incluir_en_costo incluir_en_costo]
+      filas.each_with_index { |fila, i| fila[:itbis_tratamiento] = tratamientos[i] }
+      factura = registrar_compra_divisa(filas, divisa)
+      detalles = factura.detalle_facturas.order(:id).to_a
+      assert_equal tratamientos, detalles.map(&:itbis_tratamiento_snapshot)
+      assert_not detalles.first.update(itbis_tratamiento_snapshot: 'separar_credito_fiscal')
+      tasa = fx ? 58.to_d : 1.to_d
+      assert_equal [30.68.to_d * tasa, 27.08.to_d * tasa], @bienes.map { |art| SaldoInventarioValorizado.find_by!(articulo_id: art.id).valor_funcional }
+      evento = fx ? 'factura_compra_credito_extranjera' : 'factura_compra'
+      gl = qa_gl(evento, factura)
+      assert_equal 3.6.to_d * tasa, gl.where(rol_contable: 'itbis_compras').sum(:valor_debito_decimal)
+      assert_equal 31.86.to_d * tasa, gl.where(rol_contable: %w[compras descuento_compras]).sum(:valor_debito_decimal) -
+        gl.where(rol_contable: %w[compras descuento_compras]).sum(:valor_credito_decimal)
+      assert_equal gl.sum(:valor_debito_decimal), gl.sum(:valor_credito_decimal)
+      nota = capturar_nc(factura, detalles.first, '3.54')
+      asiento = procesar_nc(nota, fx)
+      assert_equal asiento.id, procesar_nc(nota.reload, fx).id
+      assert_equal 0, asiento.detalles_asientos_contables.where(rol_contable: 'itbis_compras').sum(:valor_credito_decimal)
+      assert_equal asiento.detalles_asientos_contables.sum(:valor_debito_decimal), asiento.detalles_asientos_contables.sum(:valor_credito_decimal)
+      revertir_nc(nota, fx, { request_key: SecureRandom.uuid, fecha_efectiva: Date.current.to_s, motivo: 'QA ITBIS por línea' })
+      assert_equal 30.68.to_d * tasa, SaldoInventarioValorizado.find_by!(articulo_id: @bienes.first.id).valor_funcional
+    end
+  end
+
+  test 'ITBIS por línea exige elección válida y la política uniforme rechaza contradicciones' do
+    resolver = Inventario::ItbisCompra
+    assert_raises(Inventario::ItbisCompra::Error) do
+      resolver.resolver_entrada!(politica: 'por_linea_explicita', itbis: 1.to_d, seleccion: nil, requerido: true, numero: 1)
+    end
+    assert_raises(Inventario::ItbisCompra::Error) do
+      resolver.resolver_entrada!(politica: 'separar_credito_fiscal', itbis: 1.to_d, seleccion: 'incluir_en_costo', requerido: true, numero: 1)
+    end
+    assert_equal 'incluir_en_costo', resolver.resolver_entrada!(politica: 'incluir_en_costo', itbis: 1.to_d, seleccion: nil, requerido: true, numero: 1)
+    assert_nil resolver.resolver_entrada!(politica: 'por_linea_explicita', itbis: 0.to_d, seleccion: nil, requerido: true, numero: 1)
+  end
+
+  [false, true].each do |fx|
     [3, 1, 0].each do |recuperado|
       test "NC #{fx ? 'FX' : 'local'} devuelve cargo histórico con recuperación #{recuperado}" do
         preparar_compra

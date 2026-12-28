@@ -8,6 +8,8 @@ class DetalleFactura < ApplicationRecord
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_distribucion_cargos
   before_destroy -> { proteger_distribucion_cargos(true) }
+  before_update :proteger_itbis_mixto
+  before_destroy -> { proteger_itbis_mixto(true) }
   before_create :proteger_reemplazo_fiscal
   before_create :proteger_conversion_informativa
   before_update :proteger_conversion_informativa
@@ -68,11 +70,20 @@ class DetalleFactura < ApplicationRecord
   end
 
   def proteger_distribucion_cargos(destruyendo = false)
-    campos = %w[es_cargo_indirecto cargo_indirecto_asignado_divisa]
+    campos = %w[es_cargo_indirecto cargo_indirecto_asignado_divisa itbis_tratamiento_snapshot]
     return unless destruyendo || campos.any? { |campo| will_save_change_to_attribute?(campo) }
-    return unless cabecera_factura&.cargo_indirecto_total_divisa.present?
+    return unless cabecera_factura&.cargo_indirecto_total_divisa.present? || itbis_tratamiento_snapshot_in_database.present?
 
     errors.add(:base, 'La distribución histórica de cargos de compra es inmutable.')
+    throw(:abort)
+  end
+
+  def proteger_itbis_mixto(destruyendo = false)
+    return unless cabecera_factura&.itbis_recuperable_compra_snapshot == Inventario::ItbisCompra::POR_LINEA
+    campos = %w[articulo_id cantidad cantidad_en_unidades costo total descuento_valor itbis itbis_tratamiento_snapshot]
+    return unless destruyendo || campos.any? { |campo| will_save_change_to_attribute?(campo) }
+
+    errors.add(:base, 'El tratamiento histórico de ITBIS por línea es inmutable; registre una nota o reversa autorizada.')
     throw(:abort)
   end
 
@@ -128,6 +139,9 @@ class DetalleFactura < ApplicationRecord
       params[:cantidad_en_unidades] || params['cantidad_en_unidades']
     end
     detalle_factura.itbis                     = params[:itbis]
+    if padre['tipo'].to_s.downcase == TiposFacturasDescripcion.compra.downcase
+      detalle_factura.itbis_tratamiento_snapshot = params[:itbis_tratamiento_snapshot] || params['itbis_tratamiento_snapshot']
+    end
     detalle_factura.precio                    = params[:precio]
     detalle_factura.costo                     = params[:costo]
     detalle_factura.retirado                  = params[:retirado]

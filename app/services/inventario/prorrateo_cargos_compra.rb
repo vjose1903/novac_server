@@ -21,10 +21,10 @@ module Inventario
         raise Error, 'Un cargo indirecto debe registrarse como un servicio, no como inventario.' if cargo && inventariable
         { detalle: d, cargo: cargo, inventariable: inventariable }
       end
-      tiene_itbis = filas.any? { |d| decimal(valor(d, :itbis), 'ITBIS', cero: true).positive? }
       politica_itbis = configuracion&.itbis_recuperable
-      if tiene_itbis && (contabilidad || datos.any? { |d| d[:cargo] }) && !ConfiguracionInventarioCosteo::ITBIS_RECUPERABLE.include?(politica_itbis)
-        raise Error, 'Configure el tratamiento del ITBIS de compra antes de contabilizar.'
+      tratamientos = filas.map.with_index do |d, i|
+        ItbisCompra.resolver_entrada!(politica: politica_itbis, itbis: decimal(valor(d, :itbis), 'ITBIS', cero: true),
+          seleccion: valor(d, :itbis_tratamiento), requerido: contabilidad || datos.any? { |fila| fila[:cargo] }, numero: i + 1)
       end
 
       cargos = datos.select { |d| d[:cargo] }
@@ -33,10 +33,11 @@ module Inventario
         raise Error, 'Seleccione el tratamiento de los cargos indirectos de compra.'
       end
       base = politica == 'capitalizar_prorrateados' ? configuracion&.base_prorrateo : nil
-      total = cargos.sum do |d|
+      total = datos.each_with_index.sum do |d, i|
+        next 0 unless d[:cargo]
         neto = decimal(valor(d[:detalle], :total), 'Total de cargo') - decimal(valor(d[:detalle], :itbis), 'ITBIS de cargo', cero: true)
         raise Error, 'El cargo indirecto debe tener un importe neto positivo.' unless neto.positive?
-        neto + (politica == 'capitalizar_prorrateados' && politica_itbis == 'incluir_en_costo' ? decimal(valor(d[:detalle], :itbis), 'ITBIS de cargo', cero: true) : 0)
+        neto + (politica == 'capitalizar_prorrateados' && tratamientos[i] == 'incluir_en_costo' ? decimal(valor(d[:detalle], :itbis), 'ITBIS de cargo', cero: true) : 0)
       end
       asignaciones = Array.new(filas.length)
       if cargos.any? && politica == 'capitalizar_prorrateados'
@@ -66,8 +67,8 @@ module Inventario
         end
       end
       { politica: politica, base: base, itbis: politica_itbis, total: cargos.any? ? total : nil,
-        asignaciones: asignaciones, cargos: datos.map { |d| d[:cargo] } }
-    rescue CompraValorizada::Error => error
+        asignaciones: asignaciones, cargos: datos.map { |d| d[:cargo] }, tratamientos_itbis: tratamientos }
+    rescue CompraValorizada::Error, ItbisCompra::Error => error
       raise Error, error.message
     end
 

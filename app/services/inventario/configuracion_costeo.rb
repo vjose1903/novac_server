@@ -7,7 +7,8 @@ module Inventario
     OPCIONES = {
       itbis_recuperable: [
         { value: 'separar_credito_fiscal', label: 'Separar el ITBIS realmente recuperable como crédito fiscal', example: 'El ITBIS que la empresa puede recuperar se registra por separado y no aumenta el costo del artículo.' },
-        { value: 'incluir_en_costo', label: 'Tratar el ITBIS de compra como no recuperable e incluirlo en el costo', example: 'Si el ITBIS no se puede recuperar, se suma al costo del inventario y al costo promedio del artículo.' }
+        { value: 'incluir_en_costo', label: 'Tratar el ITBIS de compra como no recuperable e incluirlo en el costo', example: 'Si el ITBIS no se puede recuperar, se suma al costo del inventario y al costo promedio del artículo.' },
+        { value: 'por_linea_explicita', label: 'Seleccionar el tratamiento por línea de compra', example: 'Una línea puede separar el ITBIS recuperable y otra incluirlo en su costo. El responsable elige el tratamiento de cada línea gravada.' }
       ],
       cargos_indirectos: [
         { value: 'capitalizar_prorrateados', label: 'Capitalizar y prorratear entre artículos', example: 'Los fletes y cargos de una factura se distribuyen entre los artículos comprados.' },
@@ -250,7 +251,7 @@ module Inventario
         compras_nuevas_valorizadas: true,
         correccion_y_reproceso_compras_habilitados: false,
         cargos_indirectos_prorrateados_habilitados: true,
-        itbis_mixto_por_linea_habilitado: false,
+        itbis_mixto_por_linea_habilitado: true,
         devoluciones_venta: true,
         existencia_inicial_articulo: true,
         compra_inicial_articulo_habilitada: compra_inicial_habilitada,

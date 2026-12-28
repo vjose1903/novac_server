@@ -6,6 +6,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   attribute :total,                                      if: Proc.new { self.get_param('all') || self.get_param('total') }
   attribute :descuento_valor,                            if: Proc.new { self.get_param('all') || self.get_param('descuento_valor') }
   attribute :itbis,                                      if: Proc.new { self.get_param('all') || self.get_param('itbis') }
+  attribute :itbis_tratamiento_snapshot,                if: Proc.new { self.get_param('all') || self.get_param('itbis_tratamiento_snapshot') }
   attribute :cantidad,                                   if: Proc.new { self.get_param('all') || self.get_param('cantidad') }
   attribute :cantidad_en_unidades,                       if: Proc.new { self.get_param('all') || self.get_param('cantidad_en_unidades') }
   attribute :total_divisa_decimal,                       if: Proc.new { self.get_param('all') || self.get_param('total_divisa_decimal') }
@@ -44,6 +45,10 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   # persistencia use NUMERIC para comparar cantidades sin aritmética binaria.
   def cantidad_en_unidades
     object.cantidad_en_unidades&.to_f
+  end
+
+  def itbis_tratamiento_snapshot
+    object.itbis_tratamiento_snapshot
   end
 
   def retirado
@@ -222,6 +227,7 @@ class DetalleFacturaSerializer < ActiveModel::Serializer
   end
 
   def self.show_field?(field, params)
+    return params[:all] || params[field] if field == :itbis_tratamiento_snapshot
     return params[:all] || params[field] if field == :recepcion_compra_detalle_id
     return params[:all] || params[field] || params[:calcular_itbis] if field == :calcular_itbis_snapshot
 
