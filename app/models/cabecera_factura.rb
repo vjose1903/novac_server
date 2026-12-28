@@ -428,6 +428,10 @@ class CabeceraFactura < ApplicationRecord
   def self.create_factura(params, is_save = false, encolar_fallo: true, solicitud_reproceso: nil)
     res = Response.new
     if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
+        (obtener_parametro(params, :pre_factura).present? || obtener_parametro(params, :cotizacion).present?)
+      return set_error_response(res, 'La conversión de prefactura o cotización requiere una política contable aprobada para el documento de origen; no se modificó su saldo.')
+    end
+    if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
         obtener_parametro(params, :serie).to_s == SerieFactura.electronica.to_s
       begin
         Contabilidad::ReconocimientoVentaElectronica.validar_solicitud!(params)

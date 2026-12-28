@@ -41,14 +41,30 @@ class GuardDocumentosElectronicosContablesTest < ActiveSupport::TestCase
     end
   end
 
+  test 'conversiones vinculadas contables se bloquean antes de reservar o modificar origen' do
+    con_contabilidad(true) do
+      Inventario::Idempotency.stub(:key_from, ->(*) { flunk 'No debe reservar la conversión' }) do
+        %i[pre_factura cotizacion].each do |origen|
+          resultado = CabeceraFactura.create_factura({ tipo: 'venta', serie: 'normal', origen => 123 })
+          refute resultado.status_valid
+          assert_match(/política contable aprobada/, resultado.get_msgs.join(' '))
+        end
+      end
+    end
+  end
+
   test 'nota electrónica local contable se bloquea antes de reservar una clave' do
     con_contabilidad(true) do
       tipos_notas do
         PartidaCuentaCobrarDivisa.stub(:exists?, false) do
-          Inventario::Idempotency.stub(:key_from, ->(*) { flunk 'No debe reservar la nota' }) do
-            resultado = Nota.create_nota(tipo_factura_id: 2, serie: 'electronica', facturas_aplicadas: [{ cabecera_factura_id: 15 }])
-            refute resultado.status_valid
-            assert_match(/no se reservó secuencia/, resultado.get_msgs.join(' '))
+          Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.stub(:habilitada?, false) do
+            Nota.stub(:get_current_user, { id: 1 }) do
+              Inventario::Idempotency.stub(:store_request!, ->(*) { flunk 'No debe reservar la nota' }) do
+                resultado = Nota.create_nota(idempotency_key: 'qa-guard', tipo_factura_id: 2, serie: 'electronica', facturas_aplicadas: [{ cabecera_factura_id: 15 }])
+                refute resultado.status_valid
+                assert_match(/no se reservó secuencia/, resultado.get_msgs.join(' '))
+              end
+            end
           end
         end
       end
