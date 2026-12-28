@@ -3,14 +3,14 @@ module Inventario
     class Error < StandardError; end
     class Conflicto < Error; end
 
-    CAMPOS = %i[vigente_desde motivo fuente sin_fuente cuenta_transitoria_id cuenta_costo_ventas_id diferencias reversas cierre].freeze
+    CAMPOS = %i[vigente_desde motivo tratamiento_transitoria fuente sin_fuente cuenta_transitoria_id cuenta_costo_ventas_id diferencias reversas cierre].freeze
     LOCK_KEY = 'inventario-politica-ultimo-costo'.freeze
 
     def mostrar
       historial = PoliticaUltimoCosto.order(version: :desc).map { |politica| serializar(politica) }
       {
         actual: historial.first, historial: historial, opciones: PoliticaUltimoCosto::OPCIONES,
-        cuentas_transitorias: cuentas(1), cuentas_costo_ventas: cuentas(5),
+        cuentas_transitorias: cuentas(2), cuentas_costo_ventas: cuentas(5),
         capacidad_operativa: false
       }
     end
@@ -54,7 +54,7 @@ module Inventario
     end
 
     def cuentas(grupo)
-      CuentaContable.where(estado: true, tipo: (grupo == 1 ? 'R' : 'N'), is_control: false, origen: 'D')
+      CuentaContable.where(estado: true, tipo: (grupo == 2 ? 'R' : 'N'), is_control: false, origen: (grupo == 2 ? 'C' : 'D'))
         .includes(:cuenta_control, :grupo_cuenta).order(:codigo).filter_map do |cuenta|
           next unless PoliticaUltimoCosto.cuenta_elegible?(cuenta, grupo)
           { id: cuenta.id, codigo: cuenta.codigo, descripcion: cuenta.descripcion, label: cuenta.label }

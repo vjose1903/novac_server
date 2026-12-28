@@ -6,11 +6,11 @@ class ConfiguracionUltimoCostoTest < ActiveSupport::TestCase
     @actor = User.create!(usuario: "ultimo#{SecureRandom.hex(5)}", email: "#{SecureRandom.hex(8)}@example.test",
       password: 'synthetic-password-123', nombre: "QA #{SecureRandom.hex(5)}", apellido: 'Prueba',
       telefono: '8090000000', sexo: 'M', fecha_nacimiento: Date.new(1990, 1, 1), estado: true)
-    @transito = cuenta(1)
+    @transito = cuenta(2)
     @costo = cuenta(5)
     @servicio = Inventario::ConfiguracionUltimoCosto.new
     @datos = { expected_version: 0, vigente_desde: Date.current.iso8601, motivo: 'Decisión del contador de prueba',
-      fuente: 'ultima_entrada_wac_verificable', sin_fuente: 'bloquear', cuenta_transitoria_id: @transito.id,
+      tratamiento_transitoria: 'pasivo_acreedor', fuente: 'ultima_entrada_wac_verificable', sin_fuente: 'bloquear', cuenta_transitoria_id: @transito.id,
       cuenta_costo_ventas_id: @costo.id, diferencias: 'ajustar_costo_ventas',
       reversas: 'revertir_importes_historicos', cierre: 'bloquear_con_pendientes' }
   end
@@ -46,11 +46,12 @@ class ConfiguracionUltimoCostoTest < ActiveSupport::TestCase
   private
 
   def cuenta(grupo)
-    tipo = grupo == 1 ? 'R' : 'N'
-    g = GrupoCuenta.create!(descripcion: "Grupo #{grupo} #{SecureRandom.hex(4)}", grupo: grupo, tipo: tipo, origen: 'D', estado: true)
+    tipo = grupo == 2 ? 'R' : 'N'
+    origen = grupo == 2 ? 'C' : 'D'
+    g = GrupoCuenta.create!(descripcion: "Grupo #{grupo} #{SecureRandom.hex(4)}", grupo: grupo, tipo: tipo, origen: origen, estado: true)
     control = CuentaContable.create!(grupo_cuenta: g, descripcion: "Control #{SecureRandom.hex(4)}",
-      codigo: SecureRandom.hex(4), nivel: 1, tipo: tipo, origen: 'D', is_control: true, estado: true)
+      codigo: SecureRandom.hex(4), nivel: 1, tipo: tipo, origen: origen, is_control: true, estado: true)
     CuentaContable.create!(grupo_cuenta: g, cuenta_control: control, descripcion: "Auxiliar #{SecureRandom.hex(4)}",
-      codigo: SecureRandom.hex(4), nivel: 2, tipo: tipo, origen: 'D', is_control: false, estado: true)
+      codigo: SecureRandom.hex(4), nivel: 2, tipo: tipo, origen: origen, is_control: false, estado: true)
   end
 end

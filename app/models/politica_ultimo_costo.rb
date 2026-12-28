@@ -2,6 +2,9 @@ class PoliticaUltimoCosto < ApplicationRecord
   self.table_name = 'politicas_ultimo_costo'
 
   OPCIONES = {
+    tratamiento_transitoria: [
+      { value: 'pasivo_acreedor', label: 'Pasivo transitorio acreedor', example: 'La salida provisional debita COGS y acredita el pasivo transitorio; la recepción debita el pasivo y compensa la diferencia contra COGS.' }
+    ],
     fuente: [
       { value: 'ultima_entrada_wac_verificable', label: 'Última entrada WAC verificable', example: 'Usar el costo funcional de la última entrada valorizada válida del artículo anterior a la salida, con su referencia y fecha.' }
     ],
@@ -36,7 +39,7 @@ class PoliticaUltimoCosto < ApplicationRecord
 
   def self.cuenta_elegible?(cuenta, grupo)
     control = cuenta&.cuenta_control
-    cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == (grupo == 1 ? 'R' : 'N') && cuenta.origen == 'D' &&
+    cuenta&.estado? && cuenta.is_control == false && cuenta.tipo == (grupo == 2 ? 'R' : 'N') && cuenta.origen == (grupo == 2 ? 'C' : 'D') &&
       cuenta.grupo_cuenta&.estado? && cuenta.grupo_cuenta.grupo.to_i == grupo &&
       control&.estado? && control.is_control && control.grupo_cuenta_id == cuenta.grupo_cuenta_id &&
       control.tipo == cuenta.tipo && control.origen == cuenta.origen &&
@@ -46,10 +49,10 @@ class PoliticaUltimoCosto < ApplicationRecord
   private
 
   def cuentas_elegibles
-    { cuenta_transitoria: 1, cuenta_costo_ventas: 5 }.each do |campo, grupo|
+    { cuenta_transitoria: 2, cuenta_costo_ventas: 5 }.each do |campo, grupo|
       cuenta = public_send(campo)
       next if cuenta.nil?
-      errors.add(campo, "debe ser una cuenta auxiliar activa no bancaria de origen débito del grupo #{grupo}.") unless self.class.cuenta_elegible?(cuenta, grupo)
+      errors.add(campo, "debe ser una cuenta auxiliar activa no bancaria del grupo #{grupo} y origen correspondiente.") unless self.class.cuenta_elegible?(cuenta, grupo)
     end
   end
 
