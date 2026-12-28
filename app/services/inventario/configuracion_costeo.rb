@@ -28,7 +28,7 @@ module Inventario
         { value: 'promedio_vigente', label: 'Usar el promedio vigente', example: 'Si al devolver 2 unidades el promedio actual es 120, la devolución repone inventario por 240, aunque la venta original tuviera otro costo.' }
       ],
       compras_retroactivas: [
-        { value: 'bloquear_si_hay_movimientos_posteriores', label: 'Bloquear si hay movimientos posteriores', example: 'Una compra con fecha anterior se rechaza si ya hay salidas después de esa fecha.' },
+      { value: 'bloquear_si_hay_movimientos_posteriores', label: 'Bloquear si hay movimientos posteriores', example: 'Una compra con fecha anterior se rechaza si ya hay movimientos valorizados posteriores. El mensaje identifica el último movimiento.' },
         { value: 'reprocesar_ledger', label: 'Reprocesar el ledger desde la fecha afectada · pendiente', example: 'Requiere recalcular los costos posteriores y emitir correcciones compensatorias; todavía no está habilitado.', disabled: true },
         { value: 'ajuste_periodo_abierto', label: 'Registrar ajuste en el período abierto · pendiente', example: 'Requiere calcular y aprobar la diferencia en el primer período abierto; todavía no está habilitado.', disabled: true }
       ],
@@ -238,6 +238,9 @@ module Inventario
       compra_inicial_habilitada = configuracion&.existencia_inicial_articulo == 'compra_inicial'
       {
         costeo_compras_habilitado: false,
+        compras_retroactivas_bloqueadas: configuracion&.compras_retroactivas == 'bloquear_si_hay_movimientos_posteriores',
+        ajuste_periodo_abierto_habilitado: false,
+        reproceso_ledger_habilitado: false,
         costo_ventas_factura_normal_habilitado: true,
         costo_ventas_factura_adelantada_al_facturar_habilitado: true,
         costo_ventas_factura_adelantada_al_conducir_habilitado: self.class.costo_ventas_factura_adelantada_al_conducir_habilitado?,

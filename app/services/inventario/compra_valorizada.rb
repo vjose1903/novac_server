@@ -9,6 +9,9 @@ module Inventario
       unless configuracion&.configurada?
         raise Error, 'No se puede valorizar la compra: complete la configuración de costeo de inventario antes de registrar facturas de compra.'
       end
+      unless configuracion.compras_retroactivas == 'bloquear_si_hay_movimientos_posteriores'
+        raise Error, 'La política de compras retroactivas guardada no tiene un motor operativo habilitado. Seleccione bloquear movimientos posteriores antes de valorizar compras.'
+      end
 
       if requiere_itbis && configuracion.itbis_recuperable.blank?
         raise Error, 'La factura contiene ITBIS en una línea inventariable. Configure si ese ITBIS se separa como crédito fiscal o se incluye en el costo.'

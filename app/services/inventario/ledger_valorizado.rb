@@ -116,7 +116,7 @@ module Inventario
 
         ultimo = MovimientoInventarioValorizado.where(articulo_id: articulo.id).order(fecha_efectiva: :desc, id: :desc).first
         if ultimo && fecha < ultimo.fecha_efectiva
-          raise Error, 'No se permiten movimientos valorizados retroactivos; primero debe definirse una política de reproceso.'
+          raise Error, "No se permite el movimiento retroactivo del artículo ##{articulo.id}: el movimiento valorizado ##{ultimo.id} tiene fecha #{ultimo.fecha_efectiva}. Use una corrección autorizada en un período abierto."
         end
 
         if direccion == 'salida' && (saldo.nil? || cantidad > saldo.cantidad_base.to_d)

@@ -317,3 +317,9 @@ Para ese branch, la misma `Nota.transaction` mantiene idempotencia, período, sa
 El writer de NC de compra FX toma el lock de inventario antes de CxP y conserva la política de devolución bajo el lock de configuración durante todo el procesamiento. La reversa sigue compensando los movimientos y asientos históricos. Antes de devolver exige paridad entre existencia física y saldo WAC, y verifica que el movimiento de compra pertenezca exactamente a la factura y línea originales.
 
 Con `revertir_costo_origen`, si la última salida dejaría cantidad cero y valor funcional distinto de cero, el ledger bloquea la devolución completa: no elimina ni inventa un residual. La política `promedio_vigente` consume el valor total del saldo al agotarse la cantidad. Una diferencia que no pueda conciliarse requiere revisar el saldo o la decisión de costeo antes de procesar; no se genera un ajuste automático. Las opciones globales y sus gates conservan su estado.
+
+### Compras con fecha anterior al último movimiento
+
+La política operativa es `bloquear_si_hay_movimientos_posteriores`. El ledger compara la fecha efectiva con el último movimiento valorizado bajo el lock compartido antes de modificar el saldo. El error identifica el artículo y movimiento posterior. Una configuración histórica de ajuste o reproceso no autoriza compras valorizadas nuevas.
+
+Los ajustes en período abierto requieren definir y aprobar el cálculo de diferencias, la cuenta de contrapartida y el período de aplicación. El reproceso requiere compensaciones verificables de los movimientos posteriores. Ambas opciones permanecen deshabilitadas y no modifican el historial aprobado.
