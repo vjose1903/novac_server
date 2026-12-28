@@ -38,7 +38,15 @@ module Contabilidad
 
     def self.validar_solicitud!(params)
       contado = (params[:condicion] || params['condicion']).to_s == 'Contado'
-      habilitada = contado ? ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' : habilitada?
+      p = (params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h).with_indifferent_access
+      fx = p[:divisa_id].present? && !Divisa.exists?(id: p[:divisa_id], estado: true, is_principal: true)
+      habilitada = if fx
+        !contado && ENV.fetch('NOVAC_VENTA_FX_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' && FeatureGateMonedaExtranjera::VENTAS_FX_HABILITADAS
+      elsif contado
+        ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+      else
+        habilitada?
+      end
       raise Error, 'La venta electrónica con contabilidad requiere una política aprobada de reconocimiento.' unless habilitada
       raise Error, 'El servicio de envío electrónico debe estar habilitado para reconocer la venta.' unless
         ActiveModel::Type::Boolean.new.cast(ENV.fetch('USE_DGII_MICROSERVICE', 'true'))
@@ -66,7 +74,7 @@ module Contabilidad
         raise Error, 'El tipo de documento no corresponde a una venta electrónica compatible.'
       end
       principales = Divisa.where(estado: true, is_principal: true).limit(2).to_a
-      unless principales.one? && (p[:divisa_id].blank? || p[:divisa_id].to_s == principales.first.id.to_s)
+      unless principales.one? && (fx ? Divisa.exists?(id: p[:divisa_id], estado: true) : p[:divisa_id].blank? || p[:divisa_id].to_s == principales.first.id.to_s)
         raise Error, 'El reconocimiento electrónico solo admite la moneda funcional activa.'
       end
       true
@@ -79,9 +87,10 @@ module Contabilidad
       PeriodoFiscal.with_open_period_for!(fecha)
       AdvisoryLock.acquire!('configuracion-reconocimiento-electronico')
       contado = factura.condicion == 'Contado'
-      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: contado ? 'contado' : 'credito')
+      fx = MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
+      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: fx ? 'fx' : contado ? 'contado' : 'credito')
       raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
-      unless factura.divisa&.estado? && factura.divisa.is_principal? && factura.cliente&.estado? && factura.is_external == false
+      unless factura.divisa&.estado? && (fx || factura.divisa.is_principal?) && factura.cliente&.estado? && factura.is_external == false
         raise Error, 'Se requiere cliente activo y moneda funcional local para el reconocimiento.'
       end
       raise Error, 'El cliente debe permanecer activo.' unless Cliente.lock.find(factura.cliente_id).estado?
@@ -89,6 +98,10 @@ module Contabilidad
         raise Error, 'El efectivo de contado debe coincidir exactamente con el total.' unless
           MetodoDePago.contado_en_efectivo_completo?(factura.metodos_de_pago, factura.total_factura)
       else
+        if fx
+          MonedaExtranjera::TasaFacturaVenta.new.validar_snapshot!(factura: factura)
+          raise Error, 'El snapshot FX está incompleto.' unless MonedaExtranjera::ImportesFacturaVenta.new.venta_fx_snapshot_completo?(factura)
+        end
         raise Error, 'La factura debe conservar el saldo íntegro pendiente.' unless
           factura.balance.to_d == factura.total_factura.to_d && !factura.pagada?
       end
@@ -119,6 +132,9 @@ module Contabilidad
         'reservas' => reservas_de(factura).transform_keys(&:to_s).transform_values { |v| v.to_s('F') } }
       if factura.condicion == 'Contado'
         snapshot['pagos'] = factura.metodos_de_pago.order(:id).map { |p| p.attributes.slice('id', 'forma_pago', 'monto').as_json }
+      end
+      if MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
+        snapshot['moneda'] = factura.attributes.slice(*%w[tasa_cambio_id tasa_aplicada tasa_fecha_aplicada divisa_codigo_snapshot divisa_funcional_codigo_snapshot fuente_tasa_fx configuracion_moneda_extranjera_id configuracion_moneda_extranjera_version]).as_json
       end
       snapshot
     end
@@ -231,7 +247,8 @@ module Contabilidad
           raise Error, 'Las plantillas o cuentas cambiaron desde la reserva fiscal; se requiere revisión.'
         end
         unless factura.condicion == 'Contado'
-          balance = Cliente.calculate_balance_cliente(factura.cliente_id, factura.total_factura, '+')
+          total = MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura) ? factura.total_funcional_decimal : factura.total_factura
+          balance = Cliente.calculate_balance_cliente(factura.cliente_id, total, '+')
           raise Error, balance.get_msgs.to_a.join(' ') unless balance.status_valid
         end
         factura.detalle_facturas.order(:id).each do |detalle|
@@ -241,6 +258,9 @@ module Contabilidad
         end
         CabeceraFactura.send(:contabilizar_venta_si_aplica!, factura)
         CabeceraFactura.send(:contabilizar_costo_venta_si_aplica!, factura)
+        if MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
+          MonedaExtranjera::PartidaCuentaCobrar.new.registrar_factura!(factura: factura)
+        end
         registro.update!(estado: 'aplicado', resuelto_at: Time.current, ultimo_error: nil)
       end
     ensure

@@ -37,7 +37,9 @@ module Contabilidad
       booleano = ActiveModel::Type::Boolean.new
       adelantada = factura_actual&.is_adelantada? || booleano.cast(obtener_parametro(params, :is_adelantada))
       nota = factura_actual&.is_nota? || booleano.cast(obtener_parametro(params, :is_nota))
-      if !condicion.to_s.casecmp('crédito').zero? || serie == SerieFactura.electronica ||
+      electronica_fx = serie == SerieFactura.electronica &&
+        ENV.fetch('NOVAC_VENTA_FX_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+      if !condicion.to_s.casecmp('crédito').zero? || (serie == SerieFactura.electronica && !electronica_fx) ||
           booleano.cast(externo) || adelantada || nota ||
           obtener_parametro(params, :pre_factura).present? || obtener_parametro(params, :cotizacion).present?
         return 'La venta FX habilitada solo admite facturas normales a crédito, no electrónicas ni externas.'
