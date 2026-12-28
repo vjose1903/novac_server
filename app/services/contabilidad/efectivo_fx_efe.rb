@@ -298,24 +298,31 @@ module Contabilidad
       cierre = candidatos.first
       politica = cierre.configuracion_moneda_extranjera&.politicas_monedas_extranjeras&.find_by(evento_key: 'conciliacion_bancaria_fx')
       tasa = cierre.tasa_cierre_snapshot.to_d
-      esperado = (estado[:unidades] * tasa).round(6, BigDecimal::ROUND_HALF_UP)
-      valido = cierre.configuracion_moneda_extranjera&.publicada_at.present? && politica &&
+      transitos = cobertura_transitos_fx(cierre)
+      unidades_transito = transitos&.sum(&:monto_divisa_snapshot)
+      esperado = (cierre.saldo_final_extracto.to_d * tasa).round(6, BigDecimal::ROUND_HALF_UP)
+      valido = transitos && cierre.configuracion_moneda_extranjera&.publicada_at.present? && politica &&
         cierre.configuracion_moneda_extranjera.vigente_desde.present? && cierre.configuracion_moneda_extranjera.vigente_desde <= fecha &&
         %w[tasa_cambio_por_fecha captura_manual].include?(cierre.fuente_tasa_snapshot) &&
         politica.fuente_tasa == cierre.fuente_tasa_snapshot &&
         (cierre.fuente_tasa_snapshot != 'tasa_cambio_por_fecha' || cierre.tasa_cambio_cierre_id.present?) &&
         cierre.fecha_tasa_cierre == fecha && tasa.positive? && cierre.divisa_codigo_snapshot.present? &&
         cierre.divisa_codigo_snapshot.to_s == estado[:codigo].to_s &&
-        cierre.saldo_final_extracto.present? && cierre.saldo_final_extracto.to_d.round(6) == estado[:unidades].round(6) &&
+        cierre.saldo_final_extracto.present? &&
+        (cierre.saldo_final_extracto.to_d + unidades_transito).round(6) == estado[:unidades].round(6) &&
         cierre.saldo_final_funcional_snapshot.present? && cierre.saldo_final_funcional_snapshot.to_d.round(6) == esperado &&
-        cierre.movimientos_gl_transito.present? && cierre.movimientos_gl_transito.to_d.zero? &&
+        cierre.movimientos_gl_transito.present? &&
+        cierre.movimientos_gl_transito.to_d == transitos.sum(&:monto_snapshot) &&
         cierre.diferencia_cierre.present? && cierre.diferencia_cierre.to_d.zero? && cierre.saldo_libro_final.present? &&
-        cierre.saldo_libro_final.to_d.round(6) == estado[:libro].round(6) && esperado == estado[:libro].round(6)
+        cierre.saldo_libro_final.to_d.round(6) == estado[:libro].round(6) &&
+        (esperado + transitos.sum(&:monto_snapshot)).round(6) == estado[:libro].round(6)
       if valido
+        ids_transitos = transitos.map(&:detalle_asiento_contable_id).to_set
         pendientes = lineas_por_cuenta.fetch(cuenta_id, []).select do |linea|
           cabeza = linea.cabeza_asiento_contable
           next false unless (cierre.fecha_desde..cierre.fecha_hasta).cover?(cabeza.fecha_equivalente.to_date)
           next false if matches.fetch(cierre.id, Set.new).include?(linea.id)
+          next false if ids_transitos.include?(linea.id)
 
           posting = cabeza.contabilizacion_automatica
           !(posting&.evento_key == 'revaluacion_bancaria_fx' && revaluacion_valida?(linea, posting, revaluaciones[cabeza.id]))
@@ -329,9 +336,36 @@ module Contabilidad
         fuentes << cierre.id
       else
         registrar(problemas, 'cierre_fx_no_conciliado',
-          'El cierre FX debe conservar tasa, saldo en divisa y valor funcional conciliados con el mayor, sin tránsito pendiente.',
+          'El cierre FX debe conservar tasa, saldo en divisa y valor funcional conciliados con el mayor y la cobertura histórica de tránsitos.',
           conciliacion_bancaria_id: cierre.id, cuenta_contable_id: cuenta_id, divisa_id: divisa_id, fecha_corte: fecha.iso8601)
       end
+    end
+
+    # El cierre conserva la cobertura a su fecha, aunque un tránsito se empareje
+    # después. No se reconstruye desde los matches actuales ni desde el neto.
+    def cobertura_transitos_fx(cierre)
+      snapshot = cierre.cobertura_transitos_snapshot
+      return unless snapshot.is_a?(Hash) && snapshot['version'] == 2 && snapshot['filas'].is_a?(Array)
+
+      filas = snapshot['filas']
+      return unless filas.all? { |fila| fila.is_a?(Array) && fila.length == 10 && fila.first.is_a?(Integer) }
+      ids = filas.map(&:first)
+      return unless ids.uniq.size == ids.size
+
+      registros = ::TransitoBancario.includes(:conciliacion_bancaria,
+        detalle_asiento_contable: [:cabeza_asiento_contable, :evidencia_moneda_detalle_asiento])
+        .where(detalle_asiento_contable_id: ids).to_a
+      return unless registros.size == ids.size && registros.all? do |t|
+        origen = t.conciliacion_bancaria
+        origen&.estado == 'cerrada' && origen.cuenta_contable_id == cierre.cuenta_contable_id &&
+          origen.cuenta_bancaria_id == cierre.cuenta_bancaria_id && origen.divisa_id == cierre.divisa_id &&
+          origen.configuracion_moneda_extranjera_id.present? && origen.fecha_hasta <= cierre.fecha_hasta &&
+          t.fecha_snapshot <= cierre.fecha_hasta && t.divisa_id_snapshot == cierre.divisa_id &&
+          t.divisa_codigo_snapshot == cierre.divisa_codigo_snapshot && TransitosBancarios.new.vigente?(t)
+      end
+      return unless TransitosBancarios.new.cobertura(registros, fx: true) == snapshot
+
+      registros
     end
 
     def evidencia_valida?(linea, evidencia)

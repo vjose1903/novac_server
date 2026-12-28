@@ -23,8 +23,11 @@ class ContabilidadEfectivoFxEfeTest < ActiveSupport::TestCase
     :detalle_asiento_contable_id, :detalle_asiento_contable, keyword_init: true)
   Evidence = Struct.new(:divisa_id, :divisa_codigo_snapshot, :es_moneda_funcional_snapshot, :importe_divisa,
     :tasa_aplicada, :fecha_tasa, :ajuste_redondeo_funcional, keyword_init: true)
-  Head = Struct.new(:id, :fecha_equivalente, :estado, :is_validated, :tipo, :comentario,
-    :contabilizacion_automatica, :detalles_asientos_contables, keyword_init: true)
+  Head = Struct.new(:id, :fecha_equivalente, :estado, :is_validated, :tipo, :comentario, :codigo,
+    :contabilizacion_automatica, :detalles_asientos_contables, keyword_init: true) do
+    def estado? = estado
+    def is_validated? = is_validated
+  end
   Line = Struct.new(:id, :cabeza_asiento_contable_id, :cabeza_asiento_contable, :cuenta_contable_auxiliar_id,
     :cuenta_contable_auxiliar, :valor_debito, :valor_credito, :valor_debito_decimal, :valor_credito_decimal,
     :rol_contable, :origen_type, :origen_id, :evidencia_moneda_detalle_asiento, keyword_init: true)
@@ -39,7 +42,10 @@ class ContabilidadEfectivoFxEfeTest < ActiveSupport::TestCase
     :configuracion_moneda_extranjera, :fuente_tasa_snapshot, :tasa_cambio_cierre_id, :fecha_tasa_cierre,
     :tasa_cierre_snapshot, :saldo_final_extracto, :saldo_final_funcional_snapshot, :saldo_libro_final,
     :movimientos_gl_transito, :diferencia_cierre, :asiento_revaluacion_apertura, :asiento_revaluacion_cierre,
-    :asiento_reversa_revaluacion_id, :reversion_conciliacion_bancaria, keyword_init: true)
+    :asiento_reversa_revaluacion_id, :reversion_conciliacion_bancaria, :cobertura_transitos_snapshot, :estado, keyword_init: true)
+  Transit = Struct.new(:detalle_asiento_contable_id, :detalle_asiento_contable, :conciliacion_bancaria,
+    :monto_snapshot, :fecha_snapshot, :codigo_snapshot, :tipo, :divisa_id_snapshot, :divisa_codigo_snapshot,
+    :monto_divisa_snapshot, :tasa_snapshot, :fecha_tasa_snapshot, keyword_init: true)
 
   def setup
     @desde = Date.new(2026, 1, 1)
@@ -73,7 +79,8 @@ class ContabilidadEfectivoFxEfeTest < ActiveSupport::TestCase
       fecha_desde: @desde, fecha_hasta: @hasta, configuracion_moneda_extranjera_id: 8, configuracion_moneda_extranjera: @config,
       fuente_tasa_snapshot: 'captura_manual', fecha_tasa_cierre: @hasta, tasa_cierre_snapshot: 62,
       saldo_final_extracto: 50, saldo_final_funcional_snapshot: 3100, saldo_libro_final: 3100,
-      movimientos_gl_transito: 0, diferencia_cierre: 0, asiento_revaluacion_cierre: cierre_gl)
+      movimientos_gl_transito: 0, diferencia_cierre: 0, asiento_revaluacion_cierre: cierre_gl,
+      cobertura_transitos_snapshot: { 'version' => 2, 'filas' => [] }, estado: 'cerrada')
     @lineas = [linea_apertura, @linea_movimiento, @linea_revaluacion]
     @cierres = [@cierre]
     @matches = [[1, 2]]
@@ -128,6 +135,37 @@ class ContabilidadEfectivoFxEfeTest < ActiveSupport::TestCase
     resultado = evaluar
     assert_nil resultado[:efecto_cambiario]
     assert_includes resultado[:bloqueos].map { |item| item[:codigo] }, 'cierre_fx_con_movimientos_sin_conciliar'
+  end
+
+  test 'concilia un tránsito FX histórico sin tratarlo como flujo adicional ni exigir match posterior' do
+    cabeza = @linea_movimiento.cabeza_asiento_contable
+    cabeza.estado = cabeza.is_validated = true
+    cabeza.codigo = 'A2'
+    transito = Transit.new(detalle_asiento_contable_id: 2, detalle_asiento_contable: @linea_movimiento,
+      conciliacion_bancaria: @cierre, monto_snapshot: BigDecimal('610'), fecha_snapshot: cabeza.fecha_equivalente,
+      codigo_snapshot: 'A2', tipo: 'deposito_transito', divisa_id_snapshot: 2, divisa_codigo_snapshot: 'USD',
+      monto_divisa_snapshot: BigDecimal('10'), tasa_snapshot: BigDecimal('61'), fecha_tasa_snapshot: cabeza.fecha_equivalente)
+    @cierre.saldo_final_extracto = 40
+    @cierre.saldo_final_funcional_snapshot = 2480
+    @cierre.saldo_libro_final = 3090
+    @cierre.movimientos_gl_transito = 610
+    @linea_revaluacion.valor_debito = 80
+    @linea_revaluacion.cabeza_asiento_contable.detalles_asientos_contables.last.valor_credito = 80
+    @matches = []
+    @cierre.cobertura_transitos_snapshot = Contabilidad::TransitosBancarios.new.cobertura([transito], fx: true)
+    TransitoBancario.stub(:includes, Relation.new([transito])) do
+      resultado = evaluar
+      assert_equal 'conciliada', resultado[:estado], resultado[:bloqueos].inspect
+      assert_equal BigDecimal('80'), resultado[:efecto_cambiario]
+      assert_equal resultado, evaluar
+      transito.tasa_snapshot = 60
+      assert_includes evaluar[:bloqueos].map { |item| item[:codigo] }, 'cierre_fx_no_conciliado'
+    end
+  end
+
+  test 'no presume cobertura vacía para un cierre legado aun cuando el neto sea cero' do
+    @cierre.cobertura_transitos_snapshot = nil
+    assert_includes evaluar[:bloqueos].map { |item| item[:codigo] }, 'cierre_fx_no_conciliado'
   end
 
   test 'requiere un cierre para el corte inicial si el rango empieza después de la apertura' do
