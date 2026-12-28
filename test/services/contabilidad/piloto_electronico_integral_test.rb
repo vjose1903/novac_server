@@ -11,7 +11,9 @@ class PilotoElectronicoIntegralTest < ActiveSupport::TestCase
 
   GATES = %w[NOVAC_VENTA_ELECTRONICA_CONTABLE_HABILITADA NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA
     NOVAC_VENTA_FX_ELECTRONICA_CONTABLE_HABILITADA NOVAC_NOTAS_ELECTRONICAS_LOCALES_HABILITADAS
-    NOVAC_NOTAS_DEBITO_ELECTRONICAS_LOCALES_HABILITADAS USE_DGII_MICROSERVICE DGII_ENV].freeze
+    NOVAC_NOTAS_DEBITO_ELECTRONICAS_LOCALES_HABILITADAS NOVAC_NOTAS_DEBITO_FX_ELECTRONICAS_HABILITADAS
+    NOVAC_REEMPLAZO_FISCAL_ELECTRONICO_HABILITADO NOVAC_CONVERSION_INFORMATIVA_ELECTRONICA_HABILITADA
+    USE_DGII_MICROSERVICE DGII_ENV].freeze
 
   def setup
     skip 'Requiere base aislada' unless ENV['NOVAC_QA_PILOTO'] == 'true' && ENV['NOVAC_QA_PILOTO_ELECTRONICO'] == 'true'
@@ -97,6 +99,13 @@ class PilotoElectronicoIntegralTest < ActiveSupport::TestCase
       a = attrs.merge(inventario: alcance == 'credito' ? 'al_aceptar_dgii' : 'sin_movimiento')
       Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.configurar!(atributos: a, actor: @actor, alcance: alcance)
     end
+    Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.configurar!(atributos: attrs.merge(
+      inventario: 'sin_movimiento', tasa: 'historica_factura', representacion_fiscal: 'una_unidad_ajuste',
+      evidencia_autorizacion_fiscal: 'QA-REF'), actor: @actor, alcance: 'debito_fx')
+    Contabilidad::ReemplazoFiscalElectronico.configurar!(atributos: { vigente_desde: '2026-12-01',
+      tratamiento: 'solo_identidad_fiscal', motivo: 'Piloto sintético' }, actor: @actor)
+    Contabilidad::ConversionInformativa.configurar!(atributos: { vigente_desde: '2026-12-01',
+      tratamiento: 'conservar_origen_sin_efectos', motivo: 'Piloto sintético' }, actor: @actor)
     qa_template('factura_venta_contado', [
       { lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago', selector_key: 'Efectivo', cuenta_contable_id: @cxc, omitir_si_cero: true },
       { lado: 'credito', importe_key: 'base_bruta', ambito: 'detalle', selector_tipo: 'cuenta_fija', selector_key: 'ventas', cuenta_contable_id: @ventas }
@@ -112,16 +121,16 @@ class PilotoElectronicoIntegralTest < ActiveSupport::TestCase
     qa_insert(PoliticaMonedaExtranjera, configuracion_moneda_extranjera_id: cfg, evento_key: 'factura_venta', fuente_tasa: 'captura_manual')
   end
 
-  def crear_venta(tipo)
+  def crear_venta(tipo, origen: nil)
     contado = tipo == :contado
     fx = tipo == :fx
     p = ActionController::Parameters.new(idempotency_key: SecureRandom.uuid, FACTURA_DE: contado ? @op_contado : @op_credito,
       tipo_factura_id: contado ? @tipos[:contado] : @tipos[:credito], tipo: 'venta', serie: 'electronica',
       condicion: contado ? 'Contado' : 'Crédito', fecha_equivalente: Date.current.to_s, cliente_id: @cliente.id,
-      divisa_id: fx ? @fx.id : @local.id, tasa_manual: fx ? '58' : nil, total_factura: 100, itbis: 0, descuento: 0,
+      divisa_id: fx ? @fx.id : @local.id, tasa_manual: fx ? '58' : nil, cotizacion: origen, total_factura: 100, itbis: 0, descuento: 0,
       Bruto: 100, balance: contado ? 0 : 100, metodos_de_pago: contado ? [{ forma_pago: 'Efectivo', monto: 100 }] : [],
       detalle_facturas: [{ articulo_id: @article.id, codigo: 'QA', unidad: 'Unidad', cantidad: 1, cantidad_en_unidades: 1,
-        total: 100, precio: 100, costo: 0, itbis: 0, descuento_valor: 0 }])
+        total: 100, precio: 100, costo: 0, itbis: 0, calcular_itbis: false, descuento_valor: 0 }])
     DgiiServiceStatusPoller.stub(:refresh_snapshot, nil) do
       DgiiSendWorker.stub(:prepare_contingency_initial_job!, nil) do
         DgiiSendWorker.stub(:process_direct_initial_job!, nil) do
@@ -145,7 +154,7 @@ class PilotoElectronicoIntegralTest < ActiveSupport::TestCase
       tipo_factura_id: @tipos[tipo], serie: 'electronica', fecha_equivalente: Date.current.to_s, bruto: 25, itbis: 0, total: 25,
       facturas_aplicadas: [{ cabecera_factura_id: factura.id, total: 25, detalles_facturas_notas: [{
         articulo_id: @article.id, detalle_factura_id: detalle.id, codigo: detalle.codigo, unidad: 'Unidad', cantidad: 0,
-        cantidad_origin: 1, cantidad_en_unidades: 0, itbis: 0, itbis_real: 0, descuento: 0, descuento_real: 0,
+        cantidad_origin: factura.divisa&.is_principal? ? 1 : 0, cantidad_en_unidades: 0, itbis: 0, itbis_real: 0, descuento: 0, descuento_real: 0,
         precio: 25, precio_real: 25, costo: 0, total: 25 }] }])
     DgiiSendWorker.stub(:prepare_contingency_initial_job!, nil) do
       DgiiSendWorker.stub(:process_direct_initial_job!, nil) do
@@ -185,5 +194,61 @@ class PilotoElectronicoIntegralTest < ActiveSupport::TestCase
       assert_equal saldo, @cliente.reload.balance.to_i
     end
     assert_equal [7, 70], [@article.reload.existencia.to_i, SaldoInventarioValorizado.find(@article.id).valor_funcional.to_i]
+    nota_fx = crear_nota(fx, :debito_nota)
+    terminal!(nota_fx, 'accepted')
+    r = Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.reconciliar!(nota_fx.id)
+    assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.reconciliar!(nota_fx.id)
+    partida = PartidaCuentaCobrarDivisa.find_by!(origen_type: 'Nota', origen_id: nota_fx.id, evento: 'nota_debito')
+    assert_equal [25, 1450, 7350], [partida.importe_divisa.to_i, partida.importe_funcional.to_i, @cliente.reload.balance.to_i]
+    assert_equal [7, 70], [@article.reload.existencia.to_i, SaldoInventarioValorizado.find(@article.id).valor_funcional.to_i]
+
+    verificar_reemplazo_y_conversion!
+  end
+
+  def verificar_reemplazo_y_conversion!
+    fiscal = qa_insert(TipoFactura, key: 'factura_de_credito_fiscal', descripcion: 'Fiscal local QA', referencia: '01', serie: 'normal')
+    qa_insert(SecuenciaComprobante, tipo_factura_id: fiscal, secuencia: 90_000_000, referencia: '01',
+      desde: 90_000_000, hasta: 90_000_010, fecha_compra: Date.new(2026, 1, 1), fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
+    p = ActionController::Parameters.new(idempotency_key: SecureRandom.uuid, FACTURA_DE: @tipo, tipo_factura_id: fiscal,
+      tipo: 'venta', serie: 'normal', condicion: 'Crédito', fecha_equivalente: Date.current.to_s, cliente_id: @cliente.id,
+      divisa_id: @local.id, total_factura: 100, itbis: 0, descuento: 0, Bruto: 100, balance: 100,
+      detalle_facturas: [{ articulo_id: @article.id, codigo: 'QA', unidad: 'Unidad', cantidad: 1,
+        cantidad_en_unidades: 1, total: 100, precio: 100, costo: 0, itbis: 0, calcular_itbis: false, descuento_valor: 0 }])
+    result = CabeceraFactura.create_factura(p, true)
+    assert result.status_valid, result.get_msgs.to_a.join(' | ')
+    factura = CabeceraFactura.find(Inventario::IdempotencyRequest.find_by!(entity_type: 'cabecera_factura',
+      action: 'create', idempotency_key: p[:idempotency_key]).record_id)
+    stock = @article.reload.existencia.to_i
+    saldo = @cliente.reload.balance.to_i
+    servicio = Contabilidad::ReemplazoFiscalElectronico
+    clave = SecureRandom.uuid
+    reemplazo = DgiiServiceStatusPoller.stub(:refresh_snapshot, nil) do
+      DgiiSendWorker.stub(:prepare_contingency_initial_job!, nil) do
+        DgiiSendWorker.stub(:process_direct_initial_job!, nil) do
+          servicio.crear!(factura_id: factura.id, clave: clave, motivo: 'Piloto sintético', actor: @actor)
+        end
+      end
+    end
+    terminal!(reemplazo.factura_fiscal, 'accepted')
+    2.times { servicio.reconciliar!(reemplazo.id) }
+    assert_equal ['aplicado', stock, saldo], [reemplazo.reload.estado, @article.reload.existencia.to_i, @cliente.reload.balance.to_i]
+    assert_equal reemplazo.factura_fiscal.numero_comprobante, servicio.ncf_vigente(factura)
+    assert_not ContabilizacionAutomatica.exists?(origen_type: 'CabeceraFactura', origen_id: reemplazo.factura_fiscal_id)
+
+    tipo = qa_insert(TipoFactura, key: 'cotizacion', descripcion: 'Cotización QA', referencia: '00', serie: 'normal')
+    origen = CabeceraFactura.create!(tipo: 'cotizacion', tipo_factura_id: tipo, serie: 'normal', estado: true,
+      cliente_id: @cliente.id, user_id: @actor.id, divisa_id: @local.id, fecha_equivalente: Date.current,
+      total_factura: 100, itbis: 0, descuento: 0, Bruto: 100, balance: 0)
+    qa_insert(DetalleFactura, cabecera_factura_id: origen.id, articulo_id: @article.id, codigo: 'QA', unidad: 'Unidad',
+      cantidad: 1, cantidad_en_unidades: 1, total: 100, precio: 100, costo: 0, itbis: 0, descuento_valor: 0)
+    anterior = origen.reload.attributes
+    destino = crear_venta(:credito, origen: origen.id)
+    assert_not ConversionInformativa.exists?(origen_id: origen.id)
+    terminal!(destino, 'accepted')
+    2.times { Contabilidad::ReconocimientoVentaElectronica.reconciliar!(ReconocimientoVentaElectronica.find_by!(cabecera_factura: destino).id) }
+    assert_equal anterior, origen.reload.attributes
+    assert_equal 1, ConversionInformativa.where(origen_id: origen.id).count
+    assert_equal [stock - 1, saldo + 100], [@article.reload.existencia.to_i, @cliente.reload.balance.to_i]
   end
 end
