@@ -147,6 +147,9 @@ module Contabilidad
       raise ErrorTransicion, 'Solo puede existir un mes abierto para cerrar.' unless abiertos == [mes_label]
 
       desde, hasta = rango_mes(periodo)
+      if ::ReemplazoFiscalElectronico.where(estado: 'pendiente', fecha_contable: desde..hasta).exists?
+        raise ErrorTransicion, 'No se puede cerrar el mes: hay reemplazos fiscales pendientes.'
+      end
       if ReconocimientoVentaElectronica.where(estado: 'pendiente', fecha_contable: desde..hasta).exists?
         raise ErrorTransicion, 'No se puede cerrar el mes: hay ventas electrónicas pendientes de reconocimiento contable.'
       end

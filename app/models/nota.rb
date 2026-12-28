@@ -793,6 +793,10 @@ class Nota < ApplicationRecord
       raise CreationError, 'Una factura tiene una nota electrónica local pendiente de resolución fiscal.'
     end
     invoices = CabeceraFactura.where(id: invoice_ids).order(:id).lock.to_a
+    if Contabilidad::ReemplazoFiscalElectronico.pendiente?(invoice_ids) ||
+        ReemplazoFiscalElectronico.where(factura_fiscal_id: invoice_ids).exists?
+      raise CreationError, 'Una factura tiene un reemplazo fiscal pendiente o es un espejo fiscal sin saldo propio.'
+    end
     raise CreationError, 'Una o más facturas seleccionadas ya no existen.' unless invoices.map(&:id) == invoice_ids
     if invoices.any? { |factura| RetencionAplicadaContable.activas.exists?(cabecera_factura_id: factura.id) ||
         AjusteCobroContable.activas.exists?(cabecera_factura_id: factura.id) ||
@@ -2129,9 +2133,14 @@ class Nota < ApplicationRecord
 
   # =====================================================================================================================
   def ncf_modificado
-    return nil if self.document_reference_as_referenced.nil? || !self.document_reference_as_referenced.present?
+    if (referencia = document_reference_as_referenced)
+      origen = referencia.document_origin
+      return origen.is_a?(CabeceraFactura) ? Contabilidad::ReemplazoFiscalElectronico.ncf_vigente(origen) : origen.numero_comprobante
+    end
+    facturas = facturas_aplicadas.includes(:cabecera_factura).map(&:cabecera_factura).compact
+    return unless facturas.one? && ReemplazoFiscalElectronico.exists?(factura_origen_id: facturas.first.id, estado: 'aplicado')
 
-    self.document_reference_as_referenced.document_origin.numero_comprobante
+    Contabilidad::ReemplazoFiscalElectronico.ncf_vigente(facturas.first)
   end
   # =====================================================================================================================
 

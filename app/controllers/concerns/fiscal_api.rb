@@ -3,7 +3,7 @@ module FiscalApi
 
   included do
     before_action :authorize_fiscal!
-    rescue_from Contabilidad::Fiscal::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique,
+    rescue_from Contabilidad::ReemplazoFiscalElectronico::Error, Contabilidad::Fiscal::Error, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique,
       ActiveRecord::RecordNotFound, ActionController::ParameterMissing, with: :render_fiscal_error
   end
 

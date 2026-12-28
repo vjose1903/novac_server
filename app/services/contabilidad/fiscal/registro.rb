@@ -27,6 +27,10 @@ module Contabilidad
         EvidenciaFiscal.transaction do
           lock!
           tipo, id = atributos.values_at(:documento_type, :documento_id)
+          if tipo == 'CabeceraFactura' && (::ReemplazoFiscalElectronico.where(factura_origen_id: id, estado: 'pendiente').exists? ||
+              ::ReemplazoFiscalElectronico.exists?(factura_fiscal_id: id))
+            raise Error, 'Resuelva el reemplazo antes de clasificar el documento económico.'
+          end
           snapshot = Documento.cargar!(tipo, id)
           PeriodoFiscal.with_open_period_for!(snapshot.fetch('fecha'))
           config = ConfiguracionFiscal.vigente(Date.iso8601(snapshot.fetch('fecha')))

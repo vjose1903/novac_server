@@ -8,12 +8,23 @@ class DetalleFactura < ApplicationRecord
   before_destroy :proteger_borrado_snapshot_monetario_fx
   before_update :proteger_distribucion_cargos
   before_destroy -> { proteger_distribucion_cargos(true) }
+  before_create :proteger_reemplazo_fiscal
   before_update :proteger_reconocimiento_electronico
   before_destroy :proteger_reconocimiento_electronico
 
+  def proteger_reemplazo_fiscal
+    return unless ReemplazoFiscalElectronico.where(factura_fiscal_id: cabecera_factura_id).or(
+      ReemplazoFiscalElectronico.where(factura_origen_id: cabecera_factura_id, estado: 'pendiente')).exists?
+
+    errors.add(:base, 'La factura conserva un reemplazo fiscal pendiente o histórico.')
+    throw :abort
+  end
+
   def proteger_reconocimiento_electronico
     return if Thread.current[:novac_aplicando_reconocimiento_electronico] == cabecera_factura_id
-    return unless ReconocimientoVentaElectronica.exists?(cabecera_factura_id: cabecera_factura_id)
+    reemplazo = ReemplazoFiscalElectronico.where(factura_fiscal_id: cabecera_factura_id).or(
+      ReemplazoFiscalElectronico.where(factura_origen_id: cabecera_factura_id, estado: 'pendiente')).exists?
+    return unless reemplazo || ReconocimientoVentaElectronica.exists?(cabecera_factura_id: cabecera_factura_id)
 
     errors.add(:base, 'La línea conserva evidencia de reconocimiento electrónico.')
     throw :abort

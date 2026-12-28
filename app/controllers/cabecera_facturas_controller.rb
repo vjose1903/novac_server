@@ -56,6 +56,19 @@ class CabeceraFacturasController < ApplicationController
   end
 
   def remplace_encf
+    if system_has_contabilidad == true
+      permitido = current_user&.roles_permisos_acciones&.joins(permiso_accion: %i[permiso accion])
+        &.where(permisos: { descripcion: 'reemplazo_fiscal_electronico' }, acciones: { descripcion: 'create' })&.exists?
+      return render json: { data: nil, msg: ['No tiene permiso para reemplazar comprobantes.'] }, status: :forbidden unless permitido
+      begin
+        reemplazo = Contabilidad::ReemplazoFiscalElectronico.crear!(factura_id: @cabecera_factura.id,
+          clave: params[:clave], motivo: params[:motivo], actor: current_user)
+        return render json: { data: { id: reemplazo.factura_fiscal_id, reemplazo_id: reemplazo.id, estado: reemplazo.estado,
+          dgii_print_mode: reemplazo.estado == 'aplicado' ? 'normal' : reemplazo.estado == 'rechazado' ? 'blocked' : 'wait' }, msg: ['Reemplazo fiscal registrado.'] }
+      rescue Contabilidad::ReemplazoFiscalElectronico::Error, PeriodoFiscal::PeriodoCerradoError, ActiveRecord::RecordInvalid => error
+        return render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+      end
+    end
     resultado = CabeceraFactura.encf_remplace(@cabecera_factura)
     resultado.send_response self
   end

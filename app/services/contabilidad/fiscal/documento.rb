@@ -34,7 +34,8 @@ module Contabilidad
               %w[accepted accepted_conditional].include?(@doc.dgii_fiscal_status)
           end
           fecha = @doc.fecha_equivalente&.to_date
-          ncf = @doc.numero_comprobante
+          raise Error, 'El espejo fiscal no tiene asiento propio.' if ::ReemplazoFiscalElectronico.exists?(factura_fiscal_id: @doc.id)
+          ncf = lado == 'venta' ? Contabilidad::ReemplazoFiscalElectronico.ncf_vigente(@doc) : @doc.numero_comprobante
           tercero = lado == 'venta' ? ['Cliente', @doc.cliente_id] : ['Suplidor', @doc.suplidor_id]
           if @doc.divisa && !@doc.divisa.is_principal?
             raise Error, 'Factura FX sin valores funcionales históricos.' unless @doc.total_funcional_redondeo_decimal && @doc.itbis_funcional_redondeo_decimal
@@ -55,7 +56,7 @@ module Contabilidad
           raise Error, 'Solo se admiten notas de crédito o débito local activas con asiento.' unless @doc.estado? && (credito || debito)
           facturas = @doc.facturas_aplicadas.includes(:cabecera_factura).map(&:cabecera_factura).compact
           raise Error, 'La nota debe afectar una sola factura fiscal.' unless facturas.one?
-          original = facturas.first.numero_comprobante
+          original = Contabilidad::ReemplazoFiscalElectronico.ncf_vigente(facturas.first)
           fecha = @doc.fecha_equivalente&.to_date
           ncf = @doc.numero_comprobante
           tercero = ['Cliente', @doc.cliente_id]

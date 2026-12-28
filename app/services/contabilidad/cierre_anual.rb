@@ -128,6 +128,9 @@ module Contabilidad
 
     def validar_actividad_pendiente!(periodo)
       raise ErrorCierre, 'El período fiscal debe tener un rango válido de fechas.' unless periodo.fecha_inicio && periodo.fecha_cierre && periodo.fecha_inicio <= periodo.fecha_cierre
+      if ::ReemplazoFiscalElectronico.where(estado: 'pendiente', fecha_contable: periodo.fecha_inicio..periodo.fecha_cierre).exists?
+        raise ErrorCierre, 'No se puede cerrar el ejercicio: hay reemplazos fiscales pendientes.'
+      end
       if ReconocimientoVentaElectronica.where(estado: 'pendiente', fecha_contable: periodo.fecha_inicio..periodo.fecha_cierre).exists?
         raise ErrorCierre, 'No se puede cerrar el ejercicio: hay ventas electrónicas pendientes de reconocimiento contable.'
       end

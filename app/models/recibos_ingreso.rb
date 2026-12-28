@@ -491,6 +491,12 @@ class RecibosIngreso < ApplicationRecord
       return res
     end
     facturas = CabeceraFactura.where(id: ids.map(&:to_i)).order(:id).lock.to_a
+    if Contabilidad::ReemplazoFiscalElectronico.pendiente?(ids.map(&:to_i)) ||
+        ReemplazoFiscalElectronico.where(factura_fiscal_id: ids.map(&:to_i)).exists?
+      res.add_msg('Una factura tiene un reemplazo fiscal pendiente o es un espejo fiscal sin saldo propio.')
+      res.set_status(HTTP_STATUS_CODE[:conflict])
+      return res
+    end
     if Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.para_facturas?(ids.map(&:to_i))
       res.add_msg('Una factura tiene una nota electrónica local pendiente de resolución fiscal.')
       res.set_status(HTTP_STATUS_CODE[:conflict])

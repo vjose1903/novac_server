@@ -12,6 +12,7 @@ module Contabilidad
         errores, filas, ids_itbis, ids_retenciones = [], [], [], []
         fuentes = CabeceraFactura.where(tipo: %w[venta compra], fecha_equivalente: desde.beginning_of_day..hasta.end_of_day)
           .where(es_apertura_auxiliar: [false, nil], is_nota: [false, nil], pre_factura: nil, cotizacion: nil, is_adelantada: [false, nil])
+          .where.not(id: ::ReemplazoFiscalElectronico.select(:factura_fiscal_id))
           .map { |d| ['CabeceraFactura', d.id] }
         fuentes.concat(Nota.where(fecha_equivalente: desde.beginning_of_day..hasta.end_of_day).map { |d| ['Nota', d.id] })
         fuentes.concat(NotaCreditoCompra.where(fecha_equivalente: desde..hasta).map { |d| ['NotaCreditoCompra', d.id] })

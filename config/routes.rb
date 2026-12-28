@@ -472,6 +472,10 @@ Rails.application.routes.draw do
     post :reprocesar, on: :member
   end
   resources :configuraciones_fiscales, only: [:index, :create]
+  resources :configuraciones_reemplazo_fiscal_electronico, only: [:index, :create]
+  resources :reemplazos_fiscales_electronicos, only: [:index] do
+    post :reconsultar, on: :member
+  end
   resources :configuraciones_reconocimiento_electronico, only: [:index, :create] do
     get :pendientes, on: :collection
     post :reconsultar, on: :member

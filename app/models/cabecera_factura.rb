@@ -33,6 +33,10 @@ class CabeceraFactura < ApplicationRecord
   has_one :reconocimiento_venta_electronica, dependent: :restrict_with_error
 
   def dgii_print_mode
+    if (reemplazo = ReemplazoFiscalElectronico.find_by(factura_fiscal_id: id))
+      return 'normal' if reemplazo.estado == 'aplicado'
+      return reemplazo.estado == 'rechazado' ? 'blocked' : 'wait'
+    end
     if (reconocimiento = reconocimiento_venta_electronica) && reconocimiento.estado != 'aplicado'
       return reconocimiento.estado == 'rechazado' ? 'blocked' : 'wait'
     end
@@ -351,6 +355,12 @@ class CabeceraFactura < ApplicationRecord
   end
 
   def proteger_reconocimiento_electronico(destruyendo = false)
+    reemplazo = ReemplazoFiscalElectronico.find_by(factura_fiscal_id: id) ||
+      ReemplazoFiscalElectronico.where(factura_origen_id: id, estado: 'pendiente').first
+    if reemplazo
+      errors.add(:base, 'La factura conserva un reemplazo fiscal pendiente o histórico.')
+      throw :abort
+    end
     return if Thread.current[:novac_aplicando_reconocimiento_electronico] == id
     registro = ReconocimientoVentaElectronica.find_by(cabecera_factura_id: id)
     return unless registro
@@ -2857,6 +2867,12 @@ class CabeceraFactura < ApplicationRecord
     res               = Response.new
     CabeceraFactura.transaction do
       factura_a_pagar = CabeceraFactura.lock.find_by(id: factura_id)
+      if ReemplazoFiscalElectronico.where(factura_origen_id: factura_id, estado: 'pendiente').exists? ||
+          ReemplazoFiscalElectronico.exists?(factura_fiscal_id: factura_id)
+        res.add_msg('La factura tiene un reemplazo pendiente o es un espejo fiscal sin saldo propio.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback
+      end
       if factura_a_pagar.nil? || (for_receipt && !factura_a_pagar.disponible_para_recibo?)
         res.add_msg('La factura ya no está disponible para recibir pagos.')
         res.set_status(HTTP_STATUS_CODE[:conflict])
@@ -3281,6 +3297,11 @@ class CabeceraFactura < ApplicationRecord
     res
   ensure
     dgii_creation_context.clear
+  end
+
+  def self.setup_replacement_context_for_accounting!(factura)
+    dgii_creation_context.clear
+    setup_encf_remplace_vars(factura)
   end
 
   private_class_method def self.setup_encf_remplace_vars(current_factura)

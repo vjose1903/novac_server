@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_160001) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_170001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1382,6 +1382,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_160001) do
     t.index ["actor_id"], name: "index_configuraciones_reconocimiento_notas_credito_on_actor_id"
     t.index ["version"], name: "idx_cfg_nota_elec_version", unique: true
     t.index ["alcance", "vigente_desde"], name: "idx_cfg_nota_elec_alcance_vigencia", unique: true
+  end
+
+  create_table "configuraciones_reemplazos_fiscales", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "tratamiento", null: false
+    t.string "motivo", limit: 1000, null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_configuraciones_reemplazos_fiscales_on_actor_id"
+    t.index ["version"], name: "idx_cfg_reemplazo_version", unique: true
+    t.index ["vigente_desde"], name: "idx_cfg_reemplazo_vigencia", unique: true
   end
 
   create_table "configuraciones_revaluacion_auxiliares_fx", force: :cascade do |t|
@@ -3360,6 +3373,42 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_160001) do
     t.index ["reconocimiento_venta_electronica_id"], name: "idx_reconsulta_recon_venta"
   end
 
+  create_table "reconsultas_reemplazos_fiscales", force: :cascade do |t|
+    t.bigint "reemplazo_fiscal_electronico_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "clave", limit: 128, null: false
+    t.string "motivo", limit: 1000, null: false
+    t.string "encf", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_reconsultas_reemplazos_fiscales_on_actor_id"
+    t.index ["clave"], name: "idx_reconsulta_reemplazo_clave", unique: true
+    t.index ["reemplazo_fiscal_electronico_id"], name: "idx_reconsulta_reemplazo"
+  end
+
+  create_table "reemplazos_fiscales_electronicos", force: :cascade do |t|
+    t.bigint "factura_origen_id", null: false
+    t.bigint "factura_fiscal_id", null: false
+    t.bigint "configuracion_reemplazo_fiscal_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "clave", limit: 128, null: false
+    t.string "motivo", limit: 1000, null: false
+    t.date "fecha_contable", null: false
+    t.string "estado", null: false
+    t.string "huella", null: false
+    t.jsonb "snapshot", null: false
+    t.datetime "resuelto_at"
+    t.string "ultimo_error"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_reemplazos_fiscales_electronicos_on_actor_id"
+    t.index ["clave"], name: "index_reemplazos_fiscales_electronicos_on_clave", unique: true
+    t.index ["configuracion_reemplazo_fiscal_id"], name: "idx_reemplazo_config"
+    t.index ["factura_fiscal_id"], name: "index_reemplazos_fiscales_electronicos_on_factura_fiscal_id", unique: true
+    t.index ["factura_origen_id"], name: "idx_reemplazo_origen_vigente", unique: true, where: "((estado)::text = ANY ((ARRAY['pendiente'::character varying, 'aplicado'::character varying])::text[]))"
+    t.index ["factura_origen_id"], name: "index_reemplazos_fiscales_electronicos_on_factura_origen_id"
+  end
+
   create_table "reglas_flujo_efectivo", force: :cascade do |t|
     t.bigint "configuracion_flujo_efectivo_id", null: false
     t.string "selector_tipo", limit: 30, null: false
@@ -4837,6 +4886,14 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_160001) do
   add_foreign_key "transiciones_mensuales_periodos_fiscales", "users", column: "actor_id"
   add_foreign_key "users", "imagenes"
   add_foreign_key "vehiculos", "users"
+  add_foreign_key "configuraciones_reemplazos_fiscales", "users", column: "actor_id"
+  add_foreign_key "reconsultas_reemplazos_fiscales", "reemplazos_fiscales_electronicos", column: "reemplazo_fiscal_electronico_id"
+  add_foreign_key "reconsultas_reemplazos_fiscales", "users", column: "actor_id"
+  add_foreign_key "reemplazos_fiscales_electronicos", "cabecera_facturas", column: "factura_fiscal_id"
+  add_foreign_key "reemplazos_fiscales_electronicos", "cabecera_facturas", column: "factura_origen_id"
+  add_foreign_key "reemplazos_fiscales_electronicos", "configuraciones_reemplazos_fiscales", column: "configuracion_reemplazo_fiscal_id"
+  add_foreign_key "reemplazos_fiscales_electronicos", "users", column: "actor_id"
+
   # Rails no exporta funciones y triggers PostgreSQL al schema.rb.
   execute File.read(Rails.root.join('db/schema_support.sql'))
 

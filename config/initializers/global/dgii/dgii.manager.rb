@@ -219,7 +219,8 @@ module DGII_MANAGER
 
       # TODO: hacer un metodo que me convierta el comprobante de la factura a tipo electronico si hay certification_params
       factura                       = detalle.cabecera_factura
-      detalle_nota_parsed[:factura] = factura.attributes
+      detalle_nota_parsed[:factura] = factura.attributes.merge(
+        'numero_comprobante' => Contabilidad::ReemplazoFiscalElectronico.ncf_vigente(factura))
 
       unless context[:certification_params] == nil
       detalle_nota_parsed[:factura][:fecha_vencimiento] = validate_fecha_vencimiento(factura.attributes.with_indifferent_access)
