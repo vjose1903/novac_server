@@ -673,7 +673,9 @@ class CabeceraFactura < ApplicationRecord
             (Contabilidad::ReconocimientoVentaElectronica.contado_mixto_habilitado? &&
               Contabilidad::ReconocimientoVentaElectronica.contado_mixto_local?(pagos, total: cabecera_factura.total_factura)) ||
             (Contabilidad::ReconocimientoVentaElectronica.contado_tarjeta_habilitado? &&
-              Contabilidad::ReconocimientoVentaElectronica.contado_tarjeta_local?(pagos, total: cabecera_factura.total_factura)))
+              Contabilidad::ReconocimientoVentaElectronica.contado_tarjeta_local?(pagos, total: cabecera_factura.total_factura)) ||
+            (Contabilidad::ReconocimientoVentaElectronica.contado_efectivo_tarjeta_habilitado? &&
+              Contabilidad::ReconocimientoVentaElectronica.contado_efectivo_tarjeta_local?(pagos, total: cabecera_factura.total_factura)))
         return set_error_response(Response.new, 'El contado requiere medios habilitados que sumen el total.')
       end
       if system_has_contabilidad == true && compra_local_contado &&

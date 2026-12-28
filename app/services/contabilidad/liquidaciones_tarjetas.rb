@@ -180,7 +180,17 @@ module Contabilidad
       end
       raise Error, 'El origen debe estar en moneda funcional.' unless divisa&.estado? && divisa.is_principal?
       pagos = MetodoDePago.where(metodo_de_pago_able_type: tipo, metodo_de_pago_able_id: id).to_a
-      raise Error, 'Se requiere un único pago con tarjeta por el total.' unless pagos.one? && pagos.first.forma_pago == 'Tarjeta' && importe!(pagos.first.monto) == total
+      tarjeta = pagos.select { |p| p.forma_pago == 'Tarjeta' }
+      bruto_tarjeta = if tipo == 'CabeceraFactura' &&
+          ::ReconocimientoVentaElectronica.joins(:configuracion_reconocimiento_electronico)
+            .where(cabecera_factura_id: id, estado: 'aplicado', configuraciones_reconocimiento_electronico: { alcance: 'contado_efectivo_tarjeta_local' }).exists?
+        raise Error, 'Los pagos mixtos no conservan sus importes históricos.' unless
+          Contabilidad::ReconocimientoVentaElectronica.contado_efectivo_tarjeta_local?(pagos, total: total)
+        importe!(tarjeta.first.monto)
+      else
+        raise Error, 'Se requiere un único pago con tarjeta por el total.' unless pagos.one? && tarjeta.one? && importe!(tarjeta.first.monto) == total
+        total
+      end
       evento = ContabilizacionAutomatica.find_by(evento_key: ORIGENES.fetch(tipo), origen_type: tipo, origen_id: id, revision: 1, estado: 'procesada')
       asiento = evento&.cabeza_asiento_contable
       raise Error, 'El asiento de origen no está validado.' unless evento&.procesada_historicamente? && asiento&.estado? && asiento.is_validated?
@@ -189,12 +199,12 @@ module Contabilidad
       d = lineas.first
       c = d.cuenta_contable_auxiliar
       control = d.cuenta_contable_control
-      unless d.valor_credito.nil? && importe!(d.valor_debito) == total && c&.estado? && !c.is_control && c.tipo == 'R' && c.origen == 'D' &&
+      unless d.valor_credito.nil? && importe!(d.valor_debito) == bruto_tarjeta && c&.estado? && !c.is_control && c.tipo == 'R' && c.origen == 'D' &&
           c.grupo_cuenta&.estado? && c.grupo_cuenta.grupo.to_i == 1 && control&.estado? && control.is_control &&
           c.cuenta_control_id == control.id && c.grupo_cuenta_id == control.grupo_cuenta_id && !CuentaContable.vinculo_bancario_existente?([c.id])
         raise Error, 'La cuenta transitoria histórica de tarjeta no es válida.'
       end
-      [origen, d, total, divisa]
+      [origen, d, bruto_tarjeta, divisa]
     end
 
     def validar_banco!(banco, divisa, puente_id)

@@ -80,6 +80,51 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
   def factura_for(p)
     CabeceraFactura.find(Inventario::IdempotencyRequest.find_by!(entity_type: 'cabecera_factura', action: 'create', idempotency_key: p[:idempotency_key]).record_id)
   end
+
+  test 'efectivo y tarjeta requieren política propia y liquidan solo el importe de tarjeta' do
+    svc=Contabilidad::ReconocimientoVentaElectronica
+    key='NOVAC_VENTA_CONTADO_EFECTIVO_TARJETA_ELECTRONICA_CONTABLE_HABILITADA'
+    previous=ENV[key]
+    p=payload; p[:metodos_de_pago]=[{forma_pago:'Efectivo',monto:40},{forma_pago:'Tarjeta',monto:60}]
+    ENV[key]='false'
+    refute crear(p).status_valid
+    ENV[key]='true'
+    refute crear(p).status_valid
+    svc.configurar!(atributos:{vigente_desde:'2026-12-01',reconocimiento:'al_aceptar_dgii',
+      fecha_contable:'fecha_documento',inventario:'al_aceptar_dgii',pago:'al_aceptar_dgii',motivo:'QA medios'},
+      actor:@actor,alcance:'contado_efectivo_tarjeta_local')
+    r=crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    f=factura_for(p); rec=ReconocimientoVentaElectronica.find_by!(cabecera_factura:f)
+    terminal!(f,'accepted_conditional'); svc.reconciliar!(rec.id)
+    assert_equal 'pendiente',rec.reload.estado
+    terminal!(f,'accepted'); 2.times { svc.reconciliar!(rec.id) }
+    assert_equal 'aplicado',rec.reload.estado
+    lineas=qa_gl('factura_venta_contado',f)
+    assert_equal 40,lineas.where(cuenta_contable_auxiliar_id:@cxc).sum(:valor_debito_decimal).to_i
+    assert_equal 60,lineas.where(rol_contable:'medio_pago_tarjeta').sum(:valor_debito_decimal).to_i
+    banco_cuenta=qa_account(@asset,'D','R','BANCO')
+    banco=qa_insert(Banco,nombre:"Banco #{@token}",estado:true)
+    tipo=qa_insert(TipoCuentaBancaria,descripcion:'Banco QA',estado:true)
+    cuenta=qa_insert(CuentaBancaria,banco_id:banco,tipo_cuenta_bancaria_id:tipo,divisa_id:@local.id,
+      cuenta_contable_id:banco_cuenta,numero_cuenta:"QA#{@token}",descripcion:'QA',estado:true)
+    gasto=qa_account(qa_insert(GrupoCuenta,descripcion:'Gasto QA',grupo:6,origen:'D',tipo:'N',estado:true),'D','N','COM')
+    qa_template('liquidacion_tarjeta',[
+      {lado:'debito',importe_key:'neto_tarjeta',ambito:'documento',selector_tipo:'cuenta_bancaria',selector_key:'banco_liquidacion_tarjeta'},
+      {lado:'debito',importe_key:'comision_tarjeta',ambito:'documento',selector_tipo:'cuenta_fija',selector_key:'comision_liquidacion_tarjeta',cuenta_contable_id:gasto,omitir_si_cero:true},
+      {lado:'credito',importe_key:'bruto_tarjeta',ambito:'documento',selector_tipo:'cuenta_origen',selector_key:'cuenta_tarjeta_origen'}])
+    params={origen_type:'CabeceraFactura',origen_id:f.id,cuenta_bancaria_id:cuenta,fecha_efectiva:'2026-12-10',
+      bruto:60,comision:3,neto:57,evidencia:'QA',request_key:SecureRandom.uuid}
+    liquidador=Contabilidad::LiquidacionesTarjetas.new
+    assert_raises(Contabilidad::LiquidacionesTarjetas::Error) { liquidador.crear!(params.merge(bruto:100,neto:97),actor:@actor) }
+    l=liquidador.crear!(params,actor:@actor)
+    assert_equal l.id,liquidador.crear!(params,actor:@actor).id
+    assert_equal 60,qa_gl('liquidacion_tarjeta',l).sum(:valor_credito_decimal).to_i
+    reversa=liquidador.revertir!(liquidacion_id:l.id,params:{fecha_efectiva:'2026-12-10',motivo:'QA',
+      evidencia:'QA',request_key:SecureRandom.uuid},actor:@actor)
+    assert_equal 60,qa_gl('reversa_liquidacion_tarjeta',reversa).sum(:valor_debito_decimal).to_i
+  ensure
+    ENV[key]=previous
+  end
   test 'rechazo y condicional no contabilizan ni generan saldo' do
     %w[rejected accepted_conditional].each do |status|
       p = payload

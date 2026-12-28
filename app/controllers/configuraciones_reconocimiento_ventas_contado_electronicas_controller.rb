@@ -40,7 +40,7 @@ class ConfiguracionesReconocimientoVentasContadoElectronicasController < Configu
   def alcance_contado
     alcance = params[:alcance].presence || 'contado'
     raise Contabilidad::ReconocimientoVentaElectronica::Error, 'Alcance de contado inválido.' unless
-      %w[contado contado_mixto_local contado_tarjeta_local].include?(alcance)
+      %w[contado contado_mixto_local contado_tarjeta_local contado_efectivo_tarjeta_local].include?(alcance)
     alcance
   end
 end
