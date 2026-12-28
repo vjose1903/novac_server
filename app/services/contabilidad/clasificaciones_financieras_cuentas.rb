@@ -50,6 +50,21 @@ module Contabilidad
       }
     end
 
+    # Resuelve la categoría vigente de una cuenta sin recorrer todo el catálogo.
+    def categoria_resultados(cuenta:, fecha:)
+      fecha = normalizar_fecha!(fecha)
+      ids = []
+      actual = cuenta
+      while actual
+        raise ErrorOperacion, 'La jerarquía de cuentas contiene un ciclo.' if ids.include?(actual.id)
+        ids << actual.id
+        actual = actual.cuenta_control
+      end
+      opciones = ClasificacionFinancieraCuenta.where(cuenta_contable_id: ids)
+        .where('vigente_desde <= ?', fecha).order(vigente_desde: :desc, id: :desc).group_by(&:cuenta_contable_id)
+      resolver_dimension(cuenta, opciones, :estado_resultados_categoria)
+    end
+
     def guardar!(atributos:, actor:)
       raise ErrorOperacion, 'Debe iniciar sesión para registrar una clasificación.' unless actor
 

@@ -143,3 +143,19 @@ Con `confirmar: false` se devuelven `valido`, `filas` con errores por fila y `er
 GET y POST `/conciliaciones_bancarias/:id/transitos` consultan y registran clasificaciones de líneas GL con permiso read_one y add_line respectivamente. POST requiere `detalle_asiento_contable_id`, `tipo` (cheque_pendiente o deposito_transito), `motivo` y `request_key`. No crea asientos. GET devuelve `habilitado` y `candidatos`; una línea arrastrada puede emparejarse mediante el endpoint match existente cuando aparezca en el extracto siguiente.
 
 El cierre local exige clasificar todas las líneas GL sin match. El saldo inicial del extracto más los tránsitos históricos debe coincidir con el mayor. Los tránsitos resueltos dejan de sumar al saldo ajustado. Se conservan motivo, actor y valores históricos; las conciliaciones FX mantienen su contrato actual.
+
+## Identificación de comisiones e intereses
+
+GET `/conciliaciones_bancarias/:id/partidas/:partida_id/cargos_candidatos` requiere
+`conciliacion_bancaria.read_candidates`. Devuelve líneas de asientos manuales
+validados que coinciden exactamente con el extracto local y tienen una
+contrapartida nominal compatible según su clasificación financiera vigente.
+El usuario prepara y aprueba el asiento por el flujo existente.
+
+POST `/conciliaciones_bancarias/:id/partidas/:partida_id/identificar_cargo` requiere
+`identificar_cargo` y `match`. Enviar `tipo` (comision o interes),
+`detalle_asiento_contable_id`, `motivo` y `request_key`. Se registra la
+identificación y el match en una transacción, sin crear asientos. Repetir la
+misma solicitud devuelve la evidencia existente. La partida incluye
+`cargo_bancario`. No se permite desvincularla individualmente; la cancelación
+de la conciliación abierta conserva la identificación y el historial.

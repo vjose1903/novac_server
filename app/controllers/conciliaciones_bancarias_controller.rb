@@ -57,6 +57,22 @@ class ConciliacionesBancariasController < ApplicationController
     render_error(error)
   end
 
+  def cargos_candidatos
+    data = Contabilidad::IdentificadorCargosBancarios.new.candidatos(id: params[:id], partida_id: params[:partida_id])
+    render json: { data: data, msg: [] }
+  rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
+  def identificar_cargo
+    datos = params.permit(:tipo, :motivo, :request_key, :detalle_asiento_contable_id).to_h.symbolize_keys
+    data = Contabilidad::IdentificadorCargosBancarios.new.registrar!(id: params[:id], partida_id: params[:partida_id],
+      atributos: datos, actor: current_user)
+    render json: { data: data, msg: ['Cargo bancario identificado y conciliado.'] }, status: :created
+  rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
   def match
     if params[:detalle_ids].present?
       data = servicio.emparejar_grupo!(conciliacion_id: params[:id], partida_id: params[:partida_id],
@@ -98,6 +114,7 @@ class ConciliacionesBancariasController < ApplicationController
     accion = {
       'index' => 'read_all', 'show' => 'read_one', 'candidatos' => 'read_candidates', 'create' => 'create',
       'partidas' => 'add_line', 'importar_partidas' => 'add_line', 'transitos' => 'read_one', 'registrar_transito' => 'add_line',
+      'cargos_candidatos' => 'read_candidates', 'identificar_cargo' => 'identificar_cargo',
       'match' => 'match', 'unmatch' => 'unmatch', 'close' => 'close', 'cancel' => 'cancel'
     }.fetch(action_name)
 
@@ -108,6 +125,10 @@ class ConciliacionesBancariasController < ApplicationController
 
     autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
       .where(permisos: { descripcion: 'conciliacion_bancaria' }, acciones: { descripcion: accion }).exists?
+    if autorizado && action_name == 'identificar_cargo'
+      autorizado = current_user.roles_permisos_acciones.joins(permiso_accion: %i[permiso accion])
+        .where(permisos: { descripcion: 'conciliacion_bancaria' }, acciones: { descripcion: 'match' }).exists?
+    end
     return if autorizado
 
     render json: { data: nil, msg: ['No tiene permiso para administrar conciliaciones bancarias.'] }, status: :forbidden

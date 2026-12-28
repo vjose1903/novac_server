@@ -14,6 +14,8 @@ class CabezaAsientoContable < ApplicationRecord
   before_save :asegurar_lock_conciliacion_gl, if: :afecta_movimientos_gl?
   before_save :proteger_refecha_con_detalles_monetarios_sin_evidencia, if: :cambio_fecha_equivalente?
   before_destroy :bloquear_borrado_en_conciliacion_cerrada, prepend: true
+  before_update :proteger_asiento_cargo_bancario
+  before_destroy :proteger_asiento_cargo_bancario
   before_update :proteger_asiento_conciliado
   before_destroy :proteger_asiento_conciliado
   before_update :proteger_desactivacion_detalles_monetarios, if: -> { will_save_change_to_estado? && estado == false }
@@ -273,6 +275,16 @@ class CabezaAsientoContable < ApplicationRecord
       .where(detalles_asientos_contables: { cabeza_asiento_contable_id: id }, aperturas_efectivo_divisas: { estado: 'aprobada' }).exists?
 
     errors.add(:base, 'Este asiento respalda una posición inicial FX aprobada; debe corregirse mediante un asiento compensatorio.')
+    throw(:abort)
+  end
+
+  def proteger_asiento_cargo_bancario
+    return unless persisted?
+    CabezaAsientoContable.where(id: id).lock.load
+    return unless IdentificacionCargoBancario.joins(:detalle_asiento_contable)
+      .where(detalles_asientos_contables: { cabeza_asiento_contable_id: id }).exists?
+
+    errors.add(:base, 'El asiento respalda un cargo bancario identificado; conserve su historia.')
     throw(:abort)
   end
 

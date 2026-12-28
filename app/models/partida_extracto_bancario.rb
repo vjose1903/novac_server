@@ -4,6 +4,8 @@ class PartidaExtractoBancario < ApplicationRecord
   belongs_to :usuario_creador, class_name: 'User'
   has_many :conciliaciones_bancarias_matches, class_name: 'ConciliacionBancariaMatch', dependent: :restrict_with_error
 
+  has_one :identificacion_cargo_bancario, dependent: :restrict_with_error
+
   validates :fecha, :referencia, :descripcion, :monto, presence: true
   validates :referencia, uniqueness: { scope: :conciliacion_bancaria_id, case_sensitive: false }
   validates :monto, numericality: { other_than: 0 }

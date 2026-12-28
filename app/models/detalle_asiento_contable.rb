@@ -44,6 +44,8 @@ class DetalleAsientoContable < ApplicationRecord
   before_update :proteger_detalle_legacy_moneda_extranjera
   before_destroy :proteger_borrado_detalle_legacy_moneda_extranjera
   before_destroy :bloquear_borrado_en_conciliacion_cerrada
+  before_save :proteger_detalle_cargo_bancario
+  before_destroy :proteger_detalle_cargo_bancario
   before_update :proteger_detalle_conciliacion_cerrada
   before_destroy :proteger_detalle_conciliacion_cerrada
 
@@ -106,6 +108,17 @@ class DetalleAsientoContable < ApplicationRecord
     return unless asiento_persistido&.cierre_anual_id_in_database.present?
 
     errors.add(:base, 'Los detalles de asientos de cierre anual no se pueden editar ni eliminar.')
+    throw(:abort)
+  end
+
+  def proteger_detalle_cargo_bancario
+    ids = [cabeza_asiento_contable_id, (cabeza_asiento_contable_id_in_database if persisted?)].compact.uniq
+    return if ids.empty?
+    CabezaAsientoContable.where(id: ids).order(:id).lock.load
+    return unless IdentificacionCargoBancario.joins(:detalle_asiento_contable)
+      .where(detalles_asientos_contables: { cabeza_asiento_contable_id: ids }).exists?
+
+    errors.add(:base, 'El asiento respalda un cargo bancario identificado; conserve su historia.')
     throw(:abort)
   end
 

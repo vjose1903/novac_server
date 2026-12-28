@@ -188,6 +188,7 @@ module Contabilidad
         conciliacion = ::ConciliacionBancaria.lock.find(conciliacion_id)
         exigir_abierta!(conciliacion)
         partida = conciliacion.partidas_extractos_bancarios.lock.find(partida_id)
+        raise ErrorOperacion, 'La identificación del cargo conserva su vínculo; cancele la conciliación si requiere corregirlo.' if partida.identificacion_cargo_bancario
         matches = partida.conciliaciones_bancarias_matches.activos.order(:id).lock.to_a
         raise ErrorOperacion, 'La partida no tiene un match activo.' if matches.empty?
         momento = Time.current
@@ -840,6 +841,7 @@ module Contabilidad
       {
         id: partida.id, fecha: partida.fecha, referencia: partida.referencia, descripcion: partida.descripcion,
         monto: decimal_string(partida.monto), usuario_creador_id: partida.usuario_creador_id,
+        cargo_bancario: IdentificadorCargosBancarios.serializar(partida.identificacion_cargo_bancario),
         match: match && serializar_match(match),
         matches_activos: activos.map { |item| serializar_match(item) },
         historial_matches: historial_matches.map { |item| serializar_match(item) }

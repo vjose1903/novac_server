@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_290000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_300000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -69,6 +69,28 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_290000) do
     t.string "reviewer", null: false
     t.timestamptz "adopted_at", null: false
     t.timestamptz "rolled_back_at"
+  end
+
+  create_table "identificaciones_cargos_bancarios", force: :cascade do |t|
+    t.bigint "partida_extracto_bancario_id", null: false
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.bigint "cuenta_contrapartida_id", null: false
+    t.bigint "usuario_id", null: false
+    t.string "tipo", null: false
+    t.string "motivo", limit: 500, null: false
+    t.string "request_key", null: false
+    t.decimal "monto_snapshot", precision: 20, scale: 6, null: false
+    t.date "fecha_libro", null: false
+    t.string "codigo_asiento", null: false
+    t.jsonb "clasificacion_snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cuenta_contrapartida_id"], name: "idx_cargo_banco_contrapartida"
+    t.index ["detalle_asiento_contable_id"], name: "idx_cargo_banco_detalle"
+    t.index ["partida_extracto_bancario_id"], name: "idx_cargo_banco_partida", unique: true
+    t.index ["request_key"], name: "idx_cargo_banco_clave", unique: true
+    t.index ["usuario_id"], name: "index_identificaciones_cargos_bancarios_on_usuario_id"
+    t.check_constraint "tipo::text = ANY (ARRAY['comision'::character varying, 'interes'::character varying]::text[])", name: "chk_cargo_banco_tipo"
   end
 
   create_table "acciones", force: :cascade do |t|
@@ -4503,6 +4525,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_290000) do
     t.index ["user_id"], name: "index_vehiculos_on_user_id"
   end
 
+  add_foreign_key "identificaciones_cargos_bancarios", "cuentas_contables", column: "cuenta_contrapartida_id"
+  add_foreign_key "identificaciones_cargos_bancarios", "detalles_asientos_contables"
+  add_foreign_key "identificaciones_cargos_bancarios", "partidas_extractos_bancarios", column: "partida_extracto_bancario_id"
+  add_foreign_key "identificaciones_cargos_bancarios", "users", column: "usuario_id"
   add_foreign_key "evidencias_ultimo_costo", "asignaciones_faltantes_notas_credito", column: "asignacion_faltante_nota_credito_id"
   add_foreign_key "evidencias_ultimo_costo", "asignaciones_regularizacion_faltantes", column: "asignacion_regularizacion_faltante_id"
   add_foreign_key "evidencias_ultimo_costo", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id"
