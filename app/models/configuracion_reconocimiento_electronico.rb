@@ -8,8 +8,10 @@ class ConfiguracionReconocimientoElectronico < ApplicationRecord
   validates :reconocimiento, inclusion: { in: %w[al_aceptar_dgii] }
   validates :fecha_contable, inclusion: { in: %w[fecha_documento] }
   validates :inventario, inclusion: { in: %w[al_aceptar_dgii] }
+  validates :alcance, inclusion: { in: %w[credito contado] }
+  validates :pago, inclusion: { in: %w[al_aceptar_dgii] }, if: -> { alcance == 'contado' }
 
-  def self.vigente(fecha)
-    where('vigente_desde <= ?', fecha).order(vigente_desde: :desc).first
+  def self.vigente(fecha, alcance: 'credito')
+    where(alcance: alcance).where('vigente_desde <= ?', fecha).order(vigente_desde: :desc).first
   end
 end

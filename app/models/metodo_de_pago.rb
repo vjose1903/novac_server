@@ -15,6 +15,9 @@ class MetodoDePago < ApplicationRecord
   before_create :proteger_origen_liquidacion_tarjeta
   before_update :proteger_origen_liquidacion_tarjeta
   before_destroy :proteger_origen_liquidacion_tarjeta
+  before_update :proteger_reconocimiento_venta_contado
+  before_destroy :proteger_reconocimiento_venta_contado
+  before_create :proteger_alta_reconocimiento_venta_contado
 
   def self.normalizar(pagos, total, forma_pago_legacy)
     source = Array(pagos).presence || [{ forma_pago: forma_pago_legacy, monto: total }]
@@ -52,6 +55,22 @@ class MetodoDePago < ApplicationRecord
   end
 
   private
+
+  def proteger_alta_reconocimiento_venta_contado
+    return unless metodo_de_pago_able_type == 'CabeceraFactura'
+    return unless ReconocimientoVentaElectronica.exists?(cabecera_factura_id: metodo_de_pago_able_id)
+
+    errors.add(:base, 'La venta conserva pagos históricos de reconocimiento electrónico.')
+    throw(:abort)
+  end
+
+  def proteger_reconocimiento_venta_contado
+    return unless metodo_de_pago_able_type_in_database == 'CabeceraFactura'
+    return unless ReconocimientoVentaElectronica.exists?(cabecera_factura_id: metodo_de_pago_able_id_in_database)
+
+    errors.add(:base, 'El pago conserva evidencia del reconocimiento electrónico.')
+    throw(:abort)
+  end
 
   def proteger_origen_liquidacion_tarjeta
     tipo = persisted? ? metodo_de_pago_able_type_in_database : metodo_de_pago_able_type

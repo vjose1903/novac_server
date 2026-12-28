@@ -638,6 +638,11 @@ class CabeceraFactura < ApplicationRecord
       compra_local_contado = cabecera_factura.tipo.to_s.downcase == TiposFacturasDescripcion.compra.downcase &&
         cabecera_factura.condicion.to_s.casecmp('Contado').zero? &&
         cabecera_factura.divisa&.estado && cabecera_factura.divisa.is_principal
+      if system_has_contabilidad == true && cabecera_factura.tipo.to_s.casecmp('venta').zero? &&
+          cabecera_factura.serie == SerieFactura.electronica && cabecera_factura.condicion == 'Contado' &&
+          !MetodoDePago.contado_en_efectivo_completo?(pagos, cabecera_factura.total_factura)
+        return set_error_response(Response.new, 'El efectivo de contado debe coincidir exactamente con el total.')
+      end
       if system_has_contabilidad == true && compra_local_contado &&
           !MetodoDePago.total_coincide?(pagos, cabecera_factura.total_factura)
         return set_error_response(

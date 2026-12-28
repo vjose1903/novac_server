@@ -16,7 +16,7 @@ module Contabilidad
       ENV.fetch('NOVAC_VENTA_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
     end
 
-    def self.configurar!(atributos:, actor:)
+    def self.configurar!(atributos:, actor:, alcance: 'credito')
       raise Error, 'Se requiere un usuario activo para configurar el reconocimiento.' unless actor&.id && User.exists?(id: actor.id, estado: true)
 
       fecha = Date.iso8601(atributos.fetch(:vigente_desde).to_s)
@@ -25,18 +25,21 @@ module Contabilidad
 
       ConfiguracionReconocimientoElectronico.transaction do
         AdvisoryLock.acquire!('configuracion-reconocimiento-electronico')
-        anterior = ConfiguracionReconocimientoElectronico.order(version: :desc).first
+        anterior = ConfiguracionReconocimientoElectronico.where(alcance: alcance).order(version: :desc).first
         raise Error, 'La nueva vigencia debe ser posterior a la última registrada.' if anterior && fecha <= anterior.vigente_desde
 
-        ConfiguracionReconocimientoElectronico.create!(atributos.merge(vigente_desde: fecha,
-          version: (anterior&.version || 0) + 1, actor: actor))
+        version = ConfiguracionReconocimientoElectronico.maximum(:version).to_i + 1
+        ConfiguracionReconocimientoElectronico.create!(atributos.merge(vigente_desde: fecha, alcance: alcance,
+          version: version, actor: actor))
       end
     rescue KeyError, Date::Error, ArgumentError, ActiveRecord::RecordInvalid => error
       raise Error, error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : 'La configuración de reconocimiento es inválida.'
     end
 
     def self.validar_solicitud!(params)
-      raise Error, 'La venta electrónica con contabilidad requiere una política aprobada de reconocimiento.' unless habilitada?
+      contado = (params[:condicion] || params['condicion']).to_s == 'Contado'
+      habilitada = contado ? ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' : habilitada?
+      raise Error, 'La venta electrónica con contabilidad requiere una política aprobada de reconocimiento.' unless habilitada
       raise Error, 'El servicio de envío electrónico debe estar habilitado para reconocer la venta.' unless
         ActiveModel::Type::Boolean.new.cast(ENV.fetch('USE_DGII_MICROSERVICE', 'true'))
       p = (params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h).with_indifferent_access
@@ -44,7 +47,8 @@ module Contabilidad
       flags = %i[is_external is_adelantada is_nota is_viaje pagada tiene_nota]
       incompatible = flags.any? { |key| boolean.cast(p[key]) == true } ||
         p[:pre_factura].present? || p[:cotizacion].present? || Array(p[:movimientos_viaje]).any? ||
-        Array(p[:metodos_de_pago]).any? || p[:condicion].to_s != 'Crédito'
+        (contado ? !MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || Array(p[:metodos_de_pago]).any? { |m| m[:divisa_id].present? || m[:tasa_cambio_id].present? || m[:cuenta_bancaria_id].present? } : Array(p[:metodos_de_pago]).any?) ||
+        !%w[Crédito Contado].include?(p[:condicion].to_s)
       detalles = Array(p[:detalle_facturas])
       incompatible ||= detalles.empty? || detalles.any? do |d|
         next true unless d.respond_to?(:with_indifferent_access)
@@ -54,12 +58,12 @@ module Contabilidad
           boolean.cast(d[:is_defectuoso]) == true || d[:recepcion_compra_detalle_id].present? ||
           Array(d[:asignaciones_conduces]).any?
       end
-      raise Error, 'Solo está habilitada la venta electrónica normal local a crédito, sin conduces, devoluciones ni pagos.' if incompatible
+      raise Error, 'Solo se admiten ventas electrónicas normales locales a crédito sin pagos o de contado con efectivo exacto, sin conduces ni devoluciones.' if incompatible
       tipo = TipoFactura.find_by(id: p[:tipo_factura_id])
       documento = TipoFactura.find_by(id: p[:FACTURA_DE])
       unless tipo && documento && tipo.serie == 'electronica' && documento.serie == 'electronica' &&
-          %w[factura_de_credito_fiscal factura_de_consumo].include?(tipo.key) && documento.key == 'venta_credito'
-        raise Error, 'El tipo de documento no corresponde a una venta electrónica a crédito compatible.'
+          %w[factura_de_credito_fiscal factura_de_consumo].include?(tipo.key) && documento.key == (contado ? 'venta_contado' : 'venta_credito')
+        raise Error, 'El tipo de documento no corresponde a una venta electrónica compatible.'
       end
       principales = Divisa.where(estado: true, is_principal: true).limit(2).to_a
       unless principales.one? && (p[:divisa_id].blank? || p[:divisa_id].to_s == principales.first.id.to_s)
@@ -74,14 +78,20 @@ module Contabilidad
       raise Error, 'La venta no tiene fecha contable válida.' unless fecha
       PeriodoFiscal.with_open_period_for!(fecha)
       AdvisoryLock.acquire!('configuracion-reconocimiento-electronico')
-      config = ConfiguracionReconocimientoElectronico.vigente(fecha)
+      contado = factura.condicion == 'Contado'
+      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: contado ? 'contado' : 'credito')
       raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
       unless factura.divisa&.estado? && factura.divisa.is_principal? && factura.cliente&.estado? && factura.is_external == false
         raise Error, 'Se requiere cliente activo y moneda funcional local para el reconocimiento.'
       end
       raise Error, 'El cliente debe permanecer activo.' unless Cliente.lock.find(factura.cliente_id).estado?
-      raise Error, 'La factura debe conservar el saldo íntegro pendiente.' unless
-        factura.balance.to_d == factura.total_factura.to_d && !factura.pagada?
+      if contado
+        raise Error, 'El efectivo de contado debe coincidir exactamente con el total.' unless
+          MetodoDePago.contado_en_efectivo_completo?(factura.metodos_de_pago, factura.total_factura)
+      else
+        raise Error, 'La factura debe conservar el saldo íntegro pendiente.' unless
+          factura.balance.to_d == factura.total_factura.to_d && !factura.pagada?
+      end
       plantillas = validar_plantillas!(factura)
       reservas = reservas_de(factura)
       reservas.each do |articulo_id, cantidad|
@@ -104,9 +114,13 @@ module Contabilidad
     end
 
     def self.snapshot_de(factura, config_id)
-      { 'configuracion_id' => config_id, 'cabecera' => factura.attributes.slice(*CABECERA).as_json,
+      snapshot = { 'configuracion_id' => config_id, 'cabecera' => factura.attributes.slice(*CABECERA).as_json,
         'detalles' => factura.detalle_facturas.order(:id).map { |d| d.attributes.slice(*DETALLE).as_json },
         'reservas' => reservas_de(factura).transform_keys(&:to_s).transform_values { |v| v.to_s('F') } }
+      if factura.condicion == 'Contado'
+        snapshot['pagos'] = factura.metodos_de_pago.order(:id).map { |p| p.attributes.slice('id', 'forma_pago', 'monto').as_json }
+      end
+      snapshot
     end
 
     def self.reservas_de(factura)
@@ -140,13 +154,13 @@ module Contabilidad
     end
 
     def self.validar_plantillas!(factura)
-      claves = ['factura_venta_credito']
+      claves = [factura.condicion == 'Contado' ? 'factura_venta_contado' : 'factura_venta_credito']
       claves << 'factura_venta_costo_ventas' if reservas_de(factura).any?
       claves.to_h do |clave|
         plantillas = PlantillaAsientoAutomatico.vigente(clave, factura.fecha_equivalente.to_date).limit(2).to_a
         raise Error, "Se requiere una plantilla publicada y vigente para #{clave}." unless plantillas.one?
         plantillas.first.validar_completa!
-        if clave == 'factura_venta_credito'
+        if %w[factura_venta_credito factura_venta_contado].include?(clave)
           preview = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(plantilla: plantillas.first, factura: factura)
           raise Error, preview[:bloqueo] unless preview[:puede_contabilizar]
           resolucion = preview[:lineas].map { |l| l.slice(:orden, :cuenta_contable_id, :rol_contable, :tercero_type, :tercero_id, :entidad_type, :entidad_id) }
@@ -216,8 +230,10 @@ module Contabilidad
         unless validar_plantillas!(factura) == registro.snapshot['plantillas']
           raise Error, 'Las plantillas o cuentas cambiaron desde la reserva fiscal; se requiere revisión.'
         end
-        balance = Cliente.calculate_balance_cliente(factura.cliente_id, factura.total_factura, '+')
-        raise Error, balance.get_msgs.to_a.join(' ') unless balance.status_valid
+        unless factura.condicion == 'Contado'
+          balance = Cliente.calculate_balance_cliente(factura.cliente_id, factura.total_factura, '+')
+          raise Error, balance.get_msgs.to_a.join(' ') unless balance.status_valid
+        end
         factura.detalle_facturas.order(:id).each do |detalle|
           result = detalle.procesos_detalle({ vende_sin_inventario: false }, factura,
             idempotency_key: "reconocimiento-#{registro.id}", origen_factura: factura)
