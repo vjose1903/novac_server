@@ -82,6 +82,14 @@ class CabeceraFactura < ApplicationRecord
   before_update :proteger_reconocimiento_electronico
   before_destroy -> { proteger_reconocimiento_electronico(true) }
   before_destroy :proteger_apertura_auxiliar
+  before_update :proteger_origen_conversion_informativa
+  before_destroy :proteger_origen_conversion_informativa
+
+  def proteger_origen_conversion_informativa
+    return unless persisted? && ConversionInformativa.exists?(origen_id: id)
+    errors.add(:base, 'El documento informativo conserva una conversión histórica.')
+    throw :abort
+  end
 
   # Callbacks
   after_create :generar_identificador
@@ -437,9 +445,13 @@ class CabeceraFactura < ApplicationRecord
 
   def self.create_factura(params, is_save = false, encolar_fallo: true, solicitud_reproceso: nil)
     res = Response.new
-    if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
-        (obtener_parametro(params, :pre_factura).present? || obtener_parametro(params, :cotizacion).present?)
-      return set_error_response(res, 'La conversión de prefactura o cotización requiere una política contable aprobada para el documento de origen; no se modificó su saldo.')
+    if system_has_contabilidad == true && (obtener_parametro(params, :pre_factura).present? || obtener_parametro(params, :cotizacion).present?)
+      begin
+        raise Contabilidad::ConversionInformativa::Error, 'La conversión informativa requiere contabilidad activa.' unless
+          obtener_parametro(params, :tipo).to_s.casecmp('venta').zero?
+      rescue Contabilidad::ConversionInformativa::Error => error
+        return set_error_response(res, error.message)
+      end
     end
     if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
         obtener_parametro(params, :serie).to_s == SerieFactura.electronica.to_s
@@ -496,6 +508,8 @@ class CabeceraFactura < ApplicationRecord
           )
         end
 
+        conversion = Contabilidad::ConversionInformativa.preparar!(params) if system_has_contabilidad == true
+        dgii_creation_context[:conversion_informativa] = conversion
         res = validar_y_crear_factura(
           params,
           is_save,
@@ -512,6 +526,7 @@ class CabeceraFactura < ApplicationRecord
         response_payload = res.get_data
         record_id = response_payload.respond_to?(:[]) ? (response_payload[:id] || response_payload['id']) : nil
         raise ActiveRecord::Rollback if record_id.blank?
+        Contabilidad::ConversionInformativa.registrar!(conversion, CabeceraFactura.find(record_id), User.find(get_current_user[:id])) if conversion
 
         Inventario::Idempotency.store_request!(
           entity_type: 'cabecera_factura',
@@ -531,7 +546,7 @@ class CabeceraFactura < ApplicationRecord
         )
         res.add_msg("Solicitud contable ##{pendiente.id} pendiente de reproceso.") if pendiente.respond_to?(:id)
       end
-    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict => error
+    rescue Inventario::Idempotency::Error, Inventario::Idempotency::Conflict, Contabilidad::ConversionInformativa::Error => error
       res.add_msg(error.message)
       res.set_status(HTTP_STATUS_CODE[:conflict])
     rescue ActiveRecord::RecordNotUnique
@@ -1210,8 +1225,8 @@ class CabeceraFactura < ApplicationRecord
     cabecera_factura.is_nota                  = params[:is_nota]
     cabecera_factura.is_viaje                 = params[:is_viaje]
     cabecera_factura.tiene_nota               = params[:tiene_nota]
-    cabecera_factura.pre_factura              = params[:pre_factura]
-    cabecera_factura.cotizacion               = params[:cotizacion]
+    cabecera_factura.pre_factura              = params[:pre_factura] unless dgii_creation_context[:conversion_informativa]
+    cabecera_factura.cotizacion               = params[:cotizacion] unless dgii_creation_context[:conversion_informativa]
     cabecera_factura.serie                    = params[:serie]
     cabecera_factura.is_external              = params[:is_external] if params.key?(:is_external)
     cabecera_factura.can_pagar                = can_pagar_por_fecha_catalogo?(params[:tipo])
@@ -1646,6 +1661,8 @@ class CabeceraFactura < ApplicationRecord
     unless self.estado
       return res
     end
+
+    return res if system_has_contabilidad == true && self.class.dgii_creation_context[:conversion_informativa]
 
     unless self.pre_factura.nil?
       res = CabeceraFactura.payFactura(self.pre_factura, {'deposito' => self.total_factura}, true)
@@ -2149,6 +2166,8 @@ class CabeceraFactura < ApplicationRecord
       factura_actual = CabeceraFactura.find_by(id: params[:id])
       Cliente.lock.find_by(id: factura_actual.cliente_id) if factura_actual&.cliente_id
       factura_actual&.reload(lock: true)
+      return set_error_response(res, 'Una conversión informativa conserva su historial; registre una nueva operación.') if
+        factura_actual && Contabilidad::ConversionInformativa.protegido?(factura_actual.id)
       res_validado         = verificate_can_update_factura(params[:id])
 
       if res_validado.status_valid
@@ -2867,6 +2886,11 @@ class CabeceraFactura < ApplicationRecord
     res               = Response.new
     CabeceraFactura.transaction do
       factura_a_pagar = CabeceraFactura.lock.find_by(id: factura_id)
+      if ConversionInformativa.exists?(origen_id: factura_id)
+        res.add_msg('El documento informativo ya fue convertido y no admite pagos.')
+        res.set_status(HTTP_STATUS_CODE[:conflict])
+        raise ActiveRecord::Rollback
+      end
       if ReemplazoFiscalElectronico.where(factura_origen_id: factura_id, estado: 'pendiente').exists? ||
           ReemplazoFiscalElectronico.exists?(factura_fiscal_id: factura_id)
         res.add_msg('La factura tiene un reemplazo pendiente o es un espejo fiscal sin saldo propio.')
@@ -3033,7 +3057,9 @@ class CabeceraFactura < ApplicationRecord
           false
         end
 
-        if !documento.estado
+        if Contabilidad::ConversionInformativa.protegido?(documento.id)
+          error_messages << 'El documento conserva una conversión informativa y no se puede eliminar ni anular.'
+        elsif !documento.estado
           error_messages << 'El documento ya está anulado.'
         elsif documento.es_apertura_auxiliar?
           error_messages << 'Los documentos de apertura no se anulan ni eliminan; revierta su liquidación cuando corresponda.'

@@ -504,6 +504,7 @@ Rails.application.routes.draw do
     get :pendientes, on: :collection
     post :reconsultar, on: :member
   end
+  resources :configuraciones_conversiones_informativas, only: [:index, :create]
   resources :configuraciones_reconocimiento_notas_credito, only: [:index, :create] do
     get :pendientes, on: :collection
     post :reconsultar, on: :member

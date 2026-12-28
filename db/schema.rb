@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_180001) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_190001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1232,6 +1232,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_180001) do
     t.index ["user_actualizacion_id"], name: "index_configuraciones_cierres_anuales_on_user_actualizacion_id"
   end
 
+  create_table "configuraciones_conversiones_informativas", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "tratamiento", null: false
+    t.string "motivo", limit: 1000, null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_configuraciones_conversiones_informativas_on_actor_id"
+    t.index ["version"], name: "idx_cfg_conversion_info_version", unique: true
+    t.index ["vigente_desde"], name: "idx_cfg_conversion_info_vigencia", unique: true
+  end
+
   create_table "configuraciones_entidades_cuentas", force: :cascade do |t|
     t.string "descripcion"
     t.string "entidad"
@@ -1464,6 +1477,21 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_180001) do
     t.datetime "created_at", precision: nil, null: false
     t.datetime "updated_at", precision: nil, null: false
     t.index ["articulo_id"], name: "index_contenido_articulos_on_articulo_id"
+  end
+
+  create_table "conversiones_informativas", force: :cascade do |t|
+    t.bigint "origen_id", null: false
+    t.bigint "destino_id", null: false
+    t.bigint "configuracion_conversion_informativa_id", null: false
+    t.bigint "actor_id", null: false
+    t.jsonb "snapshot", null: false
+    t.string "huella", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_conversiones_informativas_on_actor_id"
+    t.index ["configuracion_conversion_informativa_id"], name: "idx_conversion_info_config"
+    t.index ["destino_id"], name: "index_conversiones_informativas_on_destino_id", unique: true
+    t.index ["origen_id"], name: "index_conversiones_informativas_on_origen_id", unique: true
   end
 
   create_table "costo_fletes", force: :cascade do |t|
@@ -4480,6 +4508,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_180001) do
   add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_acumulacion_id"
   add_foreign_key "configuraciones_cierres_anuales", "cuentas_contables", column: "cuenta_puente_id"
   add_foreign_key "configuraciones_cierres_anuales", "users", column: "user_actualizacion_id"
+  add_foreign_key "configuraciones_conversiones_informativas", "users", column: "actor_id"
   add_foreign_key "configuraciones_entidades_cuentas", "cuentas_contables"
   add_foreign_key "configuraciones_fiscales", "users", column: "actor_id"
   add_foreign_key "configuraciones_flujos_efectivos", "users", column: "user_creacion_id", on_delete: :restrict
@@ -4493,6 +4522,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_180001) do
   add_foreign_key "configuraciones_revaluacion_auxiliares_fx", "users", column: "actor_id"
   add_foreign_key "contabilizaciones_automaticas", "cabezas_asientos_contables"
   add_foreign_key "contenido_articulos", "articulos"
+  add_foreign_key "conversiones_informativas", "cabecera_facturas", column: "destino_id"
+  add_foreign_key "conversiones_informativas", "cabecera_facturas", column: "origen_id"
+  add_foreign_key "conversiones_informativas", "configuraciones_conversiones_informativas", column: "configuracion_conversion_informativa_id"
+  add_foreign_key "conversiones_informativas", "users", column: "actor_id"
   add_foreign_key "costo_fletes", "municipios"
   add_foreign_key "costos_fletes_historiales", "costo_fletes"
   add_foreign_key "costos_fletes_historiales", "users"
