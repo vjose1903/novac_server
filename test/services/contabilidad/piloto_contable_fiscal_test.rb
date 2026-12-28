@@ -91,14 +91,45 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
        t=TipoFactura.find_by!(key:key)
        qa_insert(SecuenciaFactura,tipo_factura_id:t.id,secuencia:0)
       end
+      control_cheque,transito_cheque=qa_acct(grupo,"TC#{token}",'D','R')
+      qa_template('deposito_cobro_vinculado',[
+        {lado:'debito',importe_key:'total',ambito:'documento',selector_tipo:'cuenta_bancaria',selector_key:'banco_deposito'},
+        {lado:'credito',importe_key:'total',ambito:'documento',selector_tipo:'cuenta_origen',selector_key:'cuenta_contrapartida_deposito'}])
       qa_template('recibo_ingreso',[
        {lado:'credito',importe_key:'deposito',ambito:'aplicacion',selector_tipo:'cuenta_origen',selector_key:'cuenta_por_cobrar',omitir_si_cero:true},
        {lado:'credito',importe_key:'mora',ambito:'aplicacion',selector_tipo:'cuenta_fija',selector_key:'mora',cuenta_contable_id:bankacct,omitir_si_cero:true},
-       {lado:'debito',importe_key:'monto_pago',ambito:'pago',selector_tipo:'cuenta_forma_pago',selector_key:'Efectivo',cuenta_contable_id:bankacct,omitir_si_cero:true}
+       {lado:'debito',importe_key:'monto_pago',ambito:'pago',selector_tipo:'cuenta_forma_pago',selector_key:'Efectivo',cuenta_contable_id:bankacct,omitir_si_cero:true},
+       {lado:'debito',importe_key:'monto_pago',ambito:'pago',selector_tipo:'cuenta_forma_pago',selector_key:'Cheque',cuenta_contable_id:transito_cheque,omitir_si_cero:true}
       ])
       qa_template('pago_suplidor_cheque',[
        {lado:'debito',importe_key:'deposito',ambito:'aplicacion',selector_tipo:'cuenta_origen',selector_key:'cuenta_por_pagar',omitir_si_cero:true},
        {lado:'credito',importe_key:'monto_pago',ambito:'pago',selector_tipo:'cuenta_bancaria',selector_key:'banco_cheque',omitir_si_cero:false}
+      ])
+      report=Contabilidad::ReportesContables.new
+      CuentaContable.where(id:[control,*cuentas[0,2]]).update_all(origen:'D')
+      qa_classify(control,{balance_categoria:'activo'},actor)
+      qa_classify(control2,{balance_categoria:'pasivo'},actor)
+      g3=qa_insert(GrupoCuenta,descripcion:"Patrimonio #{token}",grupo:3,origen:'test',tipo:'test',estado:true)
+      g4=qa_insert(GrupoCuenta,descripcion:"Ingreso #{token}",grupo:4,origen:'test',tipo:'test',estado:true)
+      ec,e=qa_acct(g3,"E#{token}",'C','R')
+      bc,bridge=qa_acct(g3,"B#{token}",'C','R')
+      ic,income=qa_acct(g4,"I#{token}",'C','N')
+      oc,otherasset=qa_acct(grupo,"O#{token}",'D','R')
+      [bankctrl,oc,control_cheque].each{|id|qa_classify(id,{balance_categoria:'activo'},actor)}
+      [ec,bc].each{|id|qa_classify(id,{balance_categoria:'patrimonio'},actor)}
+      qa_classify(ic,{estado_resultados_categoria:'ingreso'},actor)
+      # Operación real a crédito dentro del mismo período del piloto.
+      g6=qa_insert(GrupoCuenta,descripcion:"Gasto #{token}",grupo:6,origen:'D',tipo:'test',estado:true)
+      gc,expense=qa_acct(g6,"G#{token}",'D','N')
+      qa_classify(gc,{estado_resultados_categoria:'gasto'},actor)
+      service_type=qa_insert(TipoArticulo,descripcion:"Servicio #{token}",tipo:TipoArticuloType.servicio)
+      service=qa_insert(Articulo,tipo_articulo_id:service_type,nombre:"Servicio #{token}",codigo:"S#{token}",
+        estado:true,existencia:0,costo_principal:25,precio_principal:25,medida:'Unidad')
+      qa_template('factura_venta_credito',[
+        {lado:'debito',importe_key:'total',ambito:'documento',selector_tipo:'entidad_configurada',
+         selector_entidad:'cliente',selector_key:'cobrar',configuracion_entidad_cuenta_id:cfgs[0],omitir_si_cero:false},
+        {lado:'credito',importe_key:'base_bruta',ambito:'detalle',selector_tipo:'cuenta_fija',
+         selector_key:'ventas',cuenta_contable_id:income,omitir_si_cero:false}
       ])
       cxc=a.documentos_auxiliares.find_by!(tipo:'cxc',divisa_id:local)
       cxp=a.documentos_auxiliares.find_by!(tipo:'cxp',divisa_id:local)
@@ -117,6 +148,72 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
       qa_check(r.status_valid,"local payment #{r.get_msgs.to_a.inspect}")
       qa_check(cxp.reload.saldo[:divisa]==90,'local CxP 90')
 
+      # El cheque se deposita y rechaza con reversas históricas, sin alterar el saldo final.
+      Contabilidad::ChequesRecibidos.publicar!(atributos:{vigente_desde:'2026-01-01',motivo:'Piloto',
+        cuenta_transitoria_id:transito_cheque,tratamiento_rechazo:'revertir_cobro'},actor:actor)
+      Contabilidad::ConfiguracionLiquidacionDeposito.new.publicar!(atributos:{
+        vigente_desde:'2026-01-01',motivo:'Piloto',politica_fecha_reversa:'periodo_original',
+        origenes:[{tipo_origen:'traslado_caja',habilitado:false,modo_contrapartida:'cuenta_fija'},
+          {tipo_origen:'cobro_vinculado',habilitado:true,modo_contrapartida:'cuenta_origen_vinculada'},
+          {tipo_origen:'otro',habilitado:false,modo_contrapartida:'seleccion_documento'}]},actor:actor)
+      cheque_params=recparams.merge(total:10,bruto:10,balance_cliente:60,fecha_calculo:'2026-01-24',
+        metodos_de_pago:[{forma_pago:'Cheque',monto:10}],
+        cheques_recibidos:[{metodo_pago_indice:0,numero:"CH#{token}",banco:'Banco QA',fecha_cheque:'2026-01-23'}],
+        detalle_recibos:[{cabecera_factura_id:cxc.cabecera_factura_id,deposito:10,mora:0,pago_total:false,
+          modo_mora:'personalizada',mora_aplicable:0,balance_esperado:60}])
+      r=travel_to(Time.zone.local(2026,1,24,12)) { RecibosIngreso.create_update_recibo(ActionController::Parameters.new(cheque_params),true) }
+      qa_check(r.status_valid,"cheque recibido #{r.get_msgs.to_a.inspect}")
+      recibo=RecibosIngreso.where(cliente_id:cliente).order(id: :desc).first!
+      cheque=ChequeRecibido.find_by!(recibos_ingreso_id:recibo.id)
+      deposito=Deposito.create!(cuenta_bancaria_id:bank,divisa_id:local,user_creador_id:actor.id,
+        fecha_equivalente:Date.new(2026,1,24),monto:10,tasa:1,monto_local:10,estado:true,
+        tipo_origen:'cobro_vinculado',es_moneda_funcional_snapshot:true,divisa_codigo_snapshot:'DOP')
+      liq=Contabilidad::LiquidacionesDepositos.new.liquidar!(deposito:deposito,fecha_liquidacion:'2026-01-24',
+        request_key:'piloto-cheque-deposito',evidencia_bancaria:'Piloto',recibo_ingreso_id:recibo.id,
+        cheque_recibido_id:cheque.id,actor:actor)
+      rechazo=Contabilidad::RechazosChequesRecibidos.new
+      rechazo_args={cheque_id:cheque.id,fecha_efectiva:'2026-01-24',motivo:'Rechazo QA',
+        evidencia_bancaria:'Aviso QA',request_key:'piloto-cheque-rechazo',actor:actor}
+      rechazado=rechazo.rechazar!(**rechazo_args)
+      qa_check(rechazado.reversion_liquidacion_deposito_id==liq.reversion.id &&
+        rechazo.rechazar!(**rechazo_args).id==rechazado.id && cxc.reload.saldo[:divisa]==60,
+        'cheque depositado y rechazado restaura CxC sin duplicación')
+
+      chctrl,chacct=qa_acct(grupo,"BCO#{token}",'D','R')
+      chbank=qa_insert(CuentaBancaria,banco_id:banco,tipo_cuenta_bancaria_id:banco_tipo,divisa_id:local,
+        cuenta_contable_id:chacct,numero_cuenta:"COM#{token}",descripcion:'Banco cargos QA',estado:true)
+      efe=Contabilidad::ConfiguracionFlujoEfectivo.new
+      politicas=PoliticaFlujoEfectivo::OPCIONES.except('base_ajuste_indirecto').map{|k,v|{politica:k,opcion:({'transferencias_propias'=>'excluir_del_flujo','efectivo_restringido'=>'incluir_con_efectivo','moneda_extranjera'=>'sin_saldos_en_moneda_extranjera','partidas_no_monetarias'=>'bloquear_si_falta_ajuste'}.fetch(k,'operacion'))}}
+      catalogo=efe.send(:opciones_selectores_evento).select{|x|%w[RecibosIngreso PagoFactura LiquidacionDeposito Deposito].include?(x[:fuente])}
+      reglas=catalogo.select{|x| %w[pago_suplidor_cheque medio_pago_efectivo banco_deposito].include?(x[:rol])}.map.with_index{|x,i| x.slice(:fuente,:evento,:rol,:plantilla_key,:plantilla_version).merge(selector_tipo:'evento',actividad:'operacion',rubro:"Cobros y pagos #{i}",orden:i+1)}
+      reglas << {selector_tipo:'manual',actividad:'operacion',rubro:'Comisiones',orden:reglas.size+1}
+      begin
+      efecfg=efe.publicar!(atributos:{vigente_desde:'2026-01-01',motivo:'Piloto QA',metodo:'directo',cuentas:[bankacct,chacct].map{|id| {cuenta_contable_id:id,clasificacion:'efectivo',restringida:false}},politicas:politicas,reglas:reglas},actor:actor)
+      rescue ActiveRecord::RecordInvalid => e
+       puts "INVALID #{e.record.class} #{e.record.errors.full_messages.inspect} #{e.record.errors.details.inspect}"
+       raise
+      end
+      res=report.estado_flujo_efectivo(periodo_fiscal_id:period)
+      qa_check(res[:preparado_para_estado_oficial],"EFE direct official: #{res[:bloqueos].inspect}")
+      qa_check(res[:resumen][:saldo_final_mayor].to_d==10 && res[:resumen][:flujo_neto].to_d==10,'EFE cash 0 + 40 - 30 = 10')
+      bsvc=Contabilidad::ConciliacionBancaria.new
+      brec=bsvc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-01-01',fecha_hasta:'2026-01-31',saldo_inicial_extracto:'0',saldo_final_extracto:'0'},actor:actor)
+      bid=brec[:id]
+      lines=DetalleAsientoContable.where(cuenta_contable_auxiliar_id:bankacct).order(:id).to_a
+      qa_check(lines.size==4 && lines.sum { |l| (l.valor_debito_decimal || 0) - (l.valor_credito_decimal || 0) } == 10,
+        'movimientos bancarios y reversa compensados')
+      transitos=Contabilidad::TransitosBancarios.new
+      lines.each_with_index do |l,i|
+       monto=(l.valor_debito_decimal||0)-(l.valor_credito_decimal||0)
+       tipo=monto.positive? ? 'deposito_transito' : 'cheque_pendiente'
+       args={detalle_asiento_contable_id:l.id,tipo:tipo,motivo:'Piloto QA',request_key:"transito-#{i}"}
+       transitos.registrar!(id:bid,atributos:args,actor:actor)
+       transitos.registrar!(id:bid,atributos:args,actor:actor)
+      end
+      closed=bsvc.cerrar!(id:bid,actor:actor)
+      qa_check(closed[:estado]=='cerrada','bank reconciliation closed')
+
+
       # Conciliación documental por cuenta histórica, antes de revaluar o cerrar.
       esperados = [60, 200, 90, 180]
       a.documentos_auxiliares.order(:apertura_contable_linea_id).each_with_index do |documento, i|
@@ -130,62 +227,6 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
           "#{documento.tipo} #{documento.numero_documento}: auxiliar y mayor #{esperados[i]}")
       end
 
-      efe=Contabilidad::ConfiguracionFlujoEfectivo.new
-      politicas=PoliticaFlujoEfectivo::OPCIONES.except('base_ajuste_indirecto').map{|k,v|{politica:k,opcion:({'transferencias_propias'=>'excluir_del_flujo','efectivo_restringido'=>'incluir_con_efectivo','moneda_extranjera'=>'sin_saldos_en_moneda_extranjera','partidas_no_monetarias'=>'bloquear_si_falta_ajuste'}.fetch(k,'operacion'))}}
-      catalogo=efe.send(:opciones_selectores_evento).select{|x|%w[RecibosIngreso PagoFactura].include?(x[:fuente])}
-      reglas=catalogo.select{|x| %w[pago_suplidor_cheque medio_pago_efectivo].include?(x[:rol])}.map.with_index{|x,i| x.slice(:fuente,:evento,:rol,:plantilla_key,:plantilla_version).merge(selector_tipo:'evento',actividad:'operacion',rubro:"Cobros y pagos #{i}",orden:i+1)}
-      begin
-      efecfg=efe.publicar!(atributos:{vigente_desde:'2026-01-01',motivo:'Piloto QA',metodo:'directo',cuentas:[{cuenta_contable_id:bankacct,clasificacion:'efectivo',restringida:false}],politicas:politicas,reglas:reglas},actor:actor)
-      rescue ActiveRecord::RecordInvalid => e
-       puts "INVALID #{e.record.class} #{e.record.errors.full_messages.inspect} #{e.record.errors.details.inspect}"
-       raise
-      end
-      report=Contabilidad::ReportesContables.new
-      res=report.estado_flujo_efectivo(periodo_fiscal_id:period)
-      qa_check(res[:preparado_para_estado_oficial],"EFE direct official: #{res[:bloqueos].inspect}")
-      qa_check(res[:resumen][:saldo_final_mayor].to_d==10 && res[:resumen][:flujo_neto].to_d==10,'EFE cash 0 + 40 - 30 = 10')
-      bsvc=Contabilidad::ConciliacionBancaria.new
-      brec=bsvc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-01-01',fecha_hasta:'2026-01-31',saldo_inicial_extracto:'0',saldo_final_extracto:'0'},actor:actor)
-      bid=brec[:id]
-      lines=DetalleAsientoContable.where(cuenta_contable_auxiliar_id:bankacct).order(:id).to_a
-      qa_check(lines.size==2,'dos movimientos bancarios')
-      transitos=Contabilidad::TransitosBancarios.new
-      lines.each_with_index do |l,i|
-       monto=(l.valor_debito_decimal||0)-(l.valor_credito_decimal||0)
-       tipo=monto.positive? ? 'deposito_transito' : 'cheque_pendiente'
-       args={detalle_asiento_contable_id:l.id,tipo:tipo,motivo:'Piloto QA',request_key:"transito-#{i}"}
-       transitos.registrar!(id:bid,atributos:args,actor:actor)
-       transitos.registrar!(id:bid,atributos:args,actor:actor)
-      end
-      closed=bsvc.cerrar!(id:bid,actor:actor)
-      qa_check(closed[:estado]=='cerrada','bank reconciliation closed')
-
-
-      CuentaContable.where(id:[control,*cuentas[0,2]]).update_all(origen:'D')
-      qa_classify(control,{balance_categoria:'activo'},actor)
-      qa_classify(control2,{balance_categoria:'pasivo'},actor)
-      g3=qa_insert(GrupoCuenta,descripcion:"Patrimonio #{token}",grupo:3,origen:'test',tipo:'test',estado:true)
-      g4=qa_insert(GrupoCuenta,descripcion:"Ingreso #{token}",grupo:4,origen:'test',tipo:'test',estado:true)
-      ec,e=qa_acct(g3,"E#{token}",'C','R')
-      bc,bridge=qa_acct(g3,"B#{token}",'C','R')
-      ic,income=qa_acct(g4,"I#{token}",'C','N')
-      oc,otherasset=qa_acct(grupo,"O#{token}",'D','R')
-      [bankctrl,oc].each{|id|qa_classify(id,{balance_categoria:'activo'},actor)}
-      [ec,bc].each{|id|qa_classify(id,{balance_categoria:'patrimonio'},actor)}
-      qa_classify(ic,{estado_resultados_categoria:'ingreso'},actor)
-      # Operación real a crédito dentro del mismo período del piloto.
-      g6=qa_insert(GrupoCuenta,descripcion:"Gasto #{token}",grupo:6,origen:'D',tipo:'test',estado:true)
-      gc,expense=qa_acct(g6,"G#{token}",'D','N')
-      qa_classify(gc,{estado_resultados_categoria:'gasto'},actor)
-      service_type=qa_insert(TipoArticulo,descripcion:"Servicio #{token}",tipo:TipoArticuloType.servicio)
-      service=qa_insert(Articulo,tipo_articulo_id:service_type,nombre:"Servicio #{token}",codigo:"S#{token}",
-        estado:true,existencia:0,costo_principal:25,precio_principal:25,medida:'Unidad')
-      qa_template('factura_venta_credito',[
-        {lado:'debito',importe_key:'total',ambito:'documento',selector_tipo:'entidad_configurada',
-         selector_entidad:'cliente',selector_key:'cobrar',configuracion_entidad_cuenta_id:cfgs[0],omitir_si_cero:false},
-        {lado:'credito',importe_key:'base_bruta',ambito:'detalle',selector_tipo:'cuenta_fija',
-         selector_key:'ventas',cuenta_contable_id:income,omitir_si_cero:false}
-      ])
       qa_template('factura_compra',[
         {lado:'debito',importe_key:'base_bruta',ambito:'detalle',selector_tipo:'cuenta_fija',
          selector_key:'compras',cuenta_contable_id:expense,omitir_si_cero:false},
@@ -277,6 +318,34 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
       fx = revaluar.call(1)
       qa_check(fx.lineas.sum(:diferencia)==19 && fx.lineas.count==2 && fx.lineas.find_by!(tipo:'cxc').diferencia==10 && fx.lineas.find_by!(tipo:'cxp').diferencia==9,'FX CxC +10, CxP +9')
       qa_check(report.estado_resultados(periodo_fiscal_id:period)[:totales][:resultado_neto].to_d==26,'resultado incluye FX')
+      # Comisión con asiento manual ya validado: identificación no duplica el GL.
+      qa_classify(chctrl,{balance_categoria:'activo'},actor)
+      chhead=qa_insert(CabezaAsientoContable,usuario_creador_id:actor.id,periodo_fiscal_id:period,
+        tipo:AsientoContable.manual,fecha_equivalente:Date.new(2026,1,23),estado:true,is_validated:true,codigo:"COM-#{token}")
+      chline=qa_insert(DetalleAsientoContable,cabeza_asiento_contable_id:chhead,cuenta_contable_auxiliar_id:chacct,
+        cuenta_contable_control_id:chctrl,valor_credito_decimal:2)
+      qa_insert(DetalleAsientoContable,cabeza_asiento_contable_id:chhead,cuenta_contable_auxiliar_id:expense,
+        cuenta_contable_control_id:gc,valor_debito_decimal:2)
+      CabezaAsientoContable.transaction do
+        detalle=DetalleAsientoContable.find(chline)
+        detalle.efe_regla_id_solicitada=efecfg.reglas_flujo_efectivo.find_by!(selector_tipo:'manual').id
+        detalle.efe_regla_manual_presente=true
+        asiento=CabezaAsientoContable.find(chhead)
+        Contabilidad::ClasificadorManualFlujoEfectivo.new.sincronizar!(asiento:asiento,
+          detalles:[detalle],snapshot_antes:{},actor:actor)
+      end
+      chcon=bsvc.crear!(atributos:{cuenta_bancaria_id:chbank,fecha_desde:'2026-01-01',fecha_hasta:'2026-01-31',
+        saldo_inicial_extracto:0,saldo_final_extracto:-2},actor:actor)
+      chpart=bsvc.agregar_partida!(conciliacion_id:chcon[:id],atributos:{fecha:'2026-01-23',
+        referencia:'COM',descripcion:'Comisión',monto:-2},actor:actor)[:partida][:id]
+      cargo=Contabilidad::IdentificadorCargosBancarios.new
+      args={id:chcon[:id],partida_id:chpart,actor:actor,atributos:{tipo:'comision',motivo:'Piloto',
+        request_key:'piloto-comision',detalle_asiento_contable_id:chline}}
+      before= CabezaAsientoContable.count
+      registro=cargo.registrar!(**args)
+      qa_check(cargo.registrar!(**args)[:identificacion][:id]==registro[:identificacion][:id] &&
+        CabezaAsientoContable.count==before,'comisión sin duplicar asiento')
+      bsvc.cerrar!(id:chcon[:id],actor:actor)
       qa_month(period,1,'close_month',actor)
       qa_month(period,1,'reopen_month',actor)
       qa_check(!fiscal.vigente?(declaracion) && declaracion.reload.huella.present?,'reapertura conserva y marca declaración para revisión')
@@ -287,7 +356,7 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
         qa_month(period,m,'open_month',actor)
         if m == 2
           siguiente=bsvc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-02-01',fecha_hasta:'2026-02-28',saldo_inicial_extracto:'0',saldo_final_extracto:'10'},actor:actor)
-          qa_check(transitos.arrastrados(ConciliacionBancaria.find(siguiente[:id])).count==2,'arrastre banco')
+          qa_check(transitos.arrastrados(ConciliacionBancaria.find(siguiente[:id])).count==4,'arrastre banco')
           lines.each_with_index do |l,i|
             monto=(l.valor_debito_decimal||0)-(l.valor_credito_decimal||0)
             part=bsvc.agregar_partida!(conciliacion_id:siguiente[:id],atributos:{fecha:'2026-02-05',referencia:"FEB#{i}",descripcion:'QA',monto:monto.to_s},actor:actor)
@@ -295,7 +364,9 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
           end
           cierre_feb=bsvc.cerrar!(id:siguiente[:id],actor:actor)
           qa_check(cierre_feb[:estado]=='cerrada','cierre febrero banco')
-          qa_check(report.estado_flujo_efectivo(periodo_fiscal_id:period)[:resumen][:flujo_neto].to_d==10,'EFE sin duplicar tránsitos')
+          efe_feb=report.estado_flujo_efectivo(periodo_fiscal_id:period)
+          qa_check(efe_feb[:preparado_para_estado_oficial], "EFE febrero: #{efe_feb[:bloqueos].inspect}")
+          qa_check(efe_feb[:resumen][:flujo_neto].to_d==8,'EFE sin duplicar tránsitos y con comisión')
         end
         fecha_reversa = Date.new(2026,m,1)
         reversa = reval.revertir!(id:fx.id,fecha:fecha_reversa,request_key:"fx-reversa-#{m}",motivo:'Reversa mensual QA',actor:actor)
@@ -309,7 +380,7 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
       closedyear=annual.ejecutar(periodo_id:period,accion:'close_year',actor:actor,motivo:'QA piloto',request_key:'annual-close')
       qa_check(!PeriodoFiscal.find(period).is_open && closedyear.estado=='cerrado','annual closing')
       qa_check(annual.ejecutar(periodo_id:period,accion:'close_year',actor:actor,motivo:'QA piloto',request_key:'annual-close').id==closedyear.id,'annual idempotent')
-      qa_check(report.estado_resultados(periodo_fiscal_id:period)[:totales][:resultado_neto].to_d==26,'closed income not duplicated')
+      qa_check(report.estado_resultados(periodo_fiscal_id:period)[:totales][:resultado_neto].to_d==24,'closed income not duplicated')
       rev=annual.ejecutar(periodo_id:period,accion:'reopen_year',actor:actor,motivo:'QA piloto',request_key:'annual-reopen')
       qa_check(PeriodoFiscal.find(period).is_open && rev.estado=='reabierto','annual reopen by reversing')
       qa_check(CabezaAsientoContable.where(operacion_cierre_anual:'reverso_nominal').exists?,'annual reversal retained')
