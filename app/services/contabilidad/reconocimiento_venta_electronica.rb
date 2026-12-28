@@ -16,6 +16,47 @@ module Contabilidad
       ENV.fetch('NOVAC_VENTA_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
     end
 
+    def self.conduces_diferidos_habilitados?
+      ENV.fetch('NOVAC_VENTA_CONDUCES_DIFERIDOS_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' &&
+        ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
+    end
+
+    def self.alcance_conduces!(detalles)
+      ids = detalles.flat_map { |d| Array(d[:asignaciones_conduces]).map { |a| a[:detalle_conduce_id] } }
+      despachos = DetalleConduce.where(id: ids).distinct.to_a
+      modos = despachos.map { |d| [d.cogs_conduce_independiente_snapshot, d.contabilidad_habilitada_snapshot] }.uniq
+      raise Error, 'Los conduces deben conservar un único modo contable verificable.' unless
+        ids.all?(&:present?) && despachos.size == ids.map(&:to_s).uniq.size && modos.one? && modos.first.last == true
+
+      case modos.first.first
+      when 'al_conducir' then 'conduces'
+      when 'al_facturar' then 'conduces_diferidos'
+      else raise Error, 'La política histórica del conduce no es compatible.'
+      end
+    end
+
+    # Solo para la creación validada o la aplicación de una reserva del mismo alcance.
+    def self.conduces_electronicos_autorizados?(factura_id: nil, politica: nil)
+      gate = lambda do |alcance|
+        case alcance
+        when 'conduces_diferidos' then conduces_diferidos_habilitados?
+        when 'conduces' then ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+        else false
+        end
+      end
+      if factura_id
+        return false unless Thread.current[:novac_aplicando_reconocimiento_electronico] == factura_id
+
+        alcance = ::ReconocimientoVentaElectronica.where(cabecera_factura_id: factura_id, estado: 'pendiente')
+          .joins(:configuracion_reconocimiento_electronico).pick('configuraciones_reconocimiento_electronico.alcance')
+        gate.call(alcance) && (politica.nil? || politica == (alcance == 'conduces' ? 'al_conducir' : 'al_facturar'))
+      else
+        Thread.current[:novac_conduces_electronicos] == true &&
+          (politica ? gate.call(politica == 'al_facturar' ? 'conduces_diferidos' : politica == 'al_conducir' ? 'conduces' : nil) :
+            gate.call('conduces') || gate.call('conduces_diferidos'))
+      end
+    end
+
     def self.configurar!(atributos:, actor:, alcance: 'credito')
       raise Error, 'Se requiere un usuario activo para configurar el reconocimiento.' unless actor&.id && User.exists?(id: actor.id, estado: true)
 
@@ -44,7 +85,9 @@ module Contabilidad
       habilitada = if fx
         !contado && !conduces && ENV.fetch('NOVAC_VENTA_FX_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' && FeatureGateMonedaExtranjera::VENTAS_FX_HABILITADAS
       elsif conduces
-        !contado && ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+        alcance = alcance_conduces!(Array(p[:detalle_facturas]))
+        !contado && (alcance == 'conduces_diferidos' ? conduces_diferidos_habilitados? :
+          ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true')
       elsif contado
         ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
       else
@@ -72,7 +115,7 @@ module Contabilidad
           boolean.cast(d[:is_defectuoso]) == true || d[:recepcion_compra_detalle_id].present? ||
           (!conduces && Array(d[:asignaciones_conduces]).any?)
       end
-      raise Error, 'Solo se admiten ventas electrónicas normales locales a crédito sin pagos o de contado con efectivo exacto, sin conduces ni devoluciones.' if incompatible
+      raise Error, 'La venta electrónica contiene una combinación de operaciones no compatible.' if incompatible
       tipo = TipoFactura.find_by(id: p[:tipo_factura_id])
       documento = TipoFactura.find_by(id: p[:FACTURA_DE])
       unless tipo && documento && tipo.serie == 'electronica' && documento.serie == 'electronica' &&
@@ -95,11 +138,17 @@ module Contabilidad
       contado = factura.condicion == 'Contado'
       fx = MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
       conduces = AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).exists?
+      alcance = nil
       if conduces
-        raise Error, 'Solo se admiten conduces al conducir con COGS histórico.' unless !fx && !contado &&
-          AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).all? { |a| a.modo_cogs == 'al_conducir' && AsignacionConduceFactura.validar_cogs_historico!(a.detalle_conduce) }
+        asignaciones = AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).to_a
+        modos = asignaciones.map(&:modo_cogs).uniq
+        raise Error, 'Se requieren conduces contables homogéneos de una venta local a crédito.' unless !fx && !contado && modos.one? &&
+          %w[al_conducir al_facturar_diferido].include?(modos.first)
+        alcance = modos.first == 'al_conducir' ? 'conduces' : 'conduces_diferidos'
+        raise Error, 'El reconocimiento de conduces diferidos está bloqueado.' if alcance == 'conduces_diferidos' && !conduces_diferidos_habilitados?
+        asignaciones.each { |a| AsignacionConduceFactura.validar_cogs_historico!(a.detalle_conduce) } if alcance == 'conduces'
       end
-      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: conduces ? 'conduces' : fx ? 'fx' : contado ? 'contado' : 'credito')
+      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: alcance || (fx ? 'fx' : contado ? 'contado' : 'credito'))
       raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
       unless factura.divisa&.estado? && (fx || factura.divisa.is_principal?) && factura.cliente&.estado? && factura.is_external == false
         raise Error, 'Se requiere cliente activo y moneda funcional local para el reconocimiento.'
@@ -150,6 +199,11 @@ module Contabilidad
       asignaciones = AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).order(:id)
       if asignaciones.any?
         snapshot['conduces'] = asignaciones.map { |a| a.attributes.slice(*%w[id detalle_factura_id detalle_conduce_id cantidad_base modo_cogs valor_wac_asignado valor_funcional_reclasificacion cuenta_contable_inventario_id cuenta_contable_costo_ventas_id]).as_json }
+        if asignaciones.any? { |a| a.modo_cogs == 'al_facturar_diferido' }
+          snapshot['conduces'].zip(asignaciones).each do |datos, a|
+            datos.merge!(a.attributes.slice('cuenta_contable_transitoria_id', 'cuenta_contable_contrapartida_id').as_json)
+          end
+        end
       end
       snapshot
     end
@@ -188,6 +242,9 @@ module Contabilidad
     def self.validar_plantillas!(factura)
       claves = [factura.condicion == 'Contado' ? 'factura_venta_contado' : 'factura_venta_credito']
       claves << 'factura_venta_costo_ventas' if reservas_de(factura).any?
+      diferido = AsignacionConduceFactura.joins(:detalle_factura)
+        .where(detalle_facturas: { cabecera_factura_id: factura.id }, modo_cogs: 'al_facturar_diferido').exists?
+      claves << 'factura_venta_costo_conduce_independiente' if diferido
       claves.to_h do |clave|
         plantillas = PlantillaAsientoAutomatico.vigente(clave, factura.fecha_equivalente.to_date).limit(2).to_a
         raise Error, "Se requiere una plantilla publicada y vigente para #{clave}." unless plantillas.one?
@@ -196,6 +253,8 @@ module Contabilidad
           preview = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(plantilla: plantillas.first, factura: factura)
           raise Error, preview[:bloqueo] unless preview[:puede_contabilizar]
           resolucion = preview[:lineas].map { |l| l.slice(:orden, :cuenta_contable_id, :rol_contable, :tercero_type, :tercero_id, :entidad_type, :entidad_id) }
+        elsif clave == 'factura_venta_costo_conduce_independiente'
+          resolucion = nil # Las cuentas históricas se cotejan al reclasificar cada asignación.
         else
           resolver = Contabilidad::AsientosAutomaticos::CuentaResolver.new
           resolucion = factura.detalle_facturas.includes(:articulo).order(:id).flat_map do |detalle|
@@ -240,7 +299,7 @@ module Contabilidad
         if actual['conduces'].present?
           AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).order(:detalle_conduce_id).each do |asignacion|
             asignacion.detalle_conduce.lock!
-            AsignacionConduceFactura.validar_cogs_historico!(asignacion.detalle_conduce)
+            AsignacionConduceFactura.validar_cogs_historico!(asignacion.detalle_conduce) if asignacion.modo_cogs == 'al_conducir'
           end
         end
 
@@ -282,7 +341,7 @@ module Contabilidad
         end
         CabeceraFactura.send(:contabilizar_venta_si_aplica!, factura)
         if actual['conduces'].present?
-          # El COGS ya se reconoció al conducir; validar las asignaciones sin repetir la salida.
+          # La asignación conserva el COGS histórico o reclasifica la cuenta transitoria sin repetir la salida.
           AsientosAutomaticos::ReclasificacionConduceFacturado.procesar_asignaciones_factura!(factura: factura, actor: actor)
         else
           CabeceraFactura.send(:contabilizar_costo_venta_si_aplica!, factura)

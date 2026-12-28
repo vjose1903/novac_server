@@ -47,6 +47,10 @@ class AsignacionConduceFactura < ApplicationRecord
 
       rows = normalized.map do |row|
         dispatch = dispatches_by_id.fetch(row[:detalle_conduce_id])
+        if invoice.serie.to_s == SerieFactura.electronica.to_s &&
+            !Contabilidad::ReconocimientoVentaElectronica.conduces_electronicos_autorizados?(politica: dispatch.cogs_conduce_independiente_snapshot)
+          raise Error, 'El modo histórico del conduce no está habilitado para esta venta electrónica.'
+        end
         if dispatch.cogs_conduce_independiente_snapshot == 'al_facturar' &&
             !ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
           raise Error, 'La política al_facturar sigue bloqueada; no se pueden crear asignaciones M:N hasta abrir el gate del ciclo completo.'
@@ -124,7 +128,7 @@ class AsignacionConduceFactura < ApplicationRecord
         invoice.is_external != true && !invoice.is_adelantada? && !invoice.is_nota? && invoice.pre_factura.blank? &&
         invoice.condicion.to_s.casecmp('Crédito').zero? &&
         (invoice.serie.to_s != SerieFactura.electronica.to_s ||
-          (Thread.current[:novac_conduces_electronicos] == true && ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true')) &&
+          Contabilidad::ReconocimientoVentaElectronica.conduces_electronicos_autorizados?) &&
         invoice.pagada != true && invoice.detalle_recibos.none? &&
         invoice_line.cabecera_factura_id == invoice.id && Inventario::MovimientoFisico.inventariable?(invoice_line.articulo)
       raise Error, 'Solo se pueden asignar despachos a líneas inventariables de facturas normales no externas de venta a crédito, activas, sin pagos ni eCF.'

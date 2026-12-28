@@ -34,7 +34,10 @@ module Contabilidad
           raise ReglaIncompletaError, ['El snapshot contable del despacho o la configuración actual no permiten determinar el tratamiento directo/diferido.']
         end
         valor_diferido = valor_diferido_historico!(detalle, wac)
-        cantidad_previa, importe_previo, wac_previo = AsignacionConduceFactura.where(detalle_conduce_id: detalle.id).order(:id).lock
+        cantidad_previa, importe_previo, wac_previo = AsignacionConduceFactura.joins(detalle_factura: :cabecera_factura)
+          .where(detalle_conduce_id: detalle.id)
+          .where("cabecera_facturas.estado = TRUE OR cabecera_facturas.id IN (SELECT cabecera_factura_id FROM reconocimientos_ventas_electronicas WHERE estado = 'pendiente')")
+          .order('asignaciones_conduces_facturas.id').lock('FOR UPDATE OF asignaciones_conduces_facturas')
           .pluck(:modo_cogs, :cantidad_base, :valor_funcional_reclasificacion, :valor_wac_asignado, :cuenta_contable_transitoria_id,
             :cuenta_contable_contrapartida_id, :cuenta_contable_costo_ventas_id, :cuenta_contable_inventario_id)
           .each_with_object([BigDecimal('0'), BigDecimal('0'), BigDecimal('0')]) do |(mode, q, value, wac_value, transitoria_id, contra_id, costo_id, inventory_id), totals|
@@ -327,14 +330,17 @@ module Contabilidad
         raise ReglaIncompletaError, ['Solo se reclasifican facturas normales a crédito, no eCF, externas, pagadas ni con recibos.'] unless
           invoice&.persisted? && invoice.estado? && invoice.tipo.to_s.downcase == 'venta' && invoice.condicion.to_s.casecmp('Crédito').zero? &&
           invoice.is_external != true && !invoice.is_adelantada? && !invoice.is_nota? && invoice.pre_factura.blank? &&
-          invoice.serie.to_s != SerieFactura.electronica.to_s && invoice.pagada != true && invoice.detalle_recibos.none?
+          (invoice.serie.to_s != SerieFactura.electronica.to_s ||
+            Contabilidad::ReconocimientoVentaElectronica.conduces_electronicos_autorizados?(factura_id: invoice.id, politica: 'al_facturar')) &&
+          invoice.pagada != true && invoice.detalle_recibos.none?
         raise ReglaIncompletaError, ['El despacho y la línea facturada no coinciden en cliente, artículo, unidad y fuente.'] unless
           Inventario::ConducesIndependientesDisponibles.identidad_coincide?(detalle_factura: asignacion.detalle_factura, detalle_conduce: dispatch)
         raise ReglaIncompletaError, ['La factura no puede tener fecha anterior al despacho.'] if invoice.fecha_equivalente.to_date < dispatch.cabecera_conduce.fecha_equivalente.to_date
         unless asignacion.valor_funcional_reclasificacion&.positive? && asignacion.cuenta_contable_transitoria_id.present? && asignacion.cuenta_contable_costo_ventas_id.present?
           raise ReglaIncompletaError, ['La asignación no conserva su snapshot histórico completo de importe y cuentas.']
         end
-        wac_historico!(dispatch)
+        wac = wac_historico!(dispatch)
+        valor_diferido_historico!(dispatch, wac)
         validar_evento_despacho!(dispatch, asignacion.cuenta_contable_transitoria_id, asignacion.cuenta_contable_inventario_id)
       end
 

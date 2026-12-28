@@ -476,6 +476,10 @@ Rails.application.routes.draw do
     get :pendientes, on: :collection
     post :reconsultar, on: :member
   end
+  resources :configuraciones_reconocimiento_ventas_conduces_diferidos_electronicas, only: [:index, :create] do
+    get :pendientes, on: :collection
+    post :reconsultar, on: :member
+  end
   resources :configuraciones_reconocimiento_ventas_conduces_electronicas, only: [:index, :create] do
     get :pendientes, on: :collection
     post :reconsultar, on: :member

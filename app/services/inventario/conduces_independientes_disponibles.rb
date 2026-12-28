@@ -82,10 +82,10 @@ module Inventario
       dispatch = detalle_conduce&.cabecera_conduce
       return false unless invoice&.persisted? && dispatch&.persisted? && dispatch.estado?
       autorizado = invoice.serie.to_s == SerieFactura.electronica.to_s &&
-        ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' &&
-        (Thread.current[:novac_conduces_electronicos] == true ||
-          (Thread.current[:novac_aplicando_reconocimiento_electronico] == invoice.id &&
-            ReconocimientoVentaElectronica.exists?(cabecera_factura_id: invoice.id, estado: 'pendiente')))
+        Contabilidad::ReconocimientoVentaElectronica.conduces_electronicos_autorizados?(
+          factura_id: Thread.current[:novac_conduces_electronicos] ? nil : invoice.id,
+          politica: detalle_conduce.cogs_conduce_independiente_snapshot
+        )
       return false unless invoice.estado? || autorizado
       return false unless invoice.tipo.to_s.downcase == 'venta' && !invoice.is_adelantada? && !invoice.is_nota? && invoice.pre_factura.blank?
       return false if invoice.is_external == true

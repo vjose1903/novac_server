@@ -690,7 +690,8 @@ class CabeceraFactura < ApplicationRecord
     begin
       anterior_conduces = Thread.current[:novac_conduces_electronicos]
       Thread.current[:novac_conduces_electronicos] = cabecera_factura.diferir_efectos_venta_electronica &&
-        ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+        (ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' ||
+          Contabilidad::ReconocimientoVentaElectronica.conduces_diferidos_habilitados?)
       begin
         persistir_asignaciones_conduces_factura!(cabecera_factura, params)
       ensure
