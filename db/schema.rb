@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_300000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_310000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -42,9 +42,15 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_300000) do
     t.string "codigo_snapshot", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "divisa_id_snapshot"
+    t.string "divisa_codigo_snapshot"
+    t.decimal "monto_divisa_snapshot", precision: 20, scale: 6
+    t.decimal "tasa_snapshot", precision: 20, scale: 10
+    t.date "fecha_tasa_snapshot"
     t.index ["conciliacion_bancaria_id", "detalle_asiento_contable_id"], name: "idx_transito_con_detalle", unique: true
     t.index ["conciliacion_bancaria_id", "request_key"], name: "idx_transito_con_clave", unique: true
     t.index ["usuario_id"], name: "index_transitos_bancarios_on_usuario_id"
+    t.check_constraint "divisa_id_snapshot IS NULL AND divisa_codigo_snapshot IS NULL AND monto_divisa_snapshot IS NULL AND tasa_snapshot IS NULL AND fecha_tasa_snapshot IS NULL OR divisa_id_snapshot IS NOT NULL AND divisa_codigo_snapshot IS NOT NULL AND monto_divisa_snapshot IS NOT NULL AND monto_divisa_snapshot <> 0::numeric AND tasa_snapshot > 0::numeric AND fecha_tasa_snapshot IS NOT NULL", name: "chk_transito_fx_completo"
   end
 
   create_table "importaciones_extractos_bancarios", force: :cascade do |t|

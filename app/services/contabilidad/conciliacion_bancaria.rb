@@ -339,8 +339,20 @@ module Contabilidad
       lock_error = ConciliacionBancariaLock.lock_and_check_closed!(cuenta_ids: [banco.cuenta_contable_id], fechas: [desde, hasta])
       raise ErrorOperacion, lock_error if lock_error
       saldo_libro_inicio = saldo_libro(banco.cuenta_contable_id, desde - 1)
+      arrastre = BigDecimal('0')
+      if anterior
+        raise ErrorOperacion, 'La conciliación anterior no conserva la cobertura FX; requiere revisión contable.' unless
+          anterior.configuracion_moneda_extranjera_id.present? && anterior.divisa_id == banco.divisa_id &&
+          anterior.cobertura_transitos_snapshot.is_a?(Hash) && anterior.cobertura_transitos_snapshot['version'] == 2
+        registros = TransitosBancarios.new.arrastrados(Struct.new(:cuenta_contable_id, :fecha_desde).new(banco.cuenta_contable_id, desde)).to_a
+        unless TransitosBancarios.new.cobertura(registros, fx: true) == anterior.cobertura_transitos_snapshot &&
+            registros.all? { |t| t.divisa_id_snapshot == banco.divisa_id && TransitosBancarios.new.vigente?(t) }
+          raise ErrorOperacion, 'El arrastre FX no conserva evidencia histórica verificable.'
+        end
+        arrastre = registros.sum(&:monto_snapshot)
+      end
       if politica.tratamiento_apertura == 'conservar_libro'
-        raise ErrorOperacion, 'La apertura en divisa convertida no coincide con el saldo GL funcional de apertura.' unless iguales?(saldo_inicial_funcional, saldo_libro_inicio)
+        raise ErrorOperacion, 'La apertura en divisa convertida no coincide con el saldo GL funcional de apertura.' unless iguales?(saldo_inicial_funcional + arrastre, saldo_libro_inicio)
       end
 
       conciliacion = ::ConciliacionBancaria.create!(
@@ -356,7 +368,7 @@ module Contabilidad
         tasa_apertura_snapshot: tasa_apertura, fecha_tasa_apertura: desde, tasa_cambio_apertura_id: tasa_id_apertura,
         saldo_inicial_funcional_snapshot: saldo_inicial_funcional
       )
-      diferencia_apertura = saldo_inicial_funcional - saldo_libro_inicio
+      diferencia_apertura = saldo_inicial_funcional + arrastre - saldo_libro_inicio
       if iguales?(diferencia_apertura, 0)
         raise ErrorOperacion, 'La política de apertura guardada no es válida.' unless politica.tratamiento_apertura.in?(%w[conservar_libro revaluar_apertura])
       elsif politica.tratamiento_apertura == 'revaluar_apertura'
@@ -413,9 +425,18 @@ module Contabilidad
 
       libro_inicio = saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_desde - 1)
       raise ErrorOperacion, 'El saldo GL funcional de apertura cambió desde que se abrió la conciliación.' unless iguales?(libro_inicio, conciliacion.saldo_libro_apertura_snapshot)
+      anteriores = TransitosBancarios.new.arrastrados(conciliacion).to_a
+      previa = ::ConciliacionBancaria.where(cuenta_bancaria_id: conciliacion.cuenta_bancaria_id, estado: 'cerrada')
+        .where('fecha_hasta < ?', conciliacion.fecha_desde).order(fecha_hasta: :desc).first
+      if previa && (previa.configuracion_moneda_extranjera_id.blank? ||
+          TransitosBancarios.new.cobertura(anteriores, fx: true) != previa.cobertura_transitos_snapshot)
+        raise ErrorOperacion, 'La cobertura de tránsitos FX anterior cambió; requiere revisión contable.'
+      end
+      validar_transitos_fx!(conciliacion, anteriores)
+      arrastre_inicial = anteriores.sum(&:monto_snapshot)
       libro_esperado_apertura = conciliacion.saldo_libro_apertura_snapshot.to_d + impacto_asiento_banco(conciliacion.asiento_revaluacion_apertura, conciliacion.cuenta_contable_id)
-      raise ErrorOperacion, 'El snapshot funcional inicial no coincide con el valor convertido del saldo de apertura.' unless
-        iguales?(libro_esperado_apertura, conciliacion.saldo_inicial_funcional_snapshot)
+      raise ErrorOperacion, 'El snapshot funcional inicial no coincide con el valor convertido y los tránsitos históricos.' unless
+        iguales?(libro_esperado_apertura, conciliacion.saldo_inicial_funcional_snapshot.to_d + arrastre_inicial)
       tasa, tasa_id = tasa_fx!(banco.divisa, conciliacion.fecha_hasta, politica.fuente_tasa, tasa_cierre, 'cierre')
       saldo_final_funcional = (conciliacion.saldo_final_extracto.to_d * tasa).round(6, BigDecimal::ROUND_HALF_UP)
       libro_final = saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_hasta)
@@ -423,7 +444,16 @@ module Contabilidad
         .where(partidas_extractos_bancarios: { conciliacion_bancaria_id: conciliacion.id })
       detalle_ids = matches_activos.select(:detalle_asiento_contable_id)
       movimientos = movimientos_gl(conciliacion.cuenta_contable_id, conciliacion.fecha_desde, conciliacion.fecha_hasta)
-      transito = transito_sin_revaluaciones(movimientos.where.not(detalles_asientos_contables: { id: detalle_ids }), conciliacion).to_d
+      pendientes = transito_sin_revaluaciones(movimientos.where.not(detalles_asientos_contables: { id: detalle_ids }), conciliacion).to_a
+      clasificados = ::TransitoBancario.where(conciliacion_bancaria_id: conciliacion.id)
+        .where.not(detalle_asiento_contable_id: detalle_ids).to_a
+      validar_transitos_fx!(conciliacion, clasificados)
+      unless pendientes.map(&:id).sort == clasificados.map(&:detalle_asiento_contable_id).sort
+        raise ErrorOperacion, 'Clasifique explícitamente cada movimiento FX pendiente antes de cerrar.'
+      end
+      ids_emparejados = matches_activos.pluck(:detalle_asiento_contable_id)
+      cobertura = anteriores.reject { |t| ids_emparejados.include?(t.detalle_asiento_contable_id) } + clasificados
+      transito = cobertura.sum(&:monto_snapshot)
       saldo_banco_ajustado = saldo_final_funcional + transito
       diferencia = saldo_banco_ajustado - libro_final
       if !iguales?(diferencia, 0)
@@ -438,9 +468,7 @@ module Contabilidad
         end
         conciliacion.asiento_reversa_revaluacion = asiento_reversa if asiento_reversa
         libro_final = saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_hasta)
-        transito = transito_sin_revaluaciones(
-          movimientos.where.not(detalles_asientos_contables: { id: detalle_ids }), conciliacion, asiento_revaluacion
-        ).to_d
+        transito = cobertura.sum(&:monto_snapshot)
         saldo_banco_ajustado = saldo_final_funcional + transito
         diferencia = saldo_banco_ajustado - libro_final
         raise ErrorOperacion, 'El asiento de revaluación no cuadró la conciliación; se revirtió la transacción y no se cerró.' unless iguales?(diferencia, 0)
@@ -451,7 +479,8 @@ module Contabilidad
         saldo_libro_inicial: libro_inicio, saldo_libro_final: libro_final,
         movimientos_gl_transito: transito, saldo_banco_ajustado: saldo_banco_ajustado,
         diferencia_cierre: diferencia, tasa_cierre_snapshot: tasa, fecha_tasa_cierre: conciliacion.fecha_hasta,
-        tasa_cambio_cierre_id: tasa_id, saldo_final_funcional_snapshot: saldo_final_funcional
+        tasa_cambio_cierre_id: tasa_id, saldo_final_funcional_snapshot: saldo_final_funcional,
+        cobertura_transitos_snapshot: TransitosBancarios.new.cobertura(cobertura, fx: true)
       )
       serializar(conciliacion.reload)
     end
@@ -633,6 +662,13 @@ module Contabilidad
         ganancia_revaluacion_fx: importe.positive? ? importe : BigDecimal('0'),
         perdida_revaluacion_fx: importe.negative? ? importe.abs : BigDecimal('0')
       }
+    end
+
+    def validar_transitos_fx!(conciliacion, registros)
+      unless registros.all? { |t| t.divisa_id_snapshot == conciliacion.divisa_id &&
+          t.divisa_codigo_snapshot == conciliacion.divisa_codigo_snapshot && TransitosBancarios.new.vigente?(t) }
+        raise ErrorOperacion, 'Un tránsito FX no conserva evidencia histórica verificable.'
+      end
     end
 
     def transito_sin_revaluaciones(movimientos, conciliacion, asiento_adicional = nil)
@@ -906,13 +942,19 @@ module Contabilidad
       pendientes = partidas.count { |partida| !partida.conciliaciones_bancarias_matches.any?(&:activo?) }
       libro_inicio = conciliacion.estado == 'cerrada' ? conciliacion.saldo_libro_inicial.to_d : saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_desde - 1)
       libro_final = conciliacion.estado == 'cerrada' ? conciliacion.saldo_libro_final.to_d : saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_hasta)
+      sin_clasificar = 0
       transito = if conciliacion.estado == 'cerrada'
         conciliacion.movimientos_gl_transito.to_d
       else
-        ids = matches.select(:detalle_asiento_contable_id)
+        ids = matches.pluck(:detalle_asiento_contable_id)
+        anteriores = TransitosBancarios.new.arrastrados(conciliacion).to_a
+        actuales = ::TransitoBancario.where(conciliacion_bancaria_id: conciliacion.id)
+          .where.not(detalle_asiento_contable_id: ids).to_a
         movimientos = movimientos_gl(conciliacion.cuenta_contable_id, conciliacion.fecha_desde, conciliacion.fecha_hasta)
           .where.not(detalles_asientos_contables: { id: ids })
-        transito_sin_revaluaciones(movimientos, conciliacion).sum(SIGNED_AMOUNT_SQL).to_d
+        pendientes = transito_sin_revaluaciones(movimientos, conciliacion).pluck('detalles_asientos_contables.id')
+        sin_clasificar = (pendientes - actuales.map(&:detalle_asiento_contable_id)).size
+        (anteriores.reject { |t| ids.include?(t.detalle_asiento_contable_id) } + actuales).sum(&:monto_snapshot)
       end
       banco_ajustado = conciliacion.saldo_final_funcional_snapshot.present? ?
         conciliacion.saldo_final_funcional_snapshot.to_d + transito : nil
@@ -926,9 +968,9 @@ module Contabilidad
         diferencia: diferencia && decimal_string(diferencia),
         saldo_extracto_calculado: decimal_string(saldo_extracto),
         diferencia_movimientos_extracto: decimal_string(diferencia_extracto),
-        partidas_extracto_pendientes: pendientes,
+        partidas_extracto_pendientes: pendientes, movimientos_sin_clasificar: sin_clasificar,
         cuadra: !!diferencia && iguales?(diferencia, 0) && iguales?(diferencia_extracto, 0) &&
-          iguales?(libro_inicio, conciliacion.saldo_libro_apertura_snapshot) && pendientes.zero?,
+          iguales?(libro_inicio, conciliacion.saldo_libro_apertura_snapshot) && pendientes.zero? && sin_clasificar.zero?,
         cerrado: conciliacion.estado == 'cerrada', requiere_tasa_cierre: conciliacion.tasa_cierre_snapshot.blank?
       }
     end

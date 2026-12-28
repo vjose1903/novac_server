@@ -159,3 +159,13 @@ identificación y el match en una transacción, sin crear asientos. Repetir la
 misma solicitud devuelve la evidencia existente. La partida incluye
 `cargo_bancario`. No se permite desvincularla individualmente; la cancelación
 de la conciliación abierta conserva la identificación y el historial.
+
+## Tránsitos FX
+
+La conciliación FX usa los mismos endpoints de tránsitos. Cada candidato requiere
+evidencia monetaria del asiento con la divisa del banco y tasa de la fecha del
+libro. Se conservan monto funcional, monto firmado en divisa, tasa y fecha.
+El cierre exige clasificar todo movimiento pendiente, excluye las revaluaciones
+y arrastra las líneas anteriores por su valor histórico. La revaluación sigue
+la política FX publicada. El cierre guarda cobertura versión 2; un cierre FX
+anterior sin esa evidencia requiere revisión contable antes de continuar.
