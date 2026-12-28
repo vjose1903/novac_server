@@ -1,6 +1,24 @@
 require 'test_helper'
+require 'minitest/mock'
 
 class CabeceraFacturaImportesTest < ActiveSupport::TestCase
+  test 'clasificación fiscal explícita contradicha se rechaza solo en creación contable' do
+    params = payload_valido
+    params[:detalle_facturas].first[:calcular_itbis_snapshot] = false
+    CabeceraFactura.stub(:system_has_contabilidad, true) do
+      response = CabeceraFactura.send(:validar_consistencia_importes, params, validar_clasificacion_fiscal: true)
+      assert_not response.status_valid
+      assert_includes response.get_msgs, 'El detalle 1 indica que no calcula ITBIS, pero contiene un importe de ITBIS.'
+      assert CabeceraFactura.send(:validar_consistencia_importes, params).status_valid
+      params[:detalle_facturas].first[:calcular_itbis_snapshot] = true
+      assert CabeceraFactura.send(:validar_consistencia_importes, params, validar_clasificacion_fiscal: true).status_valid
+    end
+    params[:detalle_facturas].first[:calcular_itbis_snapshot] = false
+    CabeceraFactura.stub(:system_has_contabilidad, false) do
+      assert CabeceraFactura.send(:validar_consistencia_importes, params, validar_clasificacion_fiscal: true).status_valid
+    end
+  end
+
   test 'valida importes de cabecera contra líneas usando tolerancia de un centavo' do
     params = payload_valido.merge(total_factura: '100.01', Bruto: '87.01')
 
@@ -63,16 +81,22 @@ class CabeceraFacturaImportesTest < ActiveSupport::TestCase
   end
 
   test 'rechaza inconsistencias al inicio de edición antes de cambiar balance o detalles' do
-    params = payload_valido.merge(id: 1, condicion: 'Crédito', cliente_id: 9, total_factura: '99.00')
+    params = payload_valido.merge(id: 1, idempotency_key: SecureRandom.uuid, condicion: 'Crédito', cliente_id: 9, total_factura: '99.00')
     valid_update = Response.new
     error_if_called = ->(*) { flunk 'No debe actualizar el balance ni cargar la factura antes de validar importes.' }
 
     response = nil
-    CabeceraFactura.stub(:verificate_can_update_factura, valid_update) do
-      CabeceraFactura.stub(:find_by_id, error_if_called) do
-        Cliente.stub(:calculate_balance_cliente, error_if_called) do
-          response = CabeceraFactura.updateFactura(params)
+    CabeceraFactura.stub(:get_current_user, { id: 1 }) do
+      CabeceraFactura.stub(:system_has_contabilidad, false) do
+      CabeceraFactura.stub(:verificate_can_update_factura, valid_update) do
+        CabeceraFactura.stub(:find_by, nil) do
+          CabeceraFactura.stub(:find_by_id, error_if_called) do
+          Cliente.stub(:calculate_balance_cliente, error_if_called) do
+            response = CabeceraFactura.updateFactura(params)
+          end
+          end
         end
+      end
       end
     end
 

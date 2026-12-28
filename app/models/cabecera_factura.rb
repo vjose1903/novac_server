@@ -589,7 +589,7 @@ class CabeceraFactura < ApplicationRecord
     mensaje_bloqueo_fx = Contabilidad::FeatureGateMonedaExtranjera.mensaje_bloqueo_venta(params: params)
     return set_error_response(Response.new, mensaje_bloqueo_fx) if mensaje_bloqueo_fx
 
-    res_importes = validar_consistencia_importes(params)
+    res_importes = validar_consistencia_importes(params, validar_clasificacion_fiscal: true)
     return res_importes unless res_importes.status_valid
 
     if obtener_parametro(params, :tipo).to_s.downcase == TiposFacturasDescripcion.compra.downcase && requiere_costeo_compra?(params)
@@ -802,7 +802,7 @@ class CabeceraFactura < ApplicationRecord
     )
   end
 
-  private_class_method def self.validar_consistencia_importes(params)
+  private_class_method def self.validar_consistencia_importes(params, validar_clasificacion_fiscal: false)
     errores = []
     detalles = obtener_parametro(params, :detalle_facturas)
     unless detalles.is_a?(Array) && detalles.any?
@@ -820,6 +820,16 @@ class CabeceraFactura < ApplicationRecord
 
       total = importe_decimal(obtener_parametro(detalle, :total), "detalle #{index + 1}: total", errores)
       itbis = importe_decimal(obtener_parametro(detalle, :itbis), "detalle #{index + 1}: itbis", errores)
+      if validar_clasificacion_fiscal && system_has_contabilidad == true && itbis&.positive?
+        flag = if detalle.respond_to?(:key?) && (detalle.key?(:calcular_itbis_snapshot) || detalle.key?('calcular_itbis_snapshot'))
+          obtener_parametro(detalle, :calcular_itbis_snapshot)
+        else
+          obtener_parametro(detalle, :calcular_itbis)
+        end
+        if !flag.nil? && ActiveModel::Type::Boolean.new.cast(flag) == false
+          errores << "El detalle #{index + 1} indica que no calcula ITBIS, pero contiene un importe de ITBIS."
+        end
+      end
       # El formulario envía descuento_valor como null cuando no hay descuento.
       descuento = importe_decimal(obtener_parametro(detalle, :descuento_valor), "detalle #{index + 1}: descuento_valor", errores, nil_como_cero: true)
       detalle_invalido ||= total.nil? || itbis.nil? || descuento.nil?
