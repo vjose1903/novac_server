@@ -145,12 +145,17 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
       qa_check(res[:preparado_para_estado_oficial],"EFE direct official: #{res[:bloqueos].inspect}")
       qa_check(res[:resumen][:saldo_final_mayor].to_d==10 && res[:resumen][:flujo_neto].to_d==10,'EFE cash 0 + 40 - 30 = 10')
       bsvc=Contabilidad::ConciliacionBancaria.new
-      brec=bsvc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-01-01',fecha_hasta:'2026-01-31',saldo_inicial_extracto:'0',saldo_final_extracto:'10'},actor:actor)
+      brec=bsvc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-01-01',fecha_hasta:'2026-01-31',saldo_inicial_extracto:'0',saldo_final_extracto:'0'},actor:actor)
       bid=brec[:id]
       lines=DetalleAsientoContable.where(cuenta_contable_auxiliar_id:bankacct).order(:id).to_a
+      qa_check(lines.size==2,'dos movimientos bancarios')
+      transitos=Contabilidad::TransitosBancarios.new
       lines.each_with_index do |l,i|
-       part=bsvc.agregar_partida!(conciliacion_id:bid,atributos:{fecha:l.cabeza_asiento_contable.fecha_equivalente.to_s,referencia:"QA#{i}",descripcion:'QA',monto:((l.valor_debito_decimal||0)-(l.valor_credito_decimal||0)).to_s},actor:actor)
-       bsvc.emparejar!(conciliacion_id:bid,partida_id:part[:partida][:id],detalle_id:l.id,actor:actor)
+       monto=(l.valor_debito_decimal||0)-(l.valor_credito_decimal||0)
+       tipo=monto.positive? ? 'deposito_transito' : 'cheque_pendiente'
+       args={detalle_asiento_contable_id:l.id,tipo:tipo,motivo:'Piloto QA',request_key:"transito-#{i}"}
+       transitos.registrar!(id:bid,atributos:args,actor:actor)
+       transitos.registrar!(id:bid,atributos:args,actor:actor)
       end
       closed=bsvc.cerrar!(id:bid,actor:actor)
       qa_check(closed[:estado]=='cerrada','bank reconciliation closed')
@@ -280,6 +285,18 @@ class PilotoContableFiscalTest < ActiveSupport::TestCase
       qa_month(period,1,'close_month',actor)
       (2..12).each do |m|
         qa_month(period,m,'open_month',actor)
+        if m == 2
+          siguiente=bsvc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-02-01',fecha_hasta:'2026-02-28',saldo_inicial_extracto:'0',saldo_final_extracto:'10'},actor:actor)
+          qa_check(transitos.arrastrados(ConciliacionBancaria.find(siguiente[:id])).count==2,'arrastre banco')
+          lines.each_with_index do |l,i|
+            monto=(l.valor_debito_decimal||0)-(l.valor_credito_decimal||0)
+            part=bsvc.agregar_partida!(conciliacion_id:siguiente[:id],atributos:{fecha:'2026-02-05',referencia:"FEB#{i}",descripcion:'QA',monto:monto.to_s},actor:actor)
+            bsvc.emparejar!(conciliacion_id:siguiente[:id],partida_id:part[:partida][:id],detalle_id:l.id,actor:actor)
+          end
+          cierre_feb=bsvc.cerrar!(id:siguiente[:id],actor:actor)
+          qa_check(cierre_feb[:estado]=='cerrada','cierre febrero banco')
+          qa_check(report.estado_flujo_efectivo(periodo_fiscal_id:period)[:resumen][:flujo_neto].to_d==10,'EFE sin duplicar tránsitos')
+        end
         fecha_reversa = Date.new(2026,m,1)
         reversa = reval.revertir!(id:fx.id,fecha:fecha_reversa,request_key:"fx-reversa-#{m}",motivo:'Reversa mensual QA',actor:actor)
         qa_check(reversa.lineas.sum(:diferencia)==-19,'reversa FX histórica')
