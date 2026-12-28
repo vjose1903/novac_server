@@ -44,6 +44,7 @@ run_rails() {
     -v "$repo:/usr/src/novac_server:ro" -e DATABASE_URL -e NOVAC_QA_PG_ADDRESS \
     -e DISABLE_SPRING=1 -e RAILS_ENV=test -e ALMACEN=QA -e NOVAC_QA_PILOTO=true \
     -e NOVAC_REVALUACION_AUXILIARES_FX_HABILITADA=true \
+    -e NOVAC_TEST_CHEQUES_RECIBIDOS=1 \
     -e API_BASE_URL_DGII_MICROSERVICE=http://127.0.0.1:1 \
     "$rails_image" bundle exec "$@"
 }
