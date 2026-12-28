@@ -131,7 +131,7 @@ module Contabilidad
       if ::ReemplazoFiscalElectronico.where(estado: 'pendiente', fecha_contable: periodo.fecha_inicio..periodo.fecha_cierre).exists?
         raise ErrorCierre, 'No se puede cerrar el ejercicio: hay reemplazos fiscales pendientes.'
       end
-      if ReconocimientoVentaElectronica.where(estado: 'pendiente', fecha_contable: periodo.fecha_inicio..periodo.fecha_cierre).exists?
+      if ::ReconocimientoVentaElectronica.where(estado: 'pendiente', fecha_contable: periodo.fecha_inicio..periodo.fecha_cierre).exists?
         raise ErrorCierre, 'No se puede cerrar el ejercicio: hay ventas electrónicas pendientes de reconocimiento contable.'
       end
 
