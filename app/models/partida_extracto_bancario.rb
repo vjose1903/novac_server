@@ -23,6 +23,10 @@ class PartidaExtractoBancario < ApplicationRecord
   end
 
   def no_permitir_borrado
+    if ImportacionExtractoBancario.where("partida_ids @> ?::jsonb", [id].to_json).exists?
+      errors.add(:base, 'La partida pertenece a un lote importado y conserva evidencia histórica.')
+      throw(:abort)
+    end
     unless conciliacion_bancaria&.estado == 'abierta'
       errors.add(:base, 'Las partidas de una conciliación cerrada o cancelada son inmutables.')
       throw(:abort)

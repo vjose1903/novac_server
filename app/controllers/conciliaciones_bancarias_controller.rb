@@ -31,6 +31,18 @@ class ConciliacionesBancariasController < ApplicationController
     render_error(error)
   end
 
+  def importar_partidas
+    confirmar = params[:confirmar]
+    unless [true, false, 'true', 'false'].include?(confirmar)
+      return render json: { data: nil, msg: ['Indique confirmar como booleano.'] }, status: :unprocessable_entity
+    end
+    data = Contabilidad::ImportadorExtractoBancario.new.ejecutar!(conciliacion_id: params[:id],
+      csv: params[:csv], request_key: params[:request_key], confirmar: confirmar == true || confirmar == 'true', actor: current_user)
+    render json: { data: data, msg: [] }
+  rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordNotFound, ActiveRecord::RecordInvalid => error
+    render_error(error)
+  end
+
   def match
     if params[:detalle_ids].present?
       data = servicio.emparejar_grupo!(conciliacion_id: params[:id], partida_id: params[:partida_id],
@@ -71,7 +83,7 @@ class ConciliacionesBancariasController < ApplicationController
   def authorize_action!
     accion = {
       'index' => 'read_all', 'show' => 'read_one', 'candidatos' => 'read_candidates', 'create' => 'create',
-      'partidas' => 'add_line', 'match' => 'match', 'unmatch' => 'unmatch', 'close' => 'close', 'cancel' => 'cancel'
+      'partidas' => 'add_line', 'importar_partidas' => 'add_line', 'match' => 'match', 'unmatch' => 'unmatch', 'close' => 'close', 'cancel' => 'cancel'
     }.fetch(action_name)
 
     unless current_user

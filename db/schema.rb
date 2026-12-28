@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_200000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -29,6 +29,19 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_200000) do
       SELECT public.unaccent('public.unaccent', $1)
     $$
   SQL
+
+  create_table "importaciones_extractos_bancarios", force: :cascade do |t|
+    t.bigint "conciliacion_bancaria_id", null: false
+    t.bigint "usuario_id", null: false
+    t.string "request_key", null: false
+    t.string "huella", null: false
+    t.text "archivo_csv", null: false
+    t.jsonb "partida_ids", default: [], null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["conciliacion_bancaria_id", "request_key"], name: "idx_import_extracto_clave", unique: true
+    t.index ["usuario_id"], name: "index_importaciones_extractos_bancarios_on_usuario_id"
+  end
 
   create_table "adopciones_migraciones_contables", id: :string, limit: nil, force: :cascade do |t|
     t.jsonb "adopted_versions", null: false
@@ -4344,6 +4357,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_200000) do
     t.index ["user_id"], name: "index_vehiculos_on_user_id"
   end
 
+  add_foreign_key "importaciones_extractos_bancarios", "conciliaciones_bancarias", column: "conciliacion_bancaria_id"
+  add_foreign_key "importaciones_extractos_bancarios", "users", column: "usuario_id"
   add_foreign_key "ajustes_cobros_contables", "cabecera_facturas"
   add_foreign_key "ajustes_cobros_contables", "clientes"
   add_foreign_key "ajustes_cobros_contables", "cuentas_contables", column: "cuenta_contable_descuento_id"

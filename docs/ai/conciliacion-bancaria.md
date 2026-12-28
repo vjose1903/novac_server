@@ -133,3 +133,8 @@ Los FK usan `RESTRICT`, hay índices únicos parciales para una abierta por cuen
 Una conciliación FX abierta conserva la identidad de cuenta/divisa, la tasa de apertura y la versión publicada de la política. El cierre valida esos snapshots aunque cambie la marca de moneda principal del catálogo; no reclasifica el registro con la configuración actual. Una conciliación nueva sigue requiriendo una divisa extranjera activa. Los cambios en la identidad bancaria o GL y las tasas históricas ausentes bloquean el cierre.
 
 Los cierres FX conciliados, sin tránsito pendiente, sirven como fuente de tasas y saldos históricos para el [EFE](reportes-contables.md). El reporte verifica nuevamente su correspondencia con el mayor.
+# Importación de extractos
+
+POST `/conciliaciones_bancarias/:id/importar_partidas` requiere permiso `conciliacion_bancaria.add_line`. Enviar `csv` UTF-8, `request_key` único por lote y `confirmar` booleano. El encabezado es `fecha,referencia,descripcion,monto`; fechas ISO y montos firmados con punto decimal y hasta dos decimales. Límite: 1 MB y 1000 filas.
+
+Con `confirmar: false` se devuelven `valido`, `filas` con errores por fila y `errores` generales. Confirmar vuelve a validar bajo lock y guarda todas las partidas en una transacción, con archivo y huella históricos. Un reintento con la misma clave y archivo devuelve el lote existente; una clave con otro archivo se rechaza. Las partidas importadas no se eliminan. No se realizan emparejamientos ni asientos.
