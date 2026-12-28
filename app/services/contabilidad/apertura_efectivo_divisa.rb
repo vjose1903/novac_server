@@ -78,7 +78,7 @@ module Contabilidad
     end
 
     def crear!(atributos:, actor:)
-      AperturaEfectivoDivisa.transaction do
+      ::AperturaEfectivoDivisa.transaction do
         clave = texto_requerido(atributos[:request_key], 'La clave de solicitud es obligatoria.')
         existente = apertura_por_clave(clave)
         next resolver_reintento!(existente, atributos) if existente
@@ -109,7 +109,7 @@ module Contabilidad
     end
 
     def actualizar!(apertura:, atributos:, actor:)
-      AperturaEfectivoDivisa.transaction do
+      ::AperturaEfectivoDivisa.transaction do
         apertura.lock!
         raise ErrorOperacion, 'Solo se puede editar un borrador de apertura.' unless apertura.estado == 'borrador'
         if atributos[:request_key].present? && atributos[:request_key].to_s != apertura.request_key
@@ -128,7 +128,7 @@ module Contabilidad
     end
 
     def aprobar!(apertura:, request_key:, actor:)
-      AperturaEfectivoDivisa.transaction do
+      ::AperturaEfectivoDivisa.transaction do
         apertura.lock!
         clave = texto_requerido(request_key, 'La clave de aprobación es obligatoria.')
         if apertura.estado == 'aprobada'
@@ -162,7 +162,7 @@ module Contabilidad
     end
 
     def descartar!(apertura:, request_key:, motivo:, actor:)
-      AperturaEfectivoDivisa.transaction do
+      ::AperturaEfectivoDivisa.transaction do
         apertura.lock!
         clave = texto_requerido(request_key, 'La clave de descarte es obligatoria.')
         razon = texto_requerido(motivo, 'Debe indicar el motivo por el que descarta el borrador.')
@@ -222,7 +222,7 @@ module Contabilidad
     end
 
     def configuracion_vigente(fecha)
-      ConfiguracionFlujoEfectivo.where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
+      ::ConfiguracionFlujoEfectivo.where('vigente_desde <= ? AND publicada_at IS NOT NULL', fecha)
         .order(vigente_desde: :desc, version: :desc).first
     end
 
@@ -346,7 +346,7 @@ module Contabilidad
       return unless evidencia
       coincide = evidencia.divisa_id == divisa.id && evidencia.importe_divisa.to_d == unidades &&
         evidencia.tasa_aplicada.to_d == tasa && evidencia.fecha_tasa.to_date == fecha &&
-        evidencia.divisa_codigo_snapshot.to_s == divisa.codigo.to_s && evidencia.es_moneda_funcional_snapshot == false &&
+        evidencia.divisa_codigo_snapshot.to_s == divisa.code.to_s && evidencia.es_moneda_funcional_snapshot == false &&
         evidencia.fuente_tasa == FUENTE_TASA &&
         (evidencia.importe_divisa.to_d * evidencia.tasa_aplicada.to_d).round(6, BigDecimal::ROUND_HALF_UP) == gl.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP)
       raise ErrorOperacion, 'La evidencia monetaria guardada en la línea GL no coincide con esta posición.' unless coincide
@@ -356,7 +356,7 @@ module Contabilidad
       filas.each do |fila|
         apertura.detalles.create!(
           detalle_asiento_contable: fila[:detalle_asiento_contable], cuenta_contable: fila[:cuenta_contable],
-          divisa: fila[:divisa], divisa_codigo_snapshot: fila[:divisa].codigo,
+          divisa: fila[:divisa], divisa_codigo_snapshot: fila[:divisa].code,
           cuenta_codigo_snapshot: fila[:cuenta_contable].codigo,
           cuenta_descripcion_snapshot: fila[:cuenta_contable].descripcion,
           fecha_gl_snapshot: fila[:detalle_asiento_contable].cabeza_asiento_contable.fecha_equivalente,
@@ -392,7 +392,7 @@ module Contabilidad
       divisa = Divisa.find_by(id: evidencia.divisa_id, estado: true)
       divisa.present? && !divisa.is_principal && evidencia.fuente_tasa == FUENTE_TASA &&
         evidencia.fecha_tasa.to_date == periodo.fecha_inicio &&
-        evidencia.divisa_codigo_snapshot.to_s == divisa.codigo.to_s &&
+        evidencia.divisa_codigo_snapshot.to_s == divisa.code.to_s &&
         evidencia.es_moneda_funcional_snapshot == false &&
         evidencia.importe_divisa.to_d.positive? && evidencia.tasa_aplicada.to_d.positive? &&
         (evidencia.importe_divisa.to_d * evidencia.tasa_aplicada.to_d).round(6, BigDecimal::ROUND_HALF_UP) == detalle.valor_debito.to_d.round(6, BigDecimal::ROUND_HALF_UP)
