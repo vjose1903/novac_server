@@ -482,6 +482,43 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     refute conflicto.status_valid
   end
 
+  test 'QA evento de venta local fallido reconstruye la huella y contabiliza una sola vez' do
+    qa_assert_database_contable!
+    @tipo_venta.update_columns(serie: 'normal')
+    comprobante = TipoFactura.create!(descripcion: 'Crédito fiscal QA', key: 'factura_de_credito_fiscal', referencia: '01', serie: 'normal')
+    ncf = SecuenciaComprobante.create_update_ncf(ActionController::Parameters.new(action: 'create', tipo_factura_id: comprobante.id,
+      secuencia: 91_000_000, referencia: '01', desde: 91_000_000, hasta: 91_000_010,
+      fecha_compra: '2026-01-01', fecha_valida: '2027-12-31', estado: true, usado: false), true)
+    assert ncf.status_valid, ncf.get_msgs.to_a.join(' | ')
+    params = venta_params(SecureRandom.uuid)
+    params[:divisa_id] = @moneda_funcional.id; params.delete(:tasa_manual)
+    params[:fecha_equivalente] = nil; params[:serie] = 'normal'; params[:metodos_de_pago] = []
+    params[:tipo_factura_id] = comprobante.id
+    respuesta = with_actor do
+      Thread.current[:has_contabilidad] = false
+      CabeceraFactura.create_factura(params, true)
+    end
+    assert respuesta.status_valid, respuesta.get_msgs.to_a.join(' | ')
+    factura = CabeceraFactura.find(respuesta.get_data[:id] || respuesta.get_data['id'])
+    fecha = factura.fecha_equivalente.to_date
+    plantilla = PlantillaAsientoAutomatico.vigente('factura_venta_credito', fecha).sole
+    propuesta = Contabilidad::AsientosAutomaticos::Generador.new.proponer(plantilla: plantilla, fecha: fecha,
+      evento_key: 'factura_venta_credito', origen_type: 'CabeceraFactura', origen_id: factura.id, revision: 1,
+      importes: { total: factura.total_factura, itbis: factura.itbis, descuento_valor: factura.descuento },
+      contexto: { tercero: factura.cliente, entidad: factura.cliente, detalles: factura.detalle_facturas.includes(:articulo).order(:id).to_a,
+        pagos: factura.metodos_de_pago.order(:id).to_a })
+    evento = ContabilizacionAutomatica.create!(propuesta.slice(:idempotency_key, :evento_key, :origen_type, :origen_id,
+      :revision, :fingerprint, :plantilla_key, :plantilla_version, :fecha).merge(estado: 'fallida', ultimo_error: 'QA'))
+    servicio = Contabilidad::ReprocesoContabilizacion.new
+    assert_nil servicio.diagnostico(evento, factura: factura)
+    asientos = with_actor do
+      with_open_period { 2.times.map { servicio.ejecutar!(id: evento.id, actor: @actor).id } }
+    end
+    assert_equal 1, asientos.uniq.size
+    assert_equal 'procesada', evento.reload.estado
+    assert_equal 1, IntentoReprocesoContable.where(contabilizacion_automatica_id: evento.id, resultado: 'procesado').count
+  end
+
   test 'QA cuadre contabiliza sobrante y faltante con reversas y rechaza fuentes cambiadas' do
     qa_assert_database_contable!
     @moneda_funcional.update_columns(code: 'DOP')
