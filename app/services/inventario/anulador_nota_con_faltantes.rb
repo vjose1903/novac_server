@@ -65,6 +65,12 @@ module Inventario
         persistir_reversas_asignacion!(nota: nota, actor: actor, fecha: fecha, request_key: key,
           asignaciones: asignaciones.select { |fila| fila.segmento.in?(%w[cubierto_wac pendiente_no_entregado]) },
           fisicos: fisicos_revertidos, wac: wac_revertido)
+        asignaciones.select { |a| a.segmento == 'pendiente_no_entregado' &&
+          a.faltante_inventario_valorizado.politica_snapshot == 'permitir_con_ultimo_costo' }.each do |a|
+          evidencia = EvidenciaUltimoCosto.find_by!(asignacion_faltante_nota_credito_id: a.id, tipo: 'nota_pendiente')
+          inversa = AsignacionFaltanteNotaCredito.find_by!(reversa_de_id: a.id)
+          UltimoCosto.revertir!(evidencia: evidencia, actor: actor, fecha: fecha, origen: inversa)
+        end
 
         finalizar_nota.call(nota, fecha, key, motivo)
         nota.reload
@@ -105,7 +111,7 @@ module Inventario
       raise Error, 'El actor no coincide con el usuario autenticado.' if
         Thread.current[:current_user].present? && Thread.current[:current_user]['id'].to_s != actor.id.to_s
       PeriodoFiscal.with_open_period_for!(fecha)
-    rescue PeriodoFiscal::PeriodoCerradoError => error
+    rescue PeriodoFiscal::PeriodoCerradoError, UltimoCosto::Error => error
       raise Error, error.message
     end
 
@@ -148,6 +154,19 @@ module Inventario
           original&.procesada_historicamente? && reverse&.procesada_historicamente? &&
           ReversionAsignacionRegularizacionFaltante.posting_de_nota_revertido?(nota)
         asignaciones.select { |fila| fila.contabilidad_habilitada_snapshot == true }.each do |fila|
+          if fila.segmento == 'pendiente_no_entregado' &&
+              fila.faltante_inventario_valorizado.politica_snapshot == 'permitir_con_ultimo_costo'
+            evidencia = EvidenciaUltimoCosto.find_by(asignacion_faltante_nota_credito_id: fila.id, tipo: 'nota_pendiente')
+            raise Error, 'La nota no conserva su compensación provisional separada.' unless evidencia
+            UltimoCosto.verificar_evidencia!(evidencia)
+            filtros = { origen_type: 'Nota', origen_id: nota.id,
+              origen_detalle_type: 'AsignacionFaltanteNotaCredito', origen_detalle_id: fila.id }
+            [original, reverse].each do |posting|
+              raise Error, 'El asiento global duplica el tramo provisional.' if
+                posting.cabeza_asiento_contable.detalles_asientos_contables.where(filtros).exists?
+            end
+            next
+          end
           raise Error, 'El asiento inverso global no contiene el reverso exacto del tramo de inventario/COGS.' unless
             ReversionAsignacionRegularizacionFaltante.posting_reversa_nota_exacta?(fila, reverse)
         end

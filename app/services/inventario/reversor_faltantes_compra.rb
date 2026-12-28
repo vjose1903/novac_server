@@ -66,7 +66,7 @@ module Inventario
         revertir_tramo!(fila, fuentes_por_wac.fetch(fila.movimiento_compra_valorizado_id), fecha, actor, request_key, originales,
           compensaciones.values.flatten.select { |r| r.movimiento_wac.articulo_id == fila.movimiento_wac.articulo_id }.map(&:movimiento_wac_id))
       end
-    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, ActiveRecord::RecordInvalid => error
+    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, UltimoCosto::Error, ActiveRecord::RecordInvalid => error
       raise Error, error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : error.message
     ensure
       Thread.current[CONTEXTO] = contexto_previo
@@ -111,7 +111,7 @@ module Inventario
       asiento_reverso = Contabilidad::AsientosAutomaticos::Persistidor.new.procesar(propuesta: propuesta,
         usuario_creador_id: actor.id, comentario: "Reversa de regularización ##{fila.id}")
       posting = ContabilizacionAutomatica.find_by!(cabeza_asiento_contable_id: asiento_reverso.id)
-      AsignacionRegularizacionFaltante.create!(faltante_inventario_valorizado: fila.faltante_inventario_valorizado,
+      reversa = AsignacionRegularizacionFaltante.create!(faltante_inventario_valorizado: fila.faltante_inventario_valorizado,
         movimiento_compra_valorizado: fila.movimiento_compra_valorizado, fuente_asiento_inventario_compra: fuente,
         movimiento_fisico: respuesta.get_data, movimiento_wac: wac, reversa_de: fila, user: actor,
         cuenta_contable_inventario_id: fila.cuenta_contable_inventario_id,
@@ -122,6 +122,11 @@ module Inventario
         valor_wac_snapshot: fila.valor_wac_snapshot, valor_funcional_contable_snapshot: fila.valor_funcional_contable_snapshot,
         contabilidad_habilitada_snapshot: true, request_key: "#{key}:faltante:#{fila.id}:reversa",
         request_fingerprint: Ledger.fingerprint(original: fila.id, fecha: fecha, actor: actor.id))
+      if fila.faltante_inventario_valorizado.politica_snapshot == 'permitir_con_ultimo_costo'
+        evidencia = EvidenciaUltimoCosto.find_by!(asignacion_regularizacion_faltante_id: fila.id, tipo: 'regularizacion')
+        UltimoCosto.revertir!(evidencia: evidencia, actor: actor, fecha: fecha, origen: reversa)
+      end
+      reversa
     end
   end
 end

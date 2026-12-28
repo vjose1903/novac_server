@@ -44,7 +44,7 @@ class FaltanteInventarioValorizado < ApplicationRecord
     :politica_snapshot, :orden_regularizacion_snapshot, :tratamiento_cierre_snapshot, :tipo,
     :request_key, :request_fingerprint, presence: true
   validates :tipo, inclusion: { in: TIPOS }
-  validates :politica_snapshot, inclusion: { in: ['permitir_costo_provisional_cero'] }
+  validates :politica_snapshot, inclusion: { in: %w[permitir_costo_provisional_cero permitir_con_ultimo_costo] }
   validates :orden_regularizacion_snapshot,
     inclusion: { in: ConfiguracionInventarioCosteo::ORDEN_REGULARIZACION_FALTANTES }
   validates :tratamiento_cierre_snapshot,

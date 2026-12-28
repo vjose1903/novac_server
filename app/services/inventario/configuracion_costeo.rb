@@ -33,7 +33,7 @@ module Inventario
       ],
       inventario_negativo: [
         { value: 'bloquear', label: 'Bloquear el movimiento', example: 'Una venta que supere las existencias disponibles no se registra.' },
-        { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido · pendiente', example: 'Requiere un flujo de regularización al último costo histórico que aún no está habilitado.', disabled: true },
+        { value: 'permitir_con_ultimo_costo', label: 'Permitir con el último costo conocido', example: 'La salida reconoce COGS y un pasivo transitorio al último costo verificable. La compra compensa el pasivo y ajusta la diferencia real.', disabled: !UltimoCosto.habilitado? },
         { value: 'permitir_costo_provisional_cero', label: 'Permitir con costo provisional cero', example: 'La venta a crédito registra las unidades disponibles y deja el resto pendiente. Una compra posterior regulariza el costo con el promedio móvil.', disabled: !PoliticaFaltantes::HABILITADA }
       ],
       orden_regularizacion_faltantes: [
@@ -132,7 +132,7 @@ module Inventario
             raise Error, 'El reproceso de costos retroactivos y el ajuste de período abierto todavía no están disponibles.'
           end
           if campo == :inventario_negativo &&
-              (valor == 'permitir_con_ultimo_costo' ||
+              ((valor == 'permitir_con_ultimo_costo' && !UltimoCosto.habilitado?) ||
                (valor == 'permitir_costo_provisional_cero' && !PoliticaFaltantes::HABILITADA)) &&
               configuracion.public_send(campo) != valor
             raise Error, 'Esta política de inventario negativo todavía no está disponible para uso operativo.'
@@ -146,15 +146,23 @@ module Inventario
           end
           configuracion.public_send("#{campo}=", valor)
         end
-        if configuracion.inventario_negativo == 'permitir_costo_provisional_cero' &&
+        if %w[permitir_costo_provisional_cero permitir_con_ultimo_costo].include?(configuracion.inventario_negativo) &&
             (configuracion.orden_regularizacion_faltantes.blank? || configuracion.tratamiento_faltantes_cierre.blank?)
           raise Error, 'Seleccione el orden de regularización y el tratamiento de cierre para los faltantes.'
+        end
+        if configuracion.inventario_negativo == 'permitir_con_ultimo_costo'
+          raise Error, 'El último costo requiere bloquear el cierre con faltantes pendientes.' unless
+            configuracion.tratamiento_faltantes_cierre == 'bloquear_cierre_con_faltantes'
+          UltimoCosto.politica!(fecha: Date.current)
+          raise Error, 'El motor de último costo continúa cerrado.' unless UltimoCosto.habilitado?
         end
         configuracion.user_actualizacion = actor
         configuracion.revision = revision_esperada.zero? ? 1 : revision_esperada + 1
         configuracion.save!
         configuracion
       end
+    rescue UltimoCosto::Error => error
+      raise Error, error.message
     rescue ActiveRecord::RecordNotUnique
       raise ConflictoRevision, 'La configuración se guardó desde otra sesión. Recarga y vuelve a guardar.'
     end
@@ -168,7 +176,7 @@ module Inventario
       if configuracion&.cargos_indirectos == 'capitalizar_prorrateados' && configuracion.base_prorrateo.blank?
         faltantes << 'Debe escoger la base para prorratear fletes y cargos.'
       end
-      if configuracion&.inventario_negativo == 'permitir_costo_provisional_cero'
+      if %w[permitir_costo_provisional_cero permitir_con_ultimo_costo].include?(configuracion&.inventario_negativo)
         faltantes << 'Debe escoger el orden para asignar futuras recepciones a los faltantes.' if configuracion.orden_regularizacion_faltantes.blank?
         faltantes << 'Debe escoger qué hacer con faltantes pendientes al cerrar un período.' if configuracion.tratamiento_faltantes_cierre.blank?
       end

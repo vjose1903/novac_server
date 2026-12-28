@@ -13,6 +13,9 @@ module Inventario
       posiciones = FaltanteInventarioValorizado.where(tipo: 'faltante')
         .where('fecha_efectiva <= ?', corte).order(:fecha_efectiva, :id).filter_map do |faltante|
           cantidad = saldo_al_corte!(faltante, corte)
+          if faltante.politica_snapshot == 'permitir_con_ultimo_costo'
+            UltimoCosto.verificar_cierre!(faltante: faltante, fecha: corte, cantidad_pendiente: cantidad)
+          end
           next unless cantidad.positive?
 
           { faltante_id: faltante.id, articulo_id: faltante.articulo_id,
@@ -26,6 +29,8 @@ module Inventario
       end
 
       posiciones
+    rescue UltimoCosto::Error => error
+      raise Error, error.message
     end
 
     private

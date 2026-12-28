@@ -174,7 +174,7 @@ module Inventario
             faltante.cantidad_cubierta_fisica_base.to_d == fisico.cantidad_en_unidades.to_d &&
             faltante.cantidad_cubierta_fisica_base.to_d == cantidad.to_d &&
             faltante.cantidad_faltante_base.to_d == detalle.cantidad_en_unidades.to_d - cantidad.to_d &&
-            faltante.politica_snapshot == 'permitir_costo_provisional_cero' &&
+            %w[permitir_costo_provisional_cero permitir_con_ultimo_costo].include?(faltante.politica_snapshot) &&
             faltante.orden_regularizacion_snapshot.present? && faltante.tratamiento_cierre_snapshot.present? &&
             faltante.fecha_efectiva == factura.fecha_equivalente.to_date
         else
@@ -304,7 +304,7 @@ module Inventario
         cantidad_cubierta_fisica_base: fisica,
         cantidad_wac_cubierta_base: cobertura_wac,
         cantidad_faltante_base: solicitada - cobertura_wac,
-        politica_snapshot: 'permitir_costo_provisional_cero',
+        politica_snapshot: config.inventario_negativo,
         orden_regularizacion_snapshot: config.orden_regularizacion_faltantes,
         tratamiento_cierre_snapshot: config.tratamiento_faltantes_cierre,
         **snapshot_cuenta_cogs,
@@ -327,7 +327,7 @@ module Inventario
       cobertura_wac = faltante.cantidad_wac_cubierta_base.to_d
       consistente = faltante.origen == factura && faltante.origen_detalle == detalle &&
         faltante.movimiento_fisico_id == movimiento_fisico.id &&
-        faltante.tipo == 'faltante' && faltante.politica_snapshot == 'permitir_costo_provisional_cero' &&
+        faltante.tipo == 'faltante' && %w[permitir_costo_provisional_cero permitir_con_ultimo_costo].include?(faltante.politica_snapshot) &&
         faltante.orden_regularizacion_snapshot.present? && faltante.tratamiento_cierre_snapshot.present? &&
         faltante.cantidad_solicitada_base.to_d == detalle.cantidad_en_unidades.to_d &&
         faltante.cantidad_cubierta_fisica_base.to_d == movimiento_fisico.cantidad_en_unidades.to_d &&

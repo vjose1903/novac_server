@@ -9,7 +9,9 @@ module Inventario
       return false unless factura.is_a?(CabeceraFactura) && factura.persisted?
 
       config = ConfiguracionInventarioCosteo.find_by(singleton_key: 'principal')
-      config&.inventario_negativo == 'permitir_costo_provisional_cero' && config.configurada? &&
+      (config&.inventario_negativo == 'permitir_costo_provisional_cero' ||
+        (config&.inventario_negativo == 'permitir_con_ultimo_costo' && UltimoCosto.habilitado? &&
+          config.tratamiento_faltantes_cierre == 'bloquear_cierre_con_faltantes')) && config.configurada? &&
         factura.tipo.to_s.casecmp('venta').zero? && !factura.is_adelantada? && !factura.is_nota? &&
         factura.pre_factura.blank? && factura.is_external != true && factura.serie != SerieFactura.electronica &&
         factura.tipo_factura&.serie != SerieFactura.electronica && factura.condicion.to_s.casecmp('Crédito').zero? &&

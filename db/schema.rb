@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_250000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_260000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -2285,6 +2285,42 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_250000) do
     t.check_constraint "importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND (es_moneda_funcional_snapshot = ANY (ARRAY[true, false])) AND (fuente_tasa::text = ANY (ARRAY['snapshot_operativo'::character varying, 'tasa_documento'::character varying, 'manual'::character varying, 'reversa'::character varying, 'apertura'::character varying, 'recibo_fx'::character varying, 'valor_en_libros'::character varying, 'pago_suplidor_fx'::character varying, 'deposito_fx'::character varying]::text[])) AND (fuente_tasa::text = 'manual'::text AND linea_plantilla_asiento_automatico_id IS NULL OR fuente_tasa::text <> 'manual'::text AND linea_plantilla_asiento_automatico_id IS NOT NULL)", name: "evidencia_moneda_snapshot_valida"
   end
 
+  create_table "evidencias_ultimo_costo", force: :cascade do |t|
+    t.bigint "politica_ultimo_costo_id", null: false
+    t.bigint "faltante_inventario_valorizado_id", null: false
+    t.bigint "movimiento_fuente_id", null: false
+    t.bigint "asignacion_regularizacion_faltante_id"
+    t.bigint "asignacion_faltante_nota_credito_id"
+    t.bigint "reversa_de_id"
+    t.bigint "contabilizacion_automatica_id", null: false
+    t.bigint "actor_id", null: false
+    t.string "tipo", null: false
+    t.date "fecha_efectiva", null: false
+    t.decimal "cantidad_base", precision: 30, scale: 12, null: false
+    t.decimal "costo_unitario_snapshot", precision: 40, scale: 27, null: false
+    t.decimal "provisional_snapshot", precision: 24, scale: 6, null: false
+    t.decimal "real_snapshot", precision: 24, scale: 6, null: false
+    t.jsonb "fuente_snapshot", null: false
+    t.string "request_key", null: false
+    t.string "fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_evidencias_ultimo_costo_on_actor_id"
+    t.index ["asignacion_faltante_nota_credito_id"], name: "idx_evidencia_ultimo_costo_nota"
+    t.index ["asignacion_faltante_nota_credito_id"], name: "idx_ultimo_costo_nota_unica", unique: true, where: "((tipo)::text = 'nota_pendiente'::text)"
+    t.index ["asignacion_regularizacion_faltante_id"], name: "idx_evidencia_ultimo_costo_regularizacion"
+    t.index ["asignacion_regularizacion_faltante_id"], name: "idx_ultimo_costo_regularizacion_unica", unique: true, where: "((tipo)::text = 'regularizacion'::text)"
+    t.index ["contabilizacion_automatica_id"], name: "index_evidencias_ultimo_costo_on_contabilizacion_automatica_id", unique: true
+    t.index ["faltante_inventario_valorizado_id"], name: "idx_evidencia_ultimo_costo_faltante"
+    t.index ["faltante_inventario_valorizado_id"], name: "idx_ultimo_costo_provisional_unico", unique: true, where: "((tipo)::text = 'provisional'::text)"
+    t.index ["movimiento_fuente_id"], name: "idx_evidencia_ultimo_costo_fuente"
+    t.index ["politica_ultimo_costo_id"], name: "index_evidencias_ultimo_costo_on_politica_ultimo_costo_id"
+    t.index ["request_key"], name: "index_evidencias_ultimo_costo_on_request_key", unique: true
+    t.index ["reversa_de_id"], name: "index_evidencias_ultimo_costo_on_reversa_de_id", unique: true
+    t.check_constraint "cantidad_base > 0::numeric AND costo_unitario_snapshot > 0::numeric AND provisional_snapshot > 0::numeric AND real_snapshot >= 0::numeric", name: "ultimo_costo_importes_validos"
+    t.check_constraint "tipo::text = 'provisional'::text AND asignacion_regularizacion_faltante_id IS NULL AND asignacion_faltante_nota_credito_id IS NULL AND reversa_de_id IS NULL AND real_snapshot = 0::numeric OR tipo::text = 'regularizacion'::text AND asignacion_regularizacion_faltante_id IS NOT NULL AND asignacion_faltante_nota_credito_id IS NULL AND reversa_de_id IS NULL AND real_snapshot > 0::numeric OR tipo::text = 'nota_pendiente'::text AND asignacion_regularizacion_faltante_id IS NULL AND asignacion_faltante_nota_credito_id IS NOT NULL AND reversa_de_id IS NULL AND real_snapshot = 0::numeric OR tipo::text = 'reversa'::text AND asignacion_regularizacion_faltante_id IS NULL AND asignacion_faltante_nota_credito_id IS NULL AND reversa_de_id IS NOT NULL", name: "ultimo_costo_vinculos_validos"
+  end
+
   create_table "facturas_aplicadas", force: :cascade do |t|
     t.bigint "nota_id", null: false
     t.bigint "cabecera_factura_id", null: false
@@ -2355,7 +2391,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_250000) do
     t.index ["user_id"], name: "index_faltantes_inventario_valorizados_on_user_id"
     t.check_constraint "contabilidad_habilitada_snapshot = false AND cuenta_contable_costo_ventas_id IS NULL AND cuenta_contable_costo_ventas_control_id IS NULL AND entidad_cuenta_contable_costo_ventas_id IS NULL AND configuracion_entidad_cuenta_costo_ventas_id IS NULL AND plantilla_costo_ventas_id IS NULL AND linea_plantilla_costo_ventas_id IS NULL AND agrupacion_costo_ventas_snapshot IS NULL AND cuenta_comun_costo_ventas_snapshot IS NULL AND cuenta_costo_ventas_origen_type_snapshot IS NULL AND cuenta_costo_ventas_origen_id_snapshot IS NULL AND cuenta_costo_ventas_categoria_type_snapshot IS NULL AND cuenta_costo_ventas_categoria_id_snapshot IS NULL AND configuracion_entidad_cuenta_key_snapshot IS NULL AND plantilla_costo_ventas_key_snapshot IS NULL AND plantilla_costo_ventas_version_snapshot IS NULL OR contabilidad_habilitada_snapshot = true AND cuenta_contable_costo_ventas_id IS NOT NULL AND cuenta_contable_costo_ventas_control_id IS NOT NULL AND entidad_cuenta_contable_costo_ventas_id IS NOT NULL AND configuracion_entidad_cuenta_costo_ventas_id IS NOT NULL AND plantilla_costo_ventas_id IS NOT NULL AND linea_plantilla_costo_ventas_id IS NOT NULL AND (agrupacion_costo_ventas_snapshot::text = ANY (ARRAY['individual'::character varying, 'categoria'::character varying, 'sub_categoria'::character varying]::text[])) AND cuenta_comun_costo_ventas_snapshot IS NOT NULL AND cuenta_costo_ventas_origen_type_snapshot::text = 'Articulo'::text AND cuenta_costo_ventas_origen_id_snapshot = articulo_id AND configuracion_entidad_cuenta_key_snapshot::text = 'costo_ventas'::text AND plantilla_costo_ventas_key_snapshot::text = 'factura_venta_costo_ventas'::text AND plantilla_costo_ventas_version_snapshot > 0 AND (agrupacion_costo_ventas_snapshot::text = 'individual'::text AND cuenta_costo_ventas_categoria_type_snapshot IS NULL AND cuenta_costo_ventas_categoria_id_snapshot IS NULL OR (agrupacion_costo_ventas_snapshot::text = ANY (ARRAY['categoria'::character varying, 'sub_categoria'::character varying]::text[])) AND cuenta_costo_ventas_categoria_type_snapshot IS NOT NULL AND cuenta_costo_ventas_categoria_id_snapshot IS NOT NULL AND (agrupacion_costo_ventas_snapshot::text = 'categoria'::text AND cuenta_costo_ventas_categoria_type_snapshot::text = 'TipoArticulo'::text OR agrupacion_costo_ventas_snapshot::text = 'sub_categoria'::text AND cuenta_costo_ventas_categoria_type_snapshot::text = 'SubTipoArticulo'::text))", name: "faltante_cogs_account_snapshot_consistente"
     t.check_constraint "orden_regularizacion_snapshot::text = ANY (ARRAY['mas_antiguo_primero'::character varying, 'mas_reciente_primero'::character varying]::text[])", name: "faltante_inventario_orden_snapshot_valido"
-    t.check_constraint "politica_snapshot::text = 'permitir_costo_provisional_cero'::text", name: "faltante_inventario_politica_snapshot_valida"
+    t.check_constraint "politica_snapshot::text = ANY (ARRAY['permitir_costo_provisional_cero'::character varying, 'permitir_con_ultimo_costo'::character varying]::text[])", name: "faltante_inventario_politica_snapshot_valida"
     t.check_constraint "tipo::text = 'faltante'::text AND reversa_de_id IS NULL AND cantidad_solicitada_base > 0::numeric AND cantidad_cubierta_fisica_base >= 0::numeric AND cantidad_faltante_base > 0::numeric AND cantidad_cubierta_fisica_base < cantidad_solicitada_base AND (cantidad_wac_cubierta_base IS NULL AND movimiento_wac_id IS NULL AND cantidad_faltante_base = (cantidad_solicitada_base - cantidad_cubierta_fisica_base) OR cantidad_wac_cubierta_base >= 0::numeric AND cantidad_wac_cubierta_base = cantidad_cubierta_fisica_base AND cantidad_wac_cubierta_base < cantidad_solicitada_base AND cantidad_faltante_base = (cantidad_solicitada_base - cantidad_wac_cubierta_base) AND (cantidad_wac_cubierta_base = 0::numeric AND movimiento_wac_id IS NULL OR cantidad_wac_cubierta_base > 0::numeric AND movimiento_wac_id IS NOT NULL)) OR tipo::text = 'reversa'::text AND reversa_de_id IS NOT NULL AND cantidad_solicitada_base = 0::numeric AND cantidad_cubierta_fisica_base = 0::numeric AND cantidad_faltante_base > 0::numeric AND cantidad_wac_cubierta_base IS NULL", name: "faltante_inventario_cantidades_validas"
     t.check_constraint "tipo::text = ANY (ARRAY['faltante'::character varying, 'reversa'::character varying]::text[])", name: "faltante_inventario_tipo_valido"
     t.check_constraint "tratamiento_cierre_snapshot::text = ANY (ARRAY['bloquear_cierre_con_faltantes'::character varying, 'arrastrar_faltantes_abiertos'::character varying]::text[])", name: "faltante_inventario_cierre_snapshot_valido"
@@ -4398,6 +4434,14 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_250000) do
     t.index ["user_id"], name: "index_vehiculos_on_user_id"
   end
 
+  add_foreign_key "evidencias_ultimo_costo", "asignaciones_faltantes_notas_credito", column: "asignacion_faltante_nota_credito_id"
+  add_foreign_key "evidencias_ultimo_costo", "asignaciones_regularizacion_faltantes", column: "asignacion_regularizacion_faltante_id"
+  add_foreign_key "evidencias_ultimo_costo", "contabilizaciones_automaticas", column: "contabilizacion_automatica_id"
+  add_foreign_key "evidencias_ultimo_costo", "evidencias_ultimo_costo", column: "reversa_de_id"
+  add_foreign_key "evidencias_ultimo_costo", "faltantes_inventario_valorizados", column: "faltante_inventario_valorizado_id"
+  add_foreign_key "evidencias_ultimo_costo", "movimientos_inventario_valorizados", column: "movimiento_fuente_id"
+  add_foreign_key "evidencias_ultimo_costo", "politicas_ultimo_costo", column: "politica_ultimo_costo_id"
+  add_foreign_key "evidencias_ultimo_costo", "users", column: "actor_id"
   add_foreign_key "transitos_bancarios", "conciliaciones_bancarias", column: "conciliacion_bancaria_id"
   add_foreign_key "transitos_bancarios", "detalles_asientos_contables"
   add_foreign_key "transitos_bancarios", "users", column: "usuario_id"

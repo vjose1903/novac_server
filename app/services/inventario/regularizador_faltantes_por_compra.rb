@@ -97,7 +97,7 @@ module Inventario
           asignaciones
         end
       end
-    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error,
+    rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, UltimoCosto::Error,
       Contabilidad::AsientosAutomaticos::ReglaIncompletaError,
       Contabilidad::AsientosAutomaticos::CuentaNoResueltaError,
       Contabilidad::AsientosAutomaticos::AsientoDesbalanceadoError,
@@ -313,7 +313,7 @@ module Inventario
         revision: 1, estado: 'procesada'
       )
 
-      AsignacionRegularizacionFaltante.create!(
+      asignacion = AsignacionRegularizacionFaltante.create!(
         faltante_inventario_valorizado: faltante,
         movimiento_compra_valorizado: movimiento_compra,
         fuente_asiento_inventario_compra: fuente,
@@ -334,6 +334,9 @@ module Inventario
         request_key: base_key,
         request_fingerprint: fingerprint
       )
+      UltimoCosto.regularizar!(asignacion: asignacion, actor: actor) if
+        faltante.politica_snapshot == 'permitir_con_ultimo_costo'
+      asignacion
     end
 
     def validar_par_cuenta!(cuenta, control, grupo:, nombre:)

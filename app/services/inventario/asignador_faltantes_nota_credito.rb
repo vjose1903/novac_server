@@ -141,7 +141,7 @@ module Inventario
           existente
         end
       end
-    rescue LedgerValorizado::Error, MovimientoFisico::Error, ActiveRecord::RecordInvalid,
+    rescue LedgerValorizado::Error, UltimoCosto::Error, MovimientoFisico::Error, ActiveRecord::RecordInvalid,
       PeriodoFiscal::PeriodoCerradoError, ActiveRecord::RecordNotFound, Inventario::Ledger::Error => error
       raise Error, error.respond_to?(:record) && error.record ? error.record.errors.full_messages.to_sentence : error.message
     end
@@ -252,9 +252,12 @@ module Inventario
         plan.map.with_index do |tramo, index|
           case tramo.fetch(:segmento)
           when 'pendiente_no_entregado'
-            crear_asignacion!(nota: nota, detalle: detalle, faltante: tramo.fetch(:faltante), tramo: tramo,
+            asignacion = crear_asignacion!(nota: nota, detalle: detalle, faltante: tramo.fetch(:faltante), tramo: tramo,
               actor: actor, movimiento_fisico: nil, movimiento_wac: nil, valor_wac: BigDecimal('0'),
               request_key: "#{request_key_prefix}:#{index}")
+            UltimoCosto.nota_pendiente!(asignacion: asignacion, actor: actor) if
+              tramo.fetch(:faltante).politica_snapshot == 'permitir_con_ultimo_costo'
+            asignacion
           when 'cubierto_wac'
             fisico = registrar_fisico!(nota: nota, detalle: detalle, cantidad: tramo.fetch(:cantidad), actor: actor,
               request_key: "#{request_key_prefix}:#{index}:fisico", reversa_de: nil)

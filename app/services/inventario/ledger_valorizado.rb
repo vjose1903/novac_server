@@ -172,6 +172,9 @@ module Inventario
         Inventario::Ledger.lock!
         raise Error, 'El usuario debe estar autenticado.' unless actor&.persisted?
         original = MovimientoInventarioValorizado.lock.find(movimiento.id)
+        if EvidenciaUltimoCosto.exists?(movimiento_fuente_id: original.id, tipo: 'provisional')
+          raise Error, 'La entrada respalda costos provisionales históricos; requiere una corrección compensatoria autorizada.'
+        end
         raise Error, 'No se puede revertir una reversa; no se permiten reversas encadenadas.' if original.tipo == 'reversa'
         if original.tipo == 'apertura' && original.cantidad_base.to_d.zero?
           raise Error, 'La apertura no tiene cantidad ni valor que se deban revertir.'

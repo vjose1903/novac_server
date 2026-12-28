@@ -759,6 +759,7 @@ class CabeceraFactura < ApplicationRecord
       Contabilidad::MonedaExtranjera::PartidaCuentaCobrar::Error,
       Contabilidad::MonedaExtranjera::PartidaCuentaPagar::Error,
       Inventario::SalidaValorizada::Error,
+      Inventario::UltimoCosto::Error,
       Inventario::FuenteAsientoInventarioCompra::Error,
       Inventario::RegularizadorFaltantesPorCompra::Error,
       ActiveRecord::RecordInvalid,
@@ -1488,6 +1489,10 @@ class CabeceraFactura < ApplicationRecord
     return [] if inventariables.empty?
 
     importes_por_detalle = Inventario::SalidaValorizada.importes_por_detalle!(factura: factura)
+    FaltanteInventarioValorizado.where(origen_type: 'CabeceraFactura', origen_id: factura.id,
+      tipo: 'faltante', politica_snapshot: 'permitir_con_ultimo_costo').order(:id).each do |faltante|
+      Inventario::UltimoCosto.provisional!(faltante: faltante, actor: factura.user)
+    end
     total_costo = importes_por_detalle.values.sum { |importe| BigDecimal((importe[:valor_funcional] || importe['valor_funcional']).to_s) }
     return [] unless total_costo.positive?
 

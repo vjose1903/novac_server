@@ -178,3 +178,10 @@ END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER politica_ultimo_costo_inmutable BEFORE UPDATE OR DELETE ON politicas_ultimo_costo
   FOR EACH ROW EXECUTE FUNCTION proteger_politica_ultimo_costo();
+CREATE OR REPLACE FUNCTION proteger_evidencia_ultimo_costo() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'La evidencia de último costo es inmutable';
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER evidencia_ultimo_costo_inmutable BEFORE UPDATE OR DELETE ON evidencias_ultimo_costo
+  FOR EACH ROW EXECUTE FUNCTION proteger_evidencia_ultimo_costo();

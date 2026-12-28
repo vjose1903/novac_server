@@ -50,7 +50,7 @@ class ConfiguracionInventarioCosteo < ApplicationRecord
     ]
     required.all? { |campo| public_send(campo).present? } &&
       (cargos_indirectos != 'capitalizar_prorrateados' || base_prorrateo.present?) &&
-      (inventario_negativo != 'permitir_costo_provisional_cero' ||
+      (!%w[permitir_costo_provisional_cero permitir_con_ultimo_costo].include?(inventario_negativo) ||
         (orden_regularizacion_faltantes.present? && tratamiento_faltantes_cierre.present?))
   end
 end

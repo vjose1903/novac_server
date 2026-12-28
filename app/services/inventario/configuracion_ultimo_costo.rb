@@ -11,7 +11,7 @@ module Inventario
       {
         actual: historial.first, historial: historial, opciones: PoliticaUltimoCosto::OPCIONES,
         cuentas_transitorias: cuentas(2), cuentas_costo_ventas: cuentas(5),
-        capacidad_operativa: false
+        capacidad_operativa: UltimoCosto.habilitado?
       }
     end
 
