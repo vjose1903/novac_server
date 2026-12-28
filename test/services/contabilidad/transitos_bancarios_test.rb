@@ -77,5 +77,11 @@ class TransitosQaTest < ActiveSupport::TestCase
     part=svc.agregar_partida!(conciliacion_id:nextcon[:id],atributos:{fecha:'2026-02-05',referencia:'QA',descripcion:'Grupo',monto:100},actor:@actor)[:partida][:id]
     svc.emparejar_grupo!(conciliacion_id:nextcon[:id],partida_id:part,detalle_ids:[l1,l2],actor:@actor)
     assert_equal 'cerrada',svc.cerrar!(id:nextcon[:id],actor:@actor)[:estado]
+    # Un cierre anterior con un tránsito sin evidencia no puede arrastrarse.
+    ConciliacionBancaria.where(id: nextcon[:id]).update_all(movimientos_gl_transito: 25)
+    assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) do
+      svc.crear!(atributos: { cuenta_bancaria_id: bank, fecha_desde: '2026-03-01', fecha_hasta: '2026-03-31',
+        saldo_inicial_extracto: 100, saldo_final_extracto: 100 }, actor: @actor)
+    end
   end
 end

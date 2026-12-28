@@ -77,6 +77,11 @@ module Contabilidad
 
         saldo_libro_inicio = saldo_libro(cuenta_bancaria.cuenta_contable_id, fecha_desde - 1)
         arrastre = anterior ? anterior.movimientos_gl_transito.to_d : 0
+        if anterior && anterior.configuracion_moneda_extranjera_id.nil?
+          pendientes = TransitosBancarios.new.arrastrados(Struct.new(:cuenta_contable_id, :fecha_desde).new(cuenta_bancaria.cuenta_contable_id, fecha_desde))
+          raise ErrorOperacion, 'El cierre anterior contiene tránsitos sin detalle histórico verificable; requiere revisión contable.' unless
+            iguales?(pendientes.sum(:monto_snapshot), arrastre)
+        end
         raise ErrorOperacion, 'El saldo inicial ajustado del extracto no coincide con el saldo GL validado.' unless iguales?(saldo_inicial + arrastre, saldo_libro_inicio)
 
         conciliacion = ::ConciliacionBancaria.create!(
