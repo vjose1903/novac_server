@@ -92,9 +92,11 @@ FOR EACH ROW EXECUTE FUNCTION proteger_intento_reproceso_contable();
 CREATE OR REPLACE FUNCTION proteger_solicitud_contable_pendiente() RETURNS trigger AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'La solicitud contable es inmutable'; END IF;
-  IF OLD.estado <> 'pendiente' OR NEW.estado <> 'resuelta' OR NEW.cabecera_factura_id IS NULL OR NEW.resuelta_at IS NULL OR
-    (to_jsonb(NEW) - ARRAY['estado','cabecera_factura_id','resuelta_at','ultimo_error','updated_at']) IS DISTINCT FROM
-    (to_jsonb(OLD) - ARRAY['estado','cabecera_factura_id','resuelta_at','ultimo_error','updated_at']) THEN
+  IF OLD.estado <> 'pendiente' OR NEW.estado <> 'resuelta' OR NEW.resuelta_at IS NULL OR
+    (NEW.tipo_origen = 'venta' AND (NEW.cabecera_factura_id IS NULL OR NEW.recibos_ingreso_id IS NOT NULL)) OR
+    (NEW.tipo_origen = 'recibo' AND (NEW.recibos_ingreso_id IS NULL OR NEW.cabecera_factura_id IS NOT NULL)) OR
+    (to_jsonb(NEW) - ARRAY['estado','cabecera_factura_id','recibos_ingreso_id','resuelta_at','ultimo_error','updated_at']) IS DISTINCT FROM
+    (to_jsonb(OLD) - ARRAY['estado','cabecera_factura_id','recibos_ingreso_id','resuelta_at','ultimo_error','updated_at']) THEN
     RAISE EXCEPTION 'La identidad de la solicitud contable es inmutable';
   END IF;
   RETURN NEW;

@@ -62,7 +62,8 @@ module Contabilidad
     def self.validar_clave!(clave, huella)
       AdvisoryLock.acquire!("solicitud-contable:#{clave}")
       solicitud = SolicitudContablePendiente.find_by(idempotency_key: clave)
-      raise Inventario::Idempotency::Conflict, 'La clave ya pertenece a otra solicitud contable.' if solicitud && solicitud.fingerprint != huella
+      raise Inventario::Idempotency::Conflict, 'La clave ya pertenece a otra solicitud contable.' if solicitud &&
+        (solicitud.tipo_origen != 'venta' || solicitud.fingerprint != huella)
       if solicitud&.estado == 'pendiente' && system_has_contabilidad != true
         raise Inventario::Idempotency::Conflict, 'Active la contabilidad antes de resolver esta solicitud pendiente.'
       end

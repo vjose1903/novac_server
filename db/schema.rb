@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_310000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_320000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -4250,10 +4250,14 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_310000) do
     t.datetime "resuelta_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "tipo_origen", default: "venta", null: false
+    t.bigint "recibos_ingreso_id"
     t.index ["cabecera_factura_id"], name: "index_solicitudes_contables_pendientes_on_cabecera_factura_id"
     t.index ["idempotency_key"], name: "idx_solicitud_contable_key", unique: true
+    t.index ["recibos_ingreso_id"], name: "idx_solicitud_recibo"
     t.index ["usuario_id"], name: "index_solicitudes_contables_pendientes_on_usuario_id"
     t.check_constraint "estado::text = ANY (ARRAY['pendiente'::character varying, 'resuelta'::character varying]::text[])", name: "chk_solicitud_contable_estado"
+    t.check_constraint "tipo_origen::text = ANY (ARRAY['venta'::character varying, 'recibo'::character varying]::text[])", name: "chk_solicitud_tipo_origen"
   end
 
   create_table "sub_tipo_articulos", force: :cascade do |t|
@@ -5115,6 +5119,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_310000) do
   add_foreign_key "secuencia_comprobantes", "tipo_facturas"
   add_foreign_key "secuencia_facturas", "tipo_facturas"
   add_foreign_key "solicitudes_contables_pendientes", "cabecera_facturas"
+  add_foreign_key "solicitudes_contables_pendientes", "recibos_ingresos"
   add_foreign_key "solicitudes_contables_pendientes", "users", column: "usuario_id"
   add_foreign_key "sub_tipo_articulos", "tipo_articulos"
   add_foreign_key "tasas_de_cambio", "divisas"

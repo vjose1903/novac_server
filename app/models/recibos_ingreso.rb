@@ -47,7 +47,10 @@ class RecibosIngreso < ApplicationRecord
 	end
 
   # =========================================================================================================================================================
-  def self.create_update_recibo(params, is_save=false)
+  def self.create_update_recibo(params, is_save=false, solicitud_controlado: false, configuracion_verificada: false, &fallo_contable)
+    if is_save && !solicitud_controlado && params[:idempotency_key].present?
+      return Contabilidad::SolicitudesRecibosPendientes.new.crear!(params: params, actor: User.find(get_current_user[:id]))
+    end
     res                            = Response.new
     tipos_recibo = TipoFactura.where(key: TiposFacturasKey.recibo_ingreso).limit(2).pluck(:id)
     tipo_factura_id = tipos_recibo.one? ? tipos_recibo.first : nil
@@ -61,10 +64,10 @@ class RecibosIngreso < ApplicationRecord
     return error_contrato if error_contrato
 
     # Configuración de mora (Firebase): lectura de red FUERA de la transacción y de los locks; sin escritura si falla.
-    error_configuracion            = MoraConfiguracion.verificar_cobro(params, params[:empresa_id])
+    error_configuracion            = MoraConfiguracion.verificar_cobro(params, params[:empresa_id]) unless configuracion_verificada
     return error_configuracion if error_configuracion
 
-    RecibosIngreso.transaction do
+    RecibosIngreso.transaction(requires_new: true) do
       # Orden de locks único: clientes -> facturas (por id) -> secuencia. Los balances se re-leen bajo lock.
       if bloquear_para_cobro(params, tipo_factura_id).empty?
         res.add_msg('No existe la secuencia de recibos; contacte a soporte.')
@@ -170,6 +173,7 @@ class RecibosIngreso < ApplicationRecord
             ActiveRecord::RecordInvalid,
             Contabilidad::ChequesRecibidos::Error, ArgumentError => error
             contabilizacion_exitosa = false
+            fallo_contable&.call(error.message)
             res.add_msg("No se pudo contabilizar el recibo; la operación fue revertida. #{error.message}")
             res.set_status(HTTP_STATUS_CODE[:conflict])
             res_valid.set_status(HTTP_STATUS_CODE[:conflict])

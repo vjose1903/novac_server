@@ -20,7 +20,8 @@ class ContabilizacionesPendientesController < ApplicationController
     cantidad_solicitudes = solicitudes.count
     offset = (pagina - 1) * por_pagina
     solicitudes_pagina = solicitudes.order(:fecha, :id).offset(offset).limit(por_pagina).map do |solicitud|
-      { id: solicitud.id, clase: 'solicitud', evento_key: 'factura_venta', origen_type: 'SolicitudContablePendiente',
+      { id: solicitud.id, clase: solicitud.tipo_origen == 'recibo' ? 'solicitud_recibo' : 'solicitud',
+        evento_key: solicitud.tipo_origen == 'recibo' ? 'recibo_ingreso' : 'factura_venta', origen_type: 'SolicitudContablePendiente',
         origen_id: solicitud.id, fecha: solicitud.fecha, estado: solicitud.estado == 'resuelta' ? 'procesada' : 'fallida',
         intentos: solicitud.intentos_reproceso_contable.count, ultimo_error: solicitud.ultimo_error,
         puede_reprocesar: solicitud.estado == 'pendiente' && system_has_contabilidad == true,
@@ -48,6 +49,10 @@ class ContabilizacionesPendientesController < ApplicationController
     unless system_has_contabilidad == true
       return render json: { data: nil, msg: ['La contabilidad está deshabilitada.'] }, status: :unprocessable_entity
     end
+    if params[:clase] == 'solicitud_recibo'
+      recibo = Contabilidad::SolicitudesRecibosPendientes.new.reprocesar!(id: params[:id], actor: current_user)
+      return render json: { data: { recibo_id: recibo.id }, msg: [] }
+    end
     if params[:clase] == 'solicitud'
       factura = Contabilidad::SolicitudesContablesPendientes.new.reprocesar!(id: params[:id], actor: current_user)
       return render json: { data: { factura_id: factura.id }, msg: [] }
@@ -55,7 +60,8 @@ class ContabilizacionesPendientesController < ApplicationController
     return render json: { data: nil, msg: ['Tipo de registro inválido.'] }, status: :unprocessable_entity if params[:clase].present? && params[:clase] != 'evento'
     asiento = Contabilidad::ReprocesoContabilizacion.new.ejecutar!(id: params[:id], actor: current_user)
     render json: { data: { asiento_id: asiento.id }, msg: [] }
-  rescue Contabilidad::ReprocesoContabilizacion::Error, Contabilidad::SolicitudesContablesPendientes::Error => error
+  rescue Contabilidad::ReprocesoContabilizacion::Error, Contabilidad::SolicitudesContablesPendientes::Error,
+    Contabilidad::SolicitudesRecibosPendientes::Error, ActiveRecord::RecordNotFound => error
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
   end
 

@@ -519,6 +519,45 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
     assert_equal 1, IntentoReprocesoContable.where(contabilizacion_automatica_id: evento.id, resultado: 'procesado').count
   end
 
+  test 'QA recibo local fallido conserva solicitud y reprocesa una sola vez' do
+    qa_assert_database_contable!
+    permiso = Permiso.find_or_create_by!(descripcion: 'recibo_ingreso') { |p| p.nombre = 'Recibos'; p.controlador = 'RecibosIngreso'; p.mostrar_front = true }
+    accion = Accion.find_or_create_by!(descripcion: 'create') { |a| a.nombre = 'Crear'; a.metodo = 'create'; a.mostrar_front = true }
+    rol = @actor.roles.create!(nombre: 'QA', key: "qa-#{SecureRandom.hex(5)}", descripcion: 'QA', estado: true)
+    rol.roles_permisos_acciones.create!(permiso_accion: PermisoAccion.find_or_create_by!(permiso: permiso, accion: accion))
+    @tipo_venta.update_columns(serie: 'normal')
+    comprobante = TipoFactura.create!(descripcion: 'Crédito fiscal QA', key: 'factura_de_credito_fiscal', referencia: '01', serie: 'normal')
+    ncf = SecuenciaComprobante.create_update_ncf(ActionController::Parameters.new(action: 'create', tipo_factura_id: comprobante.id,
+      secuencia: 91_000_000, referencia: '01', desde: 91_000_000, hasta: 91_000_010,
+      fecha_compra: '2026-01-01', fecha_valida: '2027-12-31', estado: true, usado: false), true)
+    assert ncf.status_valid, ncf.get_msgs.to_a.join(' | ')
+    venta = venta_params(SecureRandom.uuid)
+    venta[:divisa_id] = @moneda_funcional.id; venta.delete(:tasa_manual)
+    venta[:fecha_equivalente] = nil; venta[:serie] = 'normal'; venta[:metodos_de_pago] = []; venta[:tipo_factura_id] = comprobante.id
+    r = with_actor { with_open_period { CabeceraFactura.create_factura(venta, true) } }
+    assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    factura = CabeceraFactura.find(r.get_data[:id] || r.get_data['id'])
+    params = ActionController::Parameters.new(idempotency_key: SecureRandom.uuid, cliente_id: @cliente.id,
+      fecha_calculo: Date.current.iso8601, usa_mora: true, estado: true, bruto: 20, mora: 0, total: 20, devuelta: 0,
+      forma_pago: 'Efectivo', metodos_de_pago: [{ forma_pago: 'Efectivo', monto: 20 }],
+      detalle_recibos: [{ cabecera_factura_id: factura.id, deposito: 20, mora: 0, pago_total: false,
+        modo_mora: 'personalizada', mora_aplicable: 0, balance_esperado: factura.reload.balance }])
+    plantilla = PlantillaAsientoAutomatico.find_by!(key: 'recibo_ingreso')
+    plantilla.update_columns(estado: false)
+    antes = [RecibosIngreso.count, CabezaAsientoContable.count, factura.reload.balance]
+    respuesta = with_actor { with_open_period { RecibosIngreso.create_update_recibo(params, true) } }
+    refute respuesta.status_valid
+    assert_equal antes, [RecibosIngreso.count, CabezaAsientoContable.count, factura.reload.balance]
+    solicitud = SolicitudContablePendiente.find_by!(idempotency_key: params[:idempotency_key], tipo_origen: 'recibo')
+    plantilla.update_columns(estado: true)
+    servicio = Contabilidad::SolicitudesRecibosPendientes.new
+    primero, segundo = with_actor { with_open_period { [servicio.reprocesar!(id: solicitud.id, actor: @actor), servicio.reprocesar!(id: solicitud.id, actor: @actor)] } }
+    assert_equal primero.id, segundo.id
+    assert_equal 'resuelta', solicitud.reload.estado
+    assert_equal 80, factura.reload.balance.to_i
+    assert_equal 1, ContabilizacionAutomatica.where(origen_type: 'RecibosIngreso', origen_id: primero.id, estado: 'procesada').count
+  end
+
   test 'QA cuadre contabiliza sobrante y faltante con reversas y rechaza fuentes cambiadas' do
     qa_assert_database_contable!
     @moneda_funcional.update_columns(code: 'DOP')
@@ -1352,7 +1391,7 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
       { orden: 2, concepto: 'Ingreso de ventas', lado: 'credito', importe_key: 'base_bruta', ambito: 'detalle',
         selector_tipo: 'cuenta_fija', selector_key: 'ventas', cuenta_contable_id: @sales_account.id, omitir_si_cero: false }
     ]).validar_completa!
-    create_template!('recibo_ingreso', [
+    lineas_recibo = [
       { orden: 1, concepto: 'Aplicación local', lado: 'credito', importe_key: 'deposito', ambito: 'aplicacion',
         selector_tipo: 'cuenta_origen', selector_key: 'cuenta_por_cobrar', omitir_si_cero: true },
       { orden: 2, concepto: 'Mora', lado: 'credito', importe_key: 'mora', ambito: 'aplicacion',
@@ -1365,7 +1404,16 @@ class CuentasCobrarFxTest < ActiveSupport::TestCase
         ambito: 'documento', selector_tipo: 'cuenta_politica_fx', selector_key: 'ganancia_realizada', omitir_si_cero: true },
       { orden: 6, concepto: 'Pérdida realizada', lado: 'debito', importe_key: 'ganancia_perdida_realizada',
         ambito: 'documento', selector_tipo: 'cuenta_politica_fx', selector_key: 'perdida_realizada', omitir_si_cero: true }
-    ]).validar_completa!
+    ]
+    if name.tr('_', ' ').include?('QA recibo local fallido')
+      lineas_recibo = [lineas_recibo[1]] + [
+      { orden: 7, concepto: 'Efectivo QA', lado: 'debito', importe_key: 'monto_pago', ambito: 'pago',
+        selector_tipo: 'cuenta_forma_pago', selector_key: 'Efectivo', cuenta_contable_id: @bank_account.cuenta_contable_id, omitir_si_cero: true },
+      { orden: 8, concepto: 'CxC local QA', lado: 'credito', importe_key: 'deposito', ambito: 'aplicacion',
+        selector_tipo: 'cuenta_origen', selector_key: 'cuenta_por_cobrar', omitir_si_cero: true }
+      ]
+    end
+    create_template!('recibo_ingreso', lineas_recibo).validar_completa!
   end
 
   def venta_params(request_key)
