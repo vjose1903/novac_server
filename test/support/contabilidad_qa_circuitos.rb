@@ -27,8 +27,10 @@ module ContabilidadQaCircuitos
     c = ActiveRecord::Base.connection
     db = c.select_value('select current_database()')
     address = c.select_value('select inet_server_addr()::text')
-    raise 'Base QA no identificada' unless db.start_with?('novac_qa_') &&
-      c.select_value('select current_user') == 'qa_opening_runner' &&
+    user = c.select_value('select current_user')
+    qa_identity = (db.start_with?('novac_qa_') && user == 'qa_opening_runner') ||
+      (db.match?(/\Anovac_qa_pilot_[a-zA-Z0-9_]+\z/) && user == 'qa_pilot')
+    raise 'Base QA no identificada' unless qa_identity &&
       ENV['NOVAC_QA_PG_ADDRESS'].present? && address == ENV['NOVAC_QA_PG_ADDRESS']
     @previous_actor, @previous_accounting = Thread.current[:current_user], Thread.current[:has_contabilidad]
     @token = SecureRandom.hex(5)
