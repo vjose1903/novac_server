@@ -1,13 +1,16 @@
 class ConfiguracionesReconocimientoVentasContadoElectronicasController < ConfiguracionesReconocimientoElectronicoController
   PERMISO = 'configuracion_reconocimiento_ventas_contado_electronicas'.freeze
+  rescue_from Contabilidad::ReconocimientoVentaElectronica::Error do |error|
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
 
   def index
-    render json: { data: ConfiguracionReconocimientoElectronico.where(alcance: 'contado').order(version: :desc), msg: [] }
+    render json: { data: ConfiguracionReconocimientoElectronico.where(alcance: alcance_contado).order(version: :desc), msg: [] }
   end
 
   def create
     p = params.require(:configuracion_reconocimiento_venta_contado_electronica).permit(:vigente_desde, :reconocimiento, :fecha_contable, :inventario, :pago, :motivo)
-    data = Contabilidad::ReconocimientoVentaElectronica.configurar!(atributos: p.to_h.symbolize_keys, actor: current_user, alcance: 'contado')
+    data = Contabilidad::ReconocimientoVentaElectronica.configurar!(atributos: p.to_h.symbolize_keys, actor: current_user, alcance: alcance_contado)
     render json: { data: data, msg: ['Configuración registrada.'] }, status: :created
   rescue Contabilidad::ReconocimientoVentaElectronica::Error => error
     render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
@@ -31,6 +34,13 @@ class ConfiguracionesReconocimientoVentasContadoElectronicasController < Configu
   private
 
   def registros_contado
-    ReconocimientoVentaElectronica.joins(:configuracion_reconocimiento_electronico).where(configuraciones_reconocimiento_electronico: { alcance: 'contado' })
+    ReconocimientoVentaElectronica.joins(:configuracion_reconocimiento_electronico).where(configuraciones_reconocimiento_electronico: { alcance: alcance_contado })
+  end
+
+  def alcance_contado
+    alcance = params[:alcance].presence || 'contado'
+    raise Contabilidad::ReconocimientoVentaElectronica::Error, 'Alcance de contado inválido.' unless
+      %w[contado contado_mixto_local].include?(alcance)
+    alcance
   end
 end

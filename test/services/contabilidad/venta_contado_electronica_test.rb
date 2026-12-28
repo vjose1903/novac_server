@@ -21,8 +21,10 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
     qa_insert(SecuenciaFactura, tipo_factura_id: @op, secuencia: 0)
     qa_insert(SecuenciaComprobante, tipo_factura_id: @tipo, secuencia: 9000000000, referencia: '32', desde: 9000000000,
       hasta: 9000000010, fecha_compra: Date.new(2026, 1, 1), fecha_valida: Date.new(2027, 12, 31), estado: true, usado: false)
+    @transferencia = qa_account(@asset, 'D', 'R', 'TRANSF')
     qa_template('factura_venta_contado', [
       { lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago', selector_key: 'Efectivo', cuenta_contable_id: @cxc, omitir_si_cero: true },
+      { lado: 'debito', importe_key: 'monto_pago', ambito: 'pago', selector_tipo: 'cuenta_forma_pago', selector_key: 'Transferencia', cuenta_contable_id: @transferencia, omitir_si_cero: true },
       { lado: 'credito', importe_key: 'base_bruta', ambito: 'detalle', selector_tipo: 'cuenta_fija', selector_key: 'ventas', cuenta_contable_id: @ventas }
     ])
     Contabilidad::ReconocimientoVentaElectronica.configurar!(atributos: { vigente_desde: '2026-12-01', reconocimiento: 'al_aceptar_dgii',
@@ -97,6 +99,35 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
     end
   end
 
+  test 'contado mixto local requiere gate y política y contabiliza cada medio una sola vez' do
+    servicio = Contabilidad::ReconocimientoVentaElectronica
+    pagos = [{ forma_pago: 'Efectivo', monto: 40 }, { forma_pago: 'Transferencia', monto: 60 }]
+    p = payload
+    p[:metodos_de_pago] = pagos
+    anterior = ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']
+    begin
+      ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA'] = 'false'
+      refute crear(p).status_valid
+      ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA'] = 'true'
+      refute crear(p).status_valid # No se hereda la política de efectivo.
+      servicio.configurar!(atributos: { vigente_desde: '2026-12-01', reconocimiento: 'al_aceptar_dgii',
+        fecha_contable: 'fecha_documento', inventario: 'al_aceptar_dgii', pago: 'al_aceptar_dgii', motivo: 'QA mixto' },
+        actor: @actor, alcance: 'contado_mixto_local')
+      r = crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+      f = factura_for(p)
+      rec = ReconocimientoVentaElectronica.find_by!(cabecera_factura: f)
+      terminal!(f, 'accepted')
+      2.times { servicio.reconciliar!(rec.id) }
+      assert_equal 'aplicado', rec.reload.estado
+      lineas = qa_gl('factura_venta_contado', f)
+      assert_equal 60, lineas.where(cuenta_contable_auxiliar_id: @transferencia).sum(:valor_debito_decimal).to_i
+      assert_equal 100, lineas.sum(:valor_debito_decimal).to_i
+      assert_equal 0, @cliente.reload.balance.to_i
+    ensure
+      ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA'] = anterior
+    end
+  end
+
   test 'reserva y consume WAC solo al aceptar' do
     tipo = qa_insert(TipoArticulo, descripcion: 'Inventariable QA', tipo: TipoArticuloType.venta_normal)
     @article.update_columns(tipo_articulo_id: tipo, existencia: 0, costo_principal: 10, precio_principal: 100)
@@ -135,4 +166,70 @@ class VentaContadoElectronicaTest < ActiveSupport::TestCase
     assert_equal [10,10], [qa_gl('factura_venta_costo_ventas',f).sum(:valor_debito_decimal).to_i,qa_gl('factura_venta_costo_ventas',f).sum(:valor_credito_decimal).to_i]
     assert_equal 0, @cliente.reload.balance.to_i
   end
+  test 'mixto rechaza descuadre y datos bancarios y conserva pendiente condicional' do
+    svc = Contabilidad::ReconocimientoVentaElectronica
+    previous = ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']
+    ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA'] = 'true'
+    svc.configurar!(atributos: { vigente_desde: '2026-12-01', reconocimiento: 'al_aceptar_dgii',
+      fecha_contable: 'fecha_documento', inventario: 'al_aceptar_dgii', pago: 'al_aceptar_dgii', motivo: 'QA mixto' },
+      actor: @actor, alcance: 'contado_mixto_local')
+    [[{forma_pago:'Efectivo',monto:40},{forma_pago:'Transferencia',monto:59}],
+     [{forma_pago:'Efectivo',monto:40},{forma_pago:'Transferencia',monto:60,cuenta_bancaria_id:1}],
+     [{forma_pago:'Efectivo',monto:40},{forma_pago:'Tarjeta',monto:60}]].each do |payments|
+      p=payload; p[:metodos_de_pago]=payments
+      refute crear(p).status_valid
+      assert_nil Inventario::IdempotencyRequest.find_by(idempotency_key: p[:idempotency_key])
+    end
+    p=payload; p[:metodos_de_pago]=[{forma_pago:'Efectivo',monto:40},{forma_pago:'Transferencia',monto:60}]
+    r=crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    f=factura_for(p); rec=ReconocimientoVentaElectronica.find_by!(cabecera_factura:f)
+    terminal!(f,'accepted_conditional'); 2.times { svc.reconciliar!(rec.id) }
+    assert_equal 'pendiente', rec.reload.estado
+    assert_equal 0, ContabilizacionAutomatica.where(origen_type:'CabeceraFactura',origen_id:f.id).count
+    terminal!(f,'accepted'); svc.reconciliar!(rec.id)
+    assert_equal 'aplicado', rec.reload.estado
+    assert_equal 1, ContabilizacionAutomatica.where(origen_type:'CabeceraFactura',origen_id:f.id,evento_key:'factura_venta_contado').count
+  ensure
+    ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']=previous
+  end
+
+  test 'mutacion del pago pendiente bloquea reconocimiento mixto' do
+    svc = Contabilidad::ReconocimientoVentaElectronica
+    previous = ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']
+    ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA'] = 'true'
+    svc.configurar!(atributos: { vigente_desde: '2026-12-01', reconocimiento: 'al_aceptar_dgii',
+      fecha_contable: 'fecha_documento', inventario: 'al_aceptar_dgii', pago: 'al_aceptar_dgii', motivo: 'QA mixto' },
+      actor: @actor, alcance: 'contado_mixto_local')
+    p=payload; p[:metodos_de_pago]=[{forma_pago:'Efectivo',monto:40},{forma_pago:'Transferencia',monto:60}]
+    r=crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    f=factura_for(p); rec=ReconocimientoVentaElectronica.find_by!(cabecera_factura:f)
+    f.metodos_de_pago.find_by!(forma_pago:'Transferencia').update_column(:monto,59)
+    terminal!(f,'accepted')
+    assert_raises(Contabilidad::ReconocimientoVentaElectronica::Error) { svc.reconciliar!(rec.id) }
+    assert_equal 'pendiente', rec.reload.estado
+    assert_equal 0, ContabilizacionAutomatica.where(origen_type:'CabeceraFactura',origen_id:f.id).count
+  ensure
+    ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']=previous
+  end
+
+  test 'mixto rechazo no contabiliza y cuenta inactiva bloquea' do
+    svc=Contabilidad::ReconocimientoVentaElectronica
+    previous=ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']
+    ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']='true'
+    svc.configurar!(atributos:{vigente_desde:'2026-12-01',reconocimiento:'al_aceptar_dgii',
+      fecha_contable:'fecha_documento',inventario:'al_aceptar_dgii',pago:'al_aceptar_dgii',motivo:'QA mixto'},actor:@actor,alcance:'contado_mixto_local')
+    p=payload; p[:metodos_de_pago]=[{forma_pago:'Efectivo',monto:40},{forma_pago:'Transferencia',monto:60}]
+    r=crear(p); assert r.status_valid, r.get_msgs.to_a.join(' | ')
+    f=factura_for(p); rec=ReconocimientoVentaElectronica.find_by!(cabecera_factura:f)
+    terminal!(f,'rejected'); 2.times { svc.reconciliar!(rec.id) }
+    assert_equal 'rechazado',rec.reload.estado
+    assert_equal 0,ContabilizacionAutomatica.where(origen_type:'CabeceraFactura',origen_id:f.id).count
+    CuentaContable.find(@transferencia).update_column(:estado,false)
+    q=payload; q[:metodos_de_pago]=p[:metodos_de_pago]
+    refute crear(q).status_valid
+    assert_nil Inventario::IdempotencyRequest.find_by(idempotency_key:q[:idempotency_key])
+  ensure
+    ENV['NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA']=previous
+  end
+
 end

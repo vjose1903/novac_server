@@ -16,6 +16,25 @@ module Contabilidad
       ENV.fetch('NOVAC_VENTA_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
     end
 
+    def self.contado_mixto_habilitado?
+      ENV.fetch('NOVAC_VENTA_CONTADO_MIXTO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+    end
+
+    # Local mixed payments must be exact and fully represented by explicit
+    # payment mappings. No change, FX, card settlement or cheque lifecycle.
+    def self.contado_mixto_local?(pagos, total: nil)
+      filas = Array(pagos)
+      return false unless filas.length == 2
+      return false unless filas.map { |p| MetodoDePago.valor(p, :forma_pago) }.sort == %w[Efectivo Transferencia]
+      return false if filas.any? { |p| %i[divisa_id tasa_cambio_id tasa_aplicada cuenta_bancaria_id].any? { |k| MetodoDePago.valor(p, k).present? } }
+
+      montos = filas.map { |p| BigDecimal(MetodoDePago.valor(p, :monto).to_s) }
+      montos.all? { |m| m.finite? && m.positive? && m == m.round(2) } &&
+        (total.nil? || montos.sum == BigDecimal(total.to_s).round(2))
+    rescue ArgumentError, TypeError, NoMethodError
+      false
+    end
+
     def self.conduces_diferidos_habilitados?
       ENV.fetch('NOVAC_VENTA_CONDUCES_DIFERIDOS_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' &&
         ConfiguracionInventarioCosteo.al_facturar_conduce_independiente_habilitado?
@@ -89,7 +108,12 @@ module Contabilidad
         !contado && (alcance == 'conduces_diferidos' ? conduces_diferidos_habilitados? :
           ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true')
       elsif contado
-        ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+        pagos = p[:metodos_de_pago]
+        if contado_mixto_local?(pagos)
+          contado_mixto_habilitado?
+        else
+          ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+        end
       else
         habilitada?
       end
@@ -102,7 +126,7 @@ module Contabilidad
       incompatible = flags.any? { |key| boolean.cast(p[key]) == true } ||
         ((p[:pre_factura].present? || p[:cotizacion].present?) &&
           !(ConversionInformativa.electronica_habilitada? && !fx && !contado && !conduces)) || Array(p[:movimientos_viaje]).any? ||
-        (contado ? !MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || Array(p[:metodos_de_pago]).any? { |m| m[:divisa_id].present? || m[:tasa_cambio_id].present? || m[:cuenta_bancaria_id].present? } : Array(p[:metodos_de_pago]).any?) ||
+        (contado ? !(MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || contado_mixto_local?(p[:metodos_de_pago])) || Array(p[:metodos_de_pago]).any? { |m| %i[divisa_id tasa_cambio_id tasa_aplicada cuenta_bancaria_id].any? { |k| MetodoDePago.valor(m, k).present? } } : Array(p[:metodos_de_pago]).any?) ||
         !%w[Crédito Contado].include?(p[:condicion].to_s)
       detalles = Array(p[:detalle_facturas])
       if conduces && detalles.any? { |d| !d.respond_to?(:[]) || Array(d[:asignaciones_conduces]).empty? }
@@ -149,6 +173,11 @@ module Contabilidad
         raise Error, 'El reconocimiento de conduces diferidos está bloqueado.' if alcance == 'conduces_diferidos' && !conduces_diferidos_habilitados?
         asignaciones.each { |a| AsignacionConduceFactura.validar_cogs_historico!(a.detalle_conduce) } if alcance == 'conduces'
       end
+      if contado
+        pagos = factura.metodos_de_pago.order(:id).lock.to_a
+        mixto = contado_mixto_local?(pagos, total: factura.total_factura)
+        alcance = 'contado_mixto_local' if mixto
+      end
       config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: alcance || (fx ? 'fx' : contado ? 'contado' : 'credito'))
       raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
       unless factura.divisa&.estado? && (fx || factura.divisa.is_principal?) && factura.cliente&.estado? && factura.is_external == false
@@ -156,8 +185,8 @@ module Contabilidad
       end
       raise Error, 'El cliente debe permanecer activo.' unless Cliente.lock.find(factura.cliente_id).estado?
       if contado
-        raise Error, 'El efectivo de contado debe coincidir exactamente con el total.' unless
-          MetodoDePago.contado_en_efectivo_completo?(factura.metodos_de_pago, factura.total_factura)
+        raise Error, 'El contado requiere efectivo exacto o efectivo y transferencia exactos con política propia.' unless
+          MetodoDePago.contado_en_efectivo_completo?(pagos, factura.total_factura) || (contado_mixto_habilitado? && mixto)
       else
         if fx
           MonedaExtranjera::TasaFacturaVenta.new.validar_snapshot!(factura: factura)
@@ -251,6 +280,8 @@ module Contabilidad
         raise Error, "Se requiere una plantilla publicada y vigente para #{clave}." unless plantillas.one?
         plantillas.first.validar_completa!
         if %w[factura_venta_credito factura_venta_contado].include?(clave)
+          validar_cuentas_contado_mixto!(plantillas.first) if clave == 'factura_venta_contado' &&
+            contado_mixto_local?(factura.metodos_de_pago.to_a, total: factura.total_factura)
           preview = Contabilidad::AsientosAutomaticos::Previsualizador.new.previsualizar(plantilla: plantillas.first, factura: factura)
           raise Error, preview[:bloqueo] unless preview[:puede_contabilizar]
           resolucion = preview[:lineas].map { |l| l.slice(:orden, :cuenta_contable_id, :rol_contable, :tercero_type, :tercero_id, :entidad_type, :entidad_id) }
@@ -269,6 +300,27 @@ module Contabilidad
         end
         [clave, { 'id' => plantillas.first.id, 'version' => plantillas.first.version,
           'resolucion' => resolucion && Inventario::Ledger.fingerprint(resolucion) }]
+      end
+    end
+
+    def self.validar_cuentas_contado_mixto!(plantilla)
+      lineas = plantilla.lineas_plantillas_asientos_automaticos.select do |linea|
+        linea.ambito == 'pago' && linea.selector_tipo == 'cuenta_forma_pago' &&
+          %w[Efectivo Transferencia].include?(linea.selector_key)
+      end
+      unless lineas.map(&:selector_key).sort == %w[Efectivo Transferencia] &&
+          lineas.all? { |l| l.lado == 'debito' && l.importe_key == 'monto_pago' && l.omitir_si_cero? }
+        raise Error, 'Configure un débito por monto para cada medio de contado mixto.'
+      end
+      ids = lineas.map(&:cuenta_contable_id)
+      cuentas = CuentaContable.where(id: ids).order(:id).lock.to_a
+      unless ids.uniq.length == 2 && cuentas.length == 2 && cuentas.all? { |c|
+          control = c.cuenta_control
+          c.estado? && !c.is_control? && c.tipo == 'R' && c.origen == 'D' &&
+            c.grupo_cuenta&.estado? && c.grupo_cuenta.grupo.to_i == 1 &&
+            control&.estado? && control.is_control? && control.grupo_cuenta_id == c.grupo_cuenta_id
+        }
+        raise Error, 'Efectivo y transferencia requieren auxiliares distintas y activas de activo con sus controles vigentes.'
       end
     end
 
