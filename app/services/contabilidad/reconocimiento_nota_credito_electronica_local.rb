@@ -11,7 +11,9 @@ module Contabilidad
     end
 
     def self.alcance_nota(nota)
-      nota.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i ? 'debito' : 'credito'
+      return 'credito' unless nota.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i
+      ReservaNotaCreditoElectronicaLocal.find_by(nota_id: nota.id)&.configuracion_reconocimiento_nota_credito&.alcance ||
+        (NotaCreditoVentaFx.aplica?(nota) ? 'debito_fx' : 'debito')
     end
 
     def self.configurar!(atributos:, actor:, alcance: 'credito')
@@ -33,22 +35,30 @@ module Contabilidad
     def self.validar_solicitud!(params)
       tipo = (params[:tipo_factura_id] || params['tipo_factura_id']).to_i
       debito = tipo == TiposNotasId.debito_electronica.to_i
-      raise Error, 'La nota electrónica local requiere una política aprobada y habilitada; no se reservó secuencia ni se envió la nota.' unless debito ? debito_habilitado? : habilitada?
-      raise Error, 'El servicio DGII debe estar habilitado.' unless Nota.dgii_microservice_enabled?
       filas = params[:facturas_aplicadas] || params['facturas_aplicadas']
+      ids = Array(filas).filter_map { |f| f[:cabecera_factura_id] || f['cabecera_factura_id'] if f.respond_to?(:key?) }
+      fx = debito && PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: ids, evento: 'factura')
+      raise Error, 'La nota electrónica requiere una política aprobada y habilitada; no se reservó secuencia ni se envió la nota.' unless
+        fx ? debito_fx_habilitado? : (debito ? debito_habilitado? : habilitada?)
+      raise Error, 'El servicio DGII debe estar habilitado.' unless Nota.dgii_microservice_enabled?
       tipo = (params[:tipo_factura_id] || params['tipo_factura_id']).to_i
       unless (debito || tipo == TiposNotasId.credito_electronica.to_i) && filas.is_a?(Array) && filas.one? && filas.first.respond_to?(:key?)
         raise Error, 'Solo se admite una nota electrónica sobre una venta local a crédito.'
       end
       factura = CabeceraFactura.find_by(id: filas.first[:cabecera_factura_id] || filas.first['cabecera_factura_id'])
-      validar_factura!(factura, cliente_id: params[:cliente_id] || params['cliente_id'])
+      validar_factura!(factura, cliente_id: params[:cliente_id] || params['cliente_id'], fx: fx)
     end
 
-    def self.validar_factura!(factura, cliente_id:)
+    def self.debito_fx_habilitado?
+      ENV.fetch('NOVAC_NOTAS_DEBITO_FX_ELECTRONICAS_HABILITADAS', 'false') == 'true'
+    end
+
+    def self.validar_factura!(factura, cliente_id:, fx: false)
       unless factura && factura.tipo.to_s.casecmp('venta').zero? && factura.condicion.to_s.casecmp('Crédito').zero? &&
           factura.estado? && !factura.is_external? && !factura.is_adelantada? && !factura.is_nota? &&
-          !factura.is_viaje? && factura.pre_factura.blank? && factura.divisa&.is_principal? && factura.cliente_id.to_s == cliente_id.to_s &&
-          !PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: factura.id, evento: 'factura')
+          !factura.is_viaje? && factura.pre_factura.blank? && (fx ? factura.divisa&.is_principal == false : factura.divisa&.is_principal?) &&
+          factura.cliente_id.to_s == cliente_id.to_s &&
+          (!!PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: factura.id, evento: 'factura') == !!fx)
         raise Error, 'La factura debe ser una venta local a crédito activa, en moneda funcional, del mismo cliente.'
       end
       notas = FacturaAplicada.joins(:nota).where(cabecera_factura_id: factura.id,
@@ -89,7 +99,8 @@ module Contabilidad
     def self.reservar!(nota, job)
       aplicacion = nota.facturas_aplicadas.includes(:cabecera_factura).sole
       factura = aplicacion.cabecera_factura
-      validar_factura!(factura, cliente_id: nota.cliente_id)
+      fx = NotaCreditoVentaFx.aplica?(nota)
+      validar_factura!(factura, cliente_id: nota.cliente_id, fx: fx)
       fecha = nota.fecha_equivalente.to_date
       raise Error, 'La nota no puede preceder la factura.' if factura.fecha_equivalente.to_date > fecha
       PeriodoFiscal.with_open_period_for!(fecha)
@@ -97,6 +108,9 @@ module Contabilidad
       alcance = alcance_nota(nota)
       config = ConfiguracionReconocimientoNotaCredito.vigente(fecha, alcance: alcance)
       raise Error, 'No existe política vigente para la nota.' unless config
+      raise Error, 'La política FX requiere autorización fiscal documentada.' if fx &&
+        !(config.alcance == 'debito_fx' && config.tasa == 'historica_factura' &&
+          config.representacion_fiscal == 'una_unidad_ajuste' && config.evidencia_autorizacion_fiscal.present?)
       raise Error, 'Se requiere un autor activo.' unless User.exists?(id: nota.user_id, estado: true)
       raise Error, 'Ya existe una nota pendiente para esta factura.' if para_facturas?([factura.id])
       evidencia = snapshot(nota, factura, config.id)
@@ -108,7 +122,7 @@ module Contabilidad
     end
 
     def self.plantilla_id!(nota)
-      if alcance_nota(nota) == 'debito'
+      if %w[debito debito_fx].include?(alcance_nota(nota))
         AsientosAutomaticos::NotaDebitoVenta.new.validar!(nota: nota)
         PlantillaAsientoAutomatico.vigente('nota_debito_venta', nota.fecha_equivalente.to_date).sole.id
       else
@@ -126,7 +140,7 @@ module Contabilidad
 
     def self.validar_aplicacion!(reserva, nota, job)
       factura = CabeceraFactura.lock.find(reserva.cabecera_factura_id)
-      validar_factura!(factura, cliente_id: nota.cliente_id)
+      validar_factura!(factura, cliente_id: nota.cliente_id, fx: reserva.configuracion_reconocimiento_nota_credito.alcance == 'debito_fx')
       evidencia = snapshot(nota, factura, reserva.configuracion_reconocimiento_nota_credito_id)
       evidencia['payload_dgii_sha256'] = Inventario::Ledger.fingerprint(job.payload)
       evidencia['plantilla_id'] = plantilla_id!(nota)
@@ -137,14 +151,15 @@ module Contabilidad
     end
 
     def self.verificar_contabilizacion!(nota)
-      debito = alcance_nota(nota) == 'debito'
+      debito = %w[debito debito_fx].include?(alcance_nota(nota))
       evento = ContabilizacionAutomatica.find_by(evento_key: debito ? 'nota_debito_venta' : 'nota_credito_venta', origen_type: 'Nota',
         origen_id: nota.id, revision: 1, estado: 'procesada')
       asiento = evento&.cabeza_asiento_contable
       lineas = asiento&.detalles_asientos_contables&.where(rol_contable: 'cuenta_por_cobrar')&.to_a || []
       unless evento&.procesada_historicamente? && asiento&.estado? && asiento.is_validated? && lineas.any? &&
           lineas.all? { |l| l.tercero_type == 'Cliente' && l.tercero_id == nota.cliente_id && (debito ? l.valor_credito.to_d.zero? : l.valor_debito.to_d.zero?) } &&
-          lineas.sum { |l| (debito ? l.valor_debito : l.valor_credito).to_d } == nota.total.to_d.abs
+          lineas.sum { |l| (debito ? l.valor_debito : l.valor_credito).to_d } == nota.total.to_d.abs *
+            (alcance_nota(nota) == 'debito_fx' ? nota.facturas_aplicadas.first.cabecera_factura.tasa_aplicada.to_d : 1)
         raise Error, 'La nota no conserva un asiento validado y una CxC histórica coherente.'
       end
     end

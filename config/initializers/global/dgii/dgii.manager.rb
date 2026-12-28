@@ -200,7 +200,11 @@ module DGII_MANAGER
 
     process[:facturas_aplicadas]       = parse_detalles_notas(document, certification_params: certification_params)
 
-    if document.tipo_factura_id.to_i == TiposNotasId.credito_electronica.to_i && Contabilidad::NotaCreditoVentaFx.aplica?(document)
+    nota_fx_credito = document.tipo_factura_id.to_i == TiposNotasId.credito_electronica.to_i
+    nota_fx_debito = document.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i &&
+      (Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.nota_local?(document) ||
+       Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.debito_fx_habilitado?)
+    if (nota_fx_credito || nota_fx_debito) && Contabilidad::NotaCreditoVentaFx.aplica?(document)
       process[:nota_venta_fx_fiscal] = Contabilidad::Fiscal::NotaVentaFx.new.validar!(document)
     end
 

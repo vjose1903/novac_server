@@ -256,10 +256,13 @@ class Nota < ApplicationRecord
       ventas_fx = CabeceraFactura.where(id: factura_ids, tipo: 'venta').joins(:divisa).where(divisas: { is_principal: false }).exists? ||
         PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: factura_ids)
       if ventas_fx
-        unless Contabilidad::ReservaNotaCreditoVentaFx.habilitada? && system_has_contabilidad == true
+        habilitada_fx = tipo_de_factura.id.to_i == TiposNotasId.debito_electronica.to_i ?
+          Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.debito_fx_habilitado? : Contabilidad::ReservaNotaCreditoVentaFx.habilitada?
+        unless habilitada_fx && system_has_contabilidad == true
           raise CreationError, 'Las notas electrónicas FX no están habilitadas; no se reservó secuencia ni se envió a DGII.'
         end
-        unless tipo_de_factura.id.to_i == TiposNotasId.credito_electronica.to_i && factura_ids.uniq.one? &&
+        debito_fx = tipo_de_factura.id.to_i == TiposNotasId.debito_electronica.to_i
+        unless (tipo_de_factura.id.to_i == TiposNotasId.credito_electronica.to_i || debito_fx) && factura_ids.uniq.one? &&
             PartidaCuentaCobrarDivisa.exists?(cabecera_factura_id: factura_ids.first, evento: 'factura')
           raise CreationError, 'La nota electrónica FX requiere una sola venta a crédito con auxiliar histórico verificable.'
         end
@@ -324,7 +327,9 @@ class Nota < ApplicationRecord
       Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.validar!(nota: nota, preflight: true)
       if ventas_fx
         factura = CabeceraFactura.find(factura_ids.first)
-        unless factura.serie != SerieFactura.electronica && !factura.is_external? &&
+        serie_valida = factura.serie != SerieFactura.electronica ||
+          (tipo_de_factura.id.to_i == TiposNotasId.debito_electronica.to_i && factura.dgii_fiscal_status == 'accepted')
+        unless serie_valida && !factura.is_external? &&
             factura.condicion.to_s.casecmp('crédito').zero? && !factura.is_adelantada?
           raise CreationError, 'La nota electrónica FX solo admite una factura normal local a crédito.'
         end
@@ -332,7 +337,7 @@ class Nota < ApplicationRecord
         Contabilidad::Fiscal::NotaVentaFx.new.validar!(nota)
       end
       DgiiWorkerControl.reserve_creation_job!(nota, DGII_MANAGER.snapshot(nota))
-      if system_has_contabilidad == true && !ventas_fx
+      if system_has_contabilidad == true && (!ventas_fx || tipo_de_factura.id.to_i == TiposNotasId.debito_electronica.to_i)
         job = DgiiSendJob.find_by!(document_type: 'Nota', document_id: nota.id)
         Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.reservar!(nota, job)
       end

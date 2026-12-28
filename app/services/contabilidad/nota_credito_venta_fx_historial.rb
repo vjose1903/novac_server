@@ -24,6 +24,9 @@ module Contabilidad
             validar_nota!(partida, inicial)
           end
           activos << partida
+        when 'nota_debito'
+          validar_debito!(partida, inicial)
+          activos << partida
         when 'cobro'
           validar_cobro!(partida, inicial)
           activos << partida
@@ -37,20 +40,38 @@ module Contabilidad
         end
       end
 
-      notas = activos.select { |p| p.evento == 'nota_credito' }
+      notas = activos.select { |p| %w[nota_credito nota_debito].include?(p.evento) }
       cobros = activos.select { |p| p.evento == 'cobro' }
       unless cobros.all? { |p| p.origen&.estado? && p.origen.reversion_contable.nil? } &&
           notas.all? { |p| p.origen&.estado? }
         raise Error, 'Un movimiento activo del auxiliar FX no coincide con el estado de su documento.'
       end
-      nominal = inicial.importe_divisa - activos.sum(&:importe_divisa)
-      funcional = inicial.importe_funcional - activos.sum(&:importe_funcional)
+      nominal = inicial.importe_divisa + activos.sum { |p| p.lado == 'debito' ? p.importe_divisa : -p.importe_divisa }
+      funcional = inicial.importe_funcional + activos.sum { |p| p.lado == 'debito' ? p.importe_funcional : -p.importe_funcional }
       raise Error, 'El auxiliar FX tiene un saldo inconsistente.' if nominal.negative? || funcional.negative? || nominal.zero? != funcional.zero?
       { inicial: inicial, activas: notas, cobros: cobros, saldo_divisa: nominal, saldo_funcional: funcional,
         ultimo: activos.last }
     end
 
     private
+
+    def validar_debito!(partida, inicial)
+      nota, detalle, gl = partida.origen, partida.origen_detalle, partida.detalle_asiento_contable
+      posting = gl && ContabilizacionAutomatica.find_by(cabeza_asiento_contable_id: gl.cabeza_asiento_contable_id,
+        evento_key: 'nota_debito_venta', origen_type: 'Nota', origen_id: partida.origen_id, estado: 'procesada')
+      valido = nota.is_a?(Nota) && detalle.is_a?(DetalleFacturaNota) &&
+        detalle.factura_aplicada&.cabecera_factura_id == inicial.cabecera_factura_id &&
+        detalle.cantidad_en_unidades.to_d.zero? && partida.partida_origen_id == inicial.id &&
+        partida.lado == 'debito' && partida.fuente_tasa == 'valor_en_libros' &&
+        partida.fecha_tasa == inicial.fecha_tasa && partida.importe_divisa == detalle.total.to_d.abs &&
+        posting&.procesada_historicamente? && posting.cabeza_asiento_contable&.estado? &&
+        posting.cabeza_asiento_contable.is_validated? && gl.rol_contable == 'cuenta_por_cobrar' &&
+        gl.origen_type == 'Nota' && gl.origen_id == nota.id && gl.tercero_type == 'Cliente' &&
+        gl.tercero_id == inicial.cliente_id && gl.cuenta_contable_auxiliar_id == inicial.detalle_asiento_contable&.cuenta_contable_auxiliar_id &&
+        gl.cuenta_contable_control_id == inicial.detalle_asiento_contable&.cuenta_contable_control_id &&
+        gl.valor_credito.to_d.zero? && gl.valor_debito.to_d == partida.importe_funcional
+      raise Error, 'Un débito previo no conserva su aplicación contable FX verificable.' unless valido
+    end
 
     def validar_nota!(partida, inicial)
       nota = partida.origen
@@ -102,7 +123,7 @@ module Contabilidad
     def validar_reversa!(partida, original)
       gl = partida.detalle_asiento_contable
       gl_original = original.detalle_asiento_contable
-      identidad = partida.partida_origen_id == original.id && partida.lado == 'debito' && partida.fuente_tasa == 'reversa' &&
+      identidad = partida.partida_origen_id == original.id && partida.lado == (original.evento == 'nota_debito' ? 'credito' : 'debito') && partida.fuente_tasa == 'reversa' &&
         partida.configuracion_moneda_extranjera_id == original.configuracion_moneda_extranjera_id &&
         partida.configuracion_moneda_extranjera_version == original.configuracion_moneda_extranjera_version &&
         partida.tasa_cambio_id == original.tasa_cambio_id && partida.fecha_operacion >= original.fecha_operacion &&
@@ -112,12 +133,13 @@ module Contabilidad
         gl && gl_original && gl.rol_contable == 'cuenta_por_cobrar' &&
         gl.cuenta_contable_auxiliar_id == gl_original.cuenta_contable_auxiliar_id &&
         gl.cuenta_contable_control_id == gl_original.cuenta_contable_control_id &&
-        gl.valor_debito.to_d == original.importe_funcional && gl.valor_credito.to_d.zero? &&
+        (original.evento == 'nota_debito' ? gl.valor_credito.to_d == original.importe_funcional && gl.valor_debito.to_d.zero? :
+          gl.valor_debito.to_d == original.importe_funcional && gl.valor_credito.to_d.zero?) &&
         gl.cabeza_asiento_contable&.estado? && gl.cabeza_asiento_contable.is_validated?
       origen = partida.origen
-      origen_valido = if original.evento == 'nota_credito'
+      origen_valido = if %w[nota_credito nota_debito].include?(original.evento)
         partida.origen_type == 'Nota' && partida.origen_id == original.origen_id && gl&.origen_type == 'Nota' && gl.origen_id == original.origen_id &&
-          ContabilizacionAutomatica.exists?(evento_key: 'nota_credito_venta_reversion', origen_type: 'Nota',
+          ContabilizacionAutomatica.exists?(evento_key: original.evento == 'nota_debito' ? 'nota_debito_venta_reversion' : 'nota_credito_venta_reversion', origen_type: 'Nota',
             origen_id: original.origen_id, cabeza_asiento_contable_id: gl&.cabeza_asiento_contable_id, estado: 'procesada')
       else
         origen.is_a?(ReversionReciboIngreso) && origen.recibos_ingreso_id == original.origen_id &&

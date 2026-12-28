@@ -390,7 +390,7 @@ module Contabilidad
         end
 
         if fuente == 'valor_en_libros'
-          if evento == 'nota_credito_venta' && proposal_value(propuesta, :origen_type).to_s == 'Nota'
+          if %w[nota_credito_venta nota_debito_venta].include?(evento) && proposal_value(propuesta, :origen_type).to_s == 'Nota'
             validar_evidencia_nota_venta_fx!(detalle, propuesta, linea_plantilla, snapshot, rol)
             return
           end
@@ -412,10 +412,15 @@ module Contabilidad
         nota = Nota.find_by(id: proposal_value(propuesta, :origen_id))
         permitido = nota && linea.ambito == 'detalle' && linea.selector_tipo == 'cuenta_origen' &&
           linea.selector_key == rol && linea.importe_key == 'valor_funcional' &&
-          AsientosAutomaticos::NotaCreditoVenta::LADOS_NOTA[rol] == linea.lado
+          (proposal_value(propuesta, :evento_key).to_s == 'nota_debito_venta' ?
+            AsientosAutomaticos::NotaDebitoVenta::LADOS[rol] : AsientosAutomaticos::NotaCreditoVenta::LADOS_NOTA[rol]) == linea.lado
         raise ErrorPersistencia, 'La evidencia FX requiere una línea histórica válida de la nota de venta.' unless permitido
 
-        plan = NotaCreditoVentaFx.new.preparar!(nota)
+        plan = if proposal_value(propuesta, :evento_key).to_s == 'nota_debito_venta'
+          NotaDebitoVentaFx.new.preparar!(nota)
+        else
+          NotaCreditoVentaFx.new.preparar!(nota)
+        end
         factura, origen, asiento, tasa = plan.values_at(:factura, :detalle, :asiento, :tasa)
         importe = plan[:importes][rol]
         originales = asiento.detalles_asientos_contables.where(rol_contable: rol)
@@ -446,9 +451,10 @@ module Contabilidad
       def validar_evidencia_reversa_nota_venta_fx!(detalle, propuesta, linea, snapshot, rol)
         nota_id = proposal_value(propuesta, :origen_id)
         raise ErrorPersistencia, 'La evidencia de reversa solo corresponde a una nota de venta.' unless
-          proposal_value(propuesta, :evento_key).to_s == 'nota_credito_venta_reversion'
+          %w[nota_credito_venta_reversion nota_debito_venta_reversion].include?(proposal_value(propuesta, :evento_key).to_s)
 
-        evento = ContabilizacionAutomatica.find_by(evento_key: 'nota_credito_venta', origen_type: 'Nota', origen_id: nota_id,
+        evento_original = proposal_value(propuesta, :evento_key).to_s == 'nota_debito_venta_reversion' ? 'nota_debito_venta' : 'nota_credito_venta'
+        evento = ContabilizacionAutomatica.find_by(evento_key: evento_original, origen_type: 'Nota', origen_id: nota_id,
           revision: 1, estado: 'procesada')
         asiento = evento&.cabeza_asiento_contable
         originales = asiento&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(

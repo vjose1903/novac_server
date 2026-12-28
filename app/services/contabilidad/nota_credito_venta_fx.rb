@@ -32,11 +32,11 @@ module Contabilidad
           origen&.cabecera_factura_id == f.id && d.cantidad_en_unidades.present? && d.cantidad_en_unidades.to_d >= 0
         raise Error, 'El ajuste FX requiere una venta a crédito con historial verificable.'
       end
-      activas = historial[:activas]
+      activas = historial[:activas].select { |p| p.evento == 'nota_credito' }
       ids_notas = FacturaAplicada.joins(:nota).where(cabecera_factura_id: f.id, notas: { estado: true })
         .where.not(notas: { id: nota.id }).pluck(:nota_id).uniq.sort
       raise Error, 'Las notas activas no coinciden con las partidas históricas de la factura.' unless
-        ids_notas == activas.map(&:origen_id).sort
+        ids_notas == historial[:activas].map(&:origen_id).sort
       posting = ContabilizacionAutomatica.find_by(evento_key: 'factura_venta_credito', origen_type: 'CabeceraFactura',
         origen_id: f.id, revision: 1, estado: 'procesada')
       asiento = posting&.cabeza_asiento_contable

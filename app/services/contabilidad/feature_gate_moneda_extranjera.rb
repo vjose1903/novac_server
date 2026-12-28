@@ -57,8 +57,10 @@ module Contabilidad
         PARTIDAS_CXC_COBROS_FX_HABILITADAS
       when 'nota_credito'
         nota_credito_fx_valida?(partida)
+      when 'nota_debito'
+        nota_debito_fx_valida?(partida)
       when 'reversa'
-        reversa_recibo_fx_valida?(partida) || reversa_nota_credito_fx_valida?(partida)
+        reversa_recibo_fx_valida?(partida) || reversa_nota_credito_fx_valida?(partida) || reversa_nota_debito_fx_valida?(partida)
       when 'revaluacion', 'reversa_revaluacion'
         Contabilidad::RevaluacionAuxiliaresFx.habilitada?
       else
@@ -85,6 +87,25 @@ module Contabilidad
         retorno_nota_fx_coincide?(detalle, nota, posting.cabeza_asiento_contable)
     rescue ActiveRecord::RecordNotFound, NoMethodError
       false
+    end
+
+    def nota_debito_fx_valida?(partida)
+      return false unless partida&.evento == 'nota_debito' && partida.lado == 'debito' && partida.fuente_tasa == 'valor_en_libros'
+      nota, gl = partida.origen, partida.detalle_asiento_contable
+      posting = gl && ContabilizacionAutomatica.find_by(cabeza_asiento_contable_id: gl.cabeza_asiento_contable_id,
+        evento_key: 'nota_debito_venta', origen_type: 'Nota', origen_id: nota&.id, estado: 'procesada')
+      nota.is_a?(Nota) && posting&.procesada_historicamente? && gl.rol_contable == 'cuenta_por_cobrar' &&
+        gl.origen_type == 'Nota' && gl.origen_id == nota.id && gl.valor_debito.to_d == partida.importe_funcional &&
+        partida.partida_origen&.evento == 'factura' && partida.origen_detalle.is_a?(DetalleFacturaNota)
+    end
+
+    def reversa_nota_debito_fx_valida?(partida)
+      original = partida&.partida_origen
+      gl = partida&.detalle_asiento_contable
+      partida&.evento == 'reversa' && partida.lado == 'credito' && partida.fuente_tasa == 'reversa' &&
+        original&.evento == 'nota_debito' && gl&.rol_contable == 'cuenta_por_cobrar' &&
+        gl.valor_credito.to_d == original.importe_funcional &&
+        gl.cuenta_contable_auxiliar_id == original.detalle_asiento_contable&.cuenta_contable_auxiliar_id
     end
 
     def retorno_nota_fx_coincide?(detalle, nota, asiento)

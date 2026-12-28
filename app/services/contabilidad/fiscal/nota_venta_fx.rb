@@ -9,7 +9,8 @@ module Contabilidad
 
       def validar!(nota)
         aplicaciones = nota.facturas_aplicadas.includes(:cabecera_factura, :detalles_facturas_notas).to_a
-        unless nota.tipo_factura_id.to_i == TiposNotasId.credito_electronica.to_i && aplicaciones.one? &&
+        debito = nota.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i
+        unless (nota.tipo_factura_id.to_i == TiposNotasId.credito_electronica.to_i || debito) && aplicaciones.one? &&
             aplicaciones.first.detalles_facturas_notas.size == 1
           raise Error, 'La nota fiscal FX requiere una factura y una línea de crédito electrónica.'
         end
@@ -26,7 +27,16 @@ module Contabilidad
         end
 
         tasa = decimal!(factura.tasa_aplicada, 'tasa')
-        cantidad = decimal!(detalle.cantidad, 'cantidad')
+        if debito
+          config = ReservaNotaCreditoElectronicaLocal.find_by(nota_id: nota.id)&.configuracion_reconocimiento_nota_credito ||
+            ConfiguracionReconocimientoNotaCredito.vigente(nota.fecha_equivalente.to_date, alcance: 'debito_fx')
+          unless config&.alcance == 'debito_fx' && config.representacion_fiscal == 'una_unidad_ajuste' &&
+              config.tasa == 'historica_factura' && config.evidencia_autorizacion_fiscal.present? &&
+              detalle.cantidad_en_unidades.present? && detalle.cantidad_en_unidades.to_d.zero?
+            raise Error, 'La representación fiscal del débito FX requiere autorización y cantidad física cero.'
+          end
+        end
+        cantidad = debito ? BigDecimal('1') : decimal!(detalle.cantidad, 'cantidad')
         total = decimal!(detalle.total, 'total')
         itbis = decimal!(detalle.itbis_real || detalle.itbis || 0, 'ITBIS')
         descuento = decimal!(detalle.descuento_real || detalle.descuento || 0, 'descuento')

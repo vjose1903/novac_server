@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_170001) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_180001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1382,6 +1382,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_170001) do
     t.index ["actor_id"], name: "index_configuraciones_reconocimiento_notas_credito_on_actor_id"
     t.index ["version"], name: "idx_cfg_nota_elec_version", unique: true
     t.index ["alcance", "vigente_desde"], name: "idx_cfg_nota_elec_alcance_vigencia", unique: true
+    t.string "tasa"
+    t.string "representacion_fiscal"
+    t.string "evidencia_autorizacion_fiscal"
   end
 
   create_table "configuraciones_reemplazos_fiscales", force: :cascade do |t|
@@ -3096,7 +3099,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_170001) do
     t.index ["origen_type", "origen_id", "origen_detalle_type", "origen_detalle_id"], name: "idx_cxc_divisas_origen"
     t.index ["partida_origen_id"], name: "index_partidas_cuentas_cobrar_divisas_on_partida_origen_id"
     t.index ["tasa_cambio_id"], name: "index_partidas_cuentas_cobrar_divisas_on_tasa_cambio_id"
-    t.check_constraint "(evento::text = ANY (ARRAY['factura'::character varying::text, 'cobro'::character varying::text, 'nota_credito'::character varying::text, 'revaluacion'::character varying::text, 'reversa'::character varying::text])) AND (lado::text = ANY (ARRAY['debito'::character varying::text, 'credito'::character varying::text])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying::text, 'captura_manual'::character varying::text, 'valor_en_libros'::character varying::text, 'reversa'::character varying::text])) AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND configuracion_moneda_extranjera_version > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (origen_detalle_type IS NULL) = (origen_detalle_id IS NULL) OR evento::text = 'apertura'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'apertura'::text AND apertura_auxiliar_documento_id IS NOT NULL AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 OR (evento::text = ANY (ARRAY['revaluacion'::character varying, 'reversa_revaluacion'::character varying]::text[])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying, 'captura_manual'::character varying, 'reversa'::character varying]::text[])) AND (lado::text = ANY (ARRAY['debito'::character varying, 'credito'::character varying]::text[])) AND importe_divisa = 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND linea_revaluacion_auxiliar_fx_id IS NOT NULL AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0", name: "partida_cxc_divisa_snapshot_valido"
+    t.check_constraint "(evento::text = ANY (ARRAY['factura'::character varying::text, 'cobro'::character varying::text, 'nota_credito'::character varying::text, 'nota_debito'::character varying::text, 'revaluacion'::character varying::text, 'reversa'::character varying::text])) AND (lado::text = ANY (ARRAY['debito'::character varying::text, 'credito'::character varying::text])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying::text, 'captura_manual'::character varying::text, 'valor_en_libros'::character varying::text, 'reversa'::character varying::text])) AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND configuracion_moneda_extranjera_version > 0 AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0 AND (origen_detalle_type IS NULL) = (origen_detalle_id IS NULL) OR evento::text = 'apertura'::text AND lado::text = 'debito'::text AND fuente_tasa::text = 'apertura'::text AND apertura_auxiliar_documento_id IS NOT NULL AND importe_divisa > 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 OR (evento::text = ANY (ARRAY['revaluacion'::character varying::text, 'reversa_revaluacion'::character varying::text])) AND (fuente_tasa::text = ANY (ARRAY['tasa_cambio_por_fecha'::character varying::text, 'captura_manual'::character varying::text, 'reversa'::character varying::text])) AND (lado::text = ANY (ARRAY['debito'::character varying::text, 'credito'::character varying::text])) AND importe_divisa = 0::numeric AND tasa_aplicada > 0::numeric AND importe_funcional > 0::numeric AND revision > 0 AND linea_revaluacion_auxiliar_fx_id IS NOT NULL AND length(TRIM(BOTH FROM divisa_codigo_snapshot)) > 0 AND length(TRIM(BOTH FROM idempotency_key)) > 0", name: "partida_cxc_divisa_snapshot_valido"
     t.check_constraint "revision > 0", name: "partida_cxc_divisa_revision_positiva"
   end
 

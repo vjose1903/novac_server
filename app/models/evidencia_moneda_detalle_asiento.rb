@@ -136,7 +136,7 @@ class EvidenciaMonedaDetalleAsiento < ApplicationRecord
 
   def reversa_nota_venta_fx_snapshot_coincide
     reverso = detalle_asiento_contable
-    evento = ContabilizacionAutomatica.find_by(evento_key: 'nota_credito_venta', origen_type: 'Nota',
+    evento = ContabilizacionAutomatica.find_by(evento_key: %w[nota_credito_venta nota_debito_venta], origen_type: 'Nota',
       origen_id: reverso.origen_id, revision: 1, estado: 'procesada')
     originales = evento&.cabeza_asiento_contable&.detalles_asientos_contables&.includes(:evidencia_moneda_detalle_asiento)&.where(
       rol_contable: reverso.rol_contable, cuenta_contable_auxiliar_id: reverso.cuenta_contable_auxiliar_id,

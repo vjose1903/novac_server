@@ -19,7 +19,8 @@ module Contabilidad
     end
 
     def self.nota_fx?(nota)
-      nota && FacturaAplicada.where(nota_id: nota.id, cabecera_factura_id:
+      nota && ![TiposNotasId.debito, TiposNotasId.debito_electronica].compact.map(&:to_i).include?(nota.tipo_factura_id.to_i) &&
+        FacturaAplicada.where(nota_id: nota.id, cabecera_factura_id:
         PartidaCuentaCobrarDivisa.where(evento: 'factura').select(:cabecera_factura_id)).exists?
     end
 

@@ -1,7 +1,7 @@
 class PartidaCuentaCobrarDivisa < ApplicationRecord
   self.table_name = 'partidas_cuentas_cobrar_divisas'
 
-  EVENTOS = %w[factura apertura cobro nota_credito revaluacion reversa_revaluacion reversa].freeze
+  EVENTOS = %w[factura apertura cobro nota_credito nota_debito revaluacion reversa_revaluacion reversa].freeze
   LADOS = %w[debito credito].freeze
   FUENTES_TASA = %w[tasa_cambio_por_fecha captura_manual valor_en_libros reversa apertura].freeze
 
@@ -36,6 +36,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
   validate :snapshot_apertura_coincide, if: -> { evento == 'apertura' }
   validate :snapshot_reversa_coincide, if: -> { evento == 'reversa' }
   validate :snapshot_nota_credito_coincide, if: -> { evento == 'nota_credito' }
+  validate :snapshot_nota_debito_coincide, if: -> { evento == 'nota_debito' }
   validate :snapshot_revaluacion_coincide, if: :revaluacion_fx?
   validate :proteger_revaluacion_pendiente, unless: :revaluacion_fx?
   validate :version_configuracion_coincide
@@ -96,7 +97,7 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
     # carrying rate is not a new conversion rate and may not multiply back exactly.
     return if revaluacion_fx? || (evento == 'reversa' && fuente_tasa == 'reversa')
 
-    if %w[cobro nota_credito].include?(evento) && fuente_tasa == 'valor_en_libros'
+    if %w[cobro nota_credito nota_debito].include?(evento) && fuente_tasa == 'valor_en_libros'
       carrying = (BigDecimal(importe_funcional.to_s) / BigDecimal(importe_divisa.to_s)).round(10, BigDecimal::ROUND_HALF_UP)
       errors.add(:tasa_aplicada, 'debe reflejar el tipo carrying calculado desde el saldo funcional y original del subledger.') unless
         BigDecimal(tasa_aplicada.to_s).round(10, BigDecimal::ROUND_HALF_UP) == carrying
@@ -142,8 +143,31 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
     errors.add(:base, 'El snapshot de nota de crédito CxC no es válido.')
   end
 
+  def snapshot_nota_debito_coincide
+    nota, detalle, original, gl = origen, origen_detalle, partida_origen, detalle_asiento_contable
+    valido = lado == 'debito' && fuente_tasa == 'valor_en_libros' && nota.is_a?(Nota) &&
+      nota.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i &&
+      detalle.is_a?(DetalleFacturaNota) && detalle.factura_aplicada&.nota_id == nota.id &&
+      detalle.factura_aplicada&.cabecera_factura_id == cabecera_factura_id && detalle.cantidad_en_unidades.to_d.zero? &&
+      original&.evento == 'factura' && original.origen_inicial_coincide? &&
+      original.cabecera_factura_id == cabecera_factura_id && original.cliente_id == cliente_id &&
+      original.divisa_id == divisa_id && original.divisa_codigo_snapshot == divisa_codigo_snapshot &&
+      original.configuracion_moneda_extranjera_id == configuracion_moneda_extranjera_id &&
+      original.configuracion_moneda_extranjera_version == configuracion_moneda_extranjera_version &&
+      original.tasa_cambio_id == tasa_cambio_id && original.fecha_tasa == fecha_tasa &&
+      importe_divisa == detalle.total.to_d.abs && gl&.rol_contable == 'cuenta_por_cobrar' &&
+      gl.origen_type == 'Nota' && gl.origen_id == nota.id && gl.origen_detalle_type == 'DetalleFacturaNota' &&
+      gl.origen_detalle_id == detalle.id && gl.tercero_type == 'Cliente' && gl.tercero_id == cliente_id &&
+      gl.valor_credito.to_d.zero? && gl.valor_debito.to_d == importe_funcional &&
+      gl.cuenta_contable_auxiliar_id == original.detalle_asiento_contable&.cuenta_contable_auxiliar_id &&
+      fecha_operacion >= original.fecha_operacion
+    errors.add(:base, 'El débito no coincide con la CxC y el asiento históricos.') unless valido
+  rescue NoMethodError, TypeError, ArgumentError
+    errors.add(:base, 'El snapshot de débito FX no es válido.')
+  end
+
   def snapshot_reversa_coincide
-    return snapshot_reversa_nota_coincide if partida_origen&.evento == 'nota_credito'
+    return snapshot_reversa_nota_coincide if %w[nota_credito nota_debito].include?(partida_origen&.evento)
 
     original = partida_origen
     reversion = origen
@@ -199,7 +223,9 @@ class PartidaCuentaCobrarDivisa < ApplicationRecord
       gl.origen_detalle_type == original.origen_detalle_type && gl.origen_detalle_id == original.origen_detalle_id &&
       gl.cuenta_contable_auxiliar_id == gl_original&.cuenta_contable_auxiliar_id &&
       gl.cuenta_contable_control_id == gl_original&.cuenta_contable_control_id &&
-      gl.valor_debito.to_d == original.importe_funcional && gl.valor_credito.to_d.zero?
+      (original.evento == 'nota_debito' ?
+        gl.valor_credito.to_d == original.importe_funcional && gl.valor_debito.to_d.zero? :
+        gl.valor_debito.to_d == original.importe_funcional && gl.valor_credito.to_d.zero?)
     errors.add(:base, 'La reversa debe compensar exactamente la nota de crédito CxC.') unless valido
   rescue NoMethodError, TypeError, ArgumentError
     errors.add(:base, 'El snapshot de reversa de nota de crédito CxC no es válido.')

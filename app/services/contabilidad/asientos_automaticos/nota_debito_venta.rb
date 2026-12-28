@@ -11,13 +11,25 @@ module Contabilidad
         return false unless debito?(nota)
         return false unless system_has_contabilidad == true
 
-        propuesta!(nota)
+        if NotaCreditoVentaFx.aplica?(nota)
+          NotaDebitoVentaFx.new.propuesta!(nota, PlantillaAsientoAutomatico.vigente(EVENTO, nota.fecha_equivalente.to_date).sole)
+        else
+          propuesta!(nota)
+        end
         true
       end
 
       def procesar!(nota:, usuario_creador_id:)
         return unless debito?(nota) && system_has_contabilidad == true
 
+        if NotaCreditoVentaFx.aplica?(nota)
+          plantilla = PlantillaAsientoAutomatico.vigente(EVENTO, nota.fecha_equivalente.to_date).sole
+          fx = NotaDebitoVentaFx.new
+          asiento = Persistidor.new.procesar(propuesta: fx.propuesta!(nota, plantilla), usuario_creador_id: usuario_creador_id,
+            comentario: "Nota de débito FX ##{nota.id}")
+          fx.registrar_partida!(nota, asiento)
+          return asiento
+        end
         Persistidor.new.procesar(propuesta: propuesta!(nota), usuario_creador_id: usuario_creador_id,
           comentario: "Nota de débito de venta ##{nota.id}")
       end
@@ -53,7 +65,21 @@ module Contabilidad
           total_credito: lineas.sum(0.to_d) { |l| l[:valor_credito].to_d })
         propuesta[:idempotency_key] = IdentidadEvento.clave(**identidad)
         propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)
-        Persistidor.new.procesar(propuesta: propuesta, usuario_creador_id: actor.id, comentario: "Reversa nota débito: #{motivo}"[0, 255])
+        if NotaCreditoVentaFx.aplica?(nota)
+          propuesta[:lineas].zip(asiento.detalles_asientos_contables.order(:id)).each do |linea, original|
+            next unless (ev = original.evidencia_moneda_detalle_asiento)
+            linea[:plantilla_linea_id] = ev.linea_plantilla_asiento_automatico_id
+            linea[:evidencia_moneda] = { fuente_tasa: 'reversa', divisa_id: ev.divisa_id,
+              es_moneda_funcional_snapshot: ev.es_moneda_funcional_snapshot, tasa_cambio_id: ev.tasa_cambio_id,
+              divisa_codigo_snapshot: ev.divisa_codigo_snapshot, importe_divisa: ev.importe_divisa,
+              tasa_aplicada: ev.tasa_aplicada, fecha_tasa: ev.fecha_tasa,
+              ajuste_redondeo_funcional: ev.ajuste_redondeo_funcional }
+          end
+          propuesta[:fingerprint] = IdentidadEvento.fingerprint(propuesta)
+        end
+        reverso = Persistidor.new.procesar(propuesta: propuesta, usuario_creador_id: actor.id, comentario: "Reversa nota débito: #{motivo}"[0, 255])
+        NotaDebitoVentaFx.new.revertir_partida!(nota, reverso, fecha_efectiva) if NotaCreditoVentaFx.aplica?(nota)
+        reverso
       end
 
       def debito?(nota)
