@@ -9,7 +9,7 @@ class ConfiguracionesChequesRecibidosController < ApplicationController
   end
 
   def create
-    attrs = params.require(:configuracion_cheques_recibidos).permit(:vigente_desde, :motivo, :cuenta_transitoria_id).to_h.symbolize_keys
+    attrs = params.require(:configuracion_cheques_recibidos).permit(:vigente_desde, :motivo, :cuenta_transitoria_id, :tratamiento_rechazo).to_h.symbolize_keys
     config = Contabilidad::ChequesRecibidos.publicar!(atributos: attrs, actor: current_user)
     render json: { data: datos(config.vigente_desde), msg: ['Configuración publicada.'] }, status: :created
   rescue ActionController::ParameterMissing, Contabilidad::ChequesRecibidos::Error => error
@@ -21,7 +21,7 @@ class ConfiguracionesChequesRecibidosController < ApplicationController
   def datos(fecha)
     ultima = ConfiguracionChequesRecibidos.order(version: :desc).first
     serializar = ->(c) { c && { id: c.id, version: c.version, vigente_desde: c.vigente_desde, motivo: c.motivo,
-      cuenta_transitoria_id: c.cuenta_transitoria_id } }
+      cuenta_transitoria_id: c.cuenta_transitoria_id, tratamiento_rechazo: c.tratamiento_rechazo } }
     cuentas = CuentaContable.where(estado: true, tipo: 'R', origen: 'D', is_control: false).includes(:grupo_cuenta, :cuenta_control).order(:codigo).filter_map do |c|
       begin
         Contabilidad::ChequesRecibidos.cuenta_valida!(c.id)
@@ -32,7 +32,7 @@ class ConfiguracionesChequesRecibidosController < ApplicationController
     end
     { fecha: fecha.iso8601, configuracion: serializar.call(Contabilidad::ChequesRecibidos.vigente(fecha)),
       ultima_configuracion: serializar.call(ultima), capacidad_operativa: ConfiguracionChequesRecibidos.habilitada?,
-      opciones: { cuentas_auxiliares: cuentas } }
+      opciones: { cuentas_auxiliares: cuentas, tratamientos_rechazo: [{ value: 'revertir_cobro', label: 'Revertir cobro y depósito vinculado' }] } }
   end
 
   def autorizar!

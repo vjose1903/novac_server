@@ -3,7 +3,7 @@ class RecibosIngresoSerializer < ActiveModel::Serializer
 
 
 
-  ALL_OR_FIELD_FIELDS = [:id, :user_id, :cliente_id, :bruto, :mora, :total, :balance_cliente, :forma_pago, :metodos_de_pago, :tipo_factura_id, :devuelta, :fecha_equivalente, :estado, :numero_recibo, :detalle_recibos, :cliente, :user, :contabilizacion_automatica_procesada].freeze
+  ALL_OR_FIELD_FIELDS = [:id, :user_id, :cliente_id, :bruto, :mora, :total, :balance_cliente, :forma_pago, :metodos_de_pago, :tipo_factura_id, :devuelta, :fecha_equivalente, :estado, :numero_recibo, :detalle_recibos, :cliente, :user, :contabilizacion_automatica_procesada, :cheque_recibido_id].freeze
 
 
 
@@ -20,7 +20,7 @@ class RecibosIngresoSerializer < ActiveModel::Serializer
   end
 
   def self.default_fields
-    [:id, :user_id, :cliente_id, :bruto, :mora, :total, :balance_cliente, :forma_pago, :metodos_de_pago, :tipo_factura_id, :devuelta, :fecha_equivalente, :estado, :numero_recibo, :detalle_recibos, :incidencias, :cliente, :user, :contabilizacion_automatica_procesada]
+    [:id, :user_id, :cliente_id, :bruto, :mora, :total, :balance_cliente, :forma_pago, :metodos_de_pago, :tipo_factura_id, :devuelta, :fecha_equivalente, :estado, :numero_recibo, :detalle_recibos, :incidencias, :cliente, :user, :contabilizacion_automatica_procesada, :cheque_recibido_id]
   end
 
   def self.show_field?(field, params)
@@ -34,7 +34,8 @@ class RecibosIngresoSerializer < ActiveModel::Serializer
       detalle_recibos: ->(record) { DetalleReciboSerializer.collection_to_hash(record.detalle_recibos, {all: true}) },
       metodos_de_pago: ->(record) { record.metodos_de_pago.map { |pago| { id: pago.id, forma_pago: pago.forma_pago, monto: pago.monto } } },
       incidencias: ->(record) { IncidenciaSerializer.collection_to_hash(record.incidencias, {all: true}) },
-      contabilizacion_automatica_procesada: ->(record) { record.contabilizacion_automatica_procesada.present? }
+      contabilizacion_automatica_procesada: ->(record) { record.contabilizacion_automatica_procesada.present? },
+      cheque_recibido_id: ->(record) { record.cheques_recibidos.first&.id }
     }
   end
 end

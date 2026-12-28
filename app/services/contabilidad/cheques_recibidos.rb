@@ -63,7 +63,8 @@ module Contabilidad
         raise Error, 'La vigencia debe ser posterior a la última versión.' if anterior && fecha <= anterior.vigente_desde
         cuenta = cuenta_valida!(atributos[:cuenta_transitoria_id])
         ConfiguracionChequesRecibidos.create!(version: (anterior&.version || 0) + 1,
-          vigente_desde: fecha, motivo: motivo, cuenta_transitoria: cuenta, user: actor)
+          vigente_desde: fecha, motivo: motivo, cuenta_transitoria: cuenta, user: actor,
+          tratamiento_rechazo: atributos[:tratamiento_rechazo].presence)
       end
     rescue ArgumentError, ActiveRecord::RecordInvalid => error
       raise Error, error.message

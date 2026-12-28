@@ -107,6 +107,8 @@ Rails.application.routes.draw do
   post '/configuracion_liquidacion_depositos' => 'configuraciones_liquidaciones_depositos#create'
   get '/configuracion_cheques_recibidos' => 'configuraciones_cheques_recibidos#show'
   post '/configuracion_cheques_recibidos' => 'configuraciones_cheques_recibidos#create'
+  get '/cheques_recibidos/:id/rechazo' => 'rechazos_cheques_recibidos#show'
+  post '/cheques_recibidos/:id/rechazar' => 'rechazos_cheques_recibidos#create'
   get '/recibos_ingresos/:id/cheques_recibidos' => 'recibos_ingresos#cheques_recibidos'
   get '/recibos_ingresos/cheques_recibidos_capacidad' => 'recibos_ingresos#cheques_recibidos_capacidad'
   get '/diagnostico_conciliacion_inventario' => 'diagnosticos_inventario#conciliacion'

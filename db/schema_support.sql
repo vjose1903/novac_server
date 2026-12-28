@@ -195,3 +195,5 @@ CREATE TRIGGER configuracion_cheque_inmutable BEFORE UPDATE OR DELETE ON configu
   FOR EACH ROW EXECUTE FUNCTION proteger_cheque_recibido_historico();
 CREATE TRIGGER cheque_recibido_inmutable BEFORE UPDATE OR DELETE ON cheques_recibidos
   FOR EACH ROW EXECUTE FUNCTION proteger_cheque_recibido_historico();
+CREATE TRIGGER rechazo_cheque_inmutable BEFORE UPDATE OR DELETE ON rechazos_cheques_recibidos
+  FOR EACH ROW EXECUTE FUNCTION proteger_cheque_recibido_historico();

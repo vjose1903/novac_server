@@ -40,6 +40,7 @@ class RecibosIngreso < ApplicationRecord
 			:tipo_factura,
 		{detalle_recibos: [:recibos_ingreso, :cabecera_factura]},
 		:metodos_de_pago,
+			:cheques_recibidos,
 		:contabilizacion_automatica_procesada,
 		]
 		return includes

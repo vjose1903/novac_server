@@ -179,7 +179,7 @@ module Contabilidad
       raise ErrorOperacion, error.message
     end
 
-    def revertir!(deposito:, liquidacion_id:, motivo:, evidencia_reverso_bancario:, request_key:, actor:)
+    def revertir!(deposito:, liquidacion_id:, motivo:, evidencia_reverso_bancario:, request_key:, actor:, fecha_efectiva: nil)
       validar_actor_y_clave!(actor, request_key)
       motivo = texto_obligatorio!(motivo, 'El motivo de reversa', 500)
       evidencia = texto_obligatorio!(evidencia_reverso_bancario, 'La referencia bancaria de reversa', 500)
@@ -219,6 +219,9 @@ module Contabilidad
           end
         end
         fecha = fecha_reversa!(liquidacion)
+        if fecha_efectiva.present? && parse_fecha!(fecha_efectiva) != fecha
+          raise ErrorOperacion, 'La fecha solicitada no coincide con la política histórica de reversa del depósito.'
+        end
         PeriodoFiscal.with_open_period_for!(fecha)
         asiento_original = validar_asiento_original!(liquidacion)
         propuesta = propuesta_reversa!(liquidacion, asiento_original, fecha, motivo)

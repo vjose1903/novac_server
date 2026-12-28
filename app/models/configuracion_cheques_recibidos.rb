@@ -4,6 +4,7 @@ class ConfiguracionChequesRecibidos < ApplicationRecord
   belongs_to :user
   validates :version, :vigente_desde, uniqueness: true, presence: true
   validates :motivo, presence: true, length: { maximum: 500 }
+  validates :tratamiento_rechazo, inclusion: { in: ['revertir_cobro'] }, allow_nil: true
   before_update :inmutable
   before_destroy :inmutable
 

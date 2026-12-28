@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_280000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_290000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1274,6 +1274,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_280000) do
 
   create_table "configuraciones_cheques_recibidos", force: :cascade do |t|
     t.integer "version", null: false
+    t.string "tratamiento_rechazo"
     t.date "vigente_desde", null: false
     t.string "motivo", limit: 500, null: false
     t.bigint "cuenta_transitoria_id", null: false
@@ -1284,6 +1285,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_280000) do
     t.index ["user_id"], name: "index_configuraciones_cheques_recibidos_on_user_id"
     t.index ["version"], name: "index_configuraciones_cheques_recibidos_on_version", unique: true
     t.index ["vigente_desde"], name: "index_configuraciones_cheques_recibidos_on_vigente_desde", unique: true
+    t.check_constraint "tratamiento_rechazo IS NULL OR tratamiento_rechazo::text = 'revertir_cobro'::text", name: "chk_cheque_tratamiento_rechazo"
   end
 
   create_table "configuraciones_cierres_anuales", force: :cascade do |t|
@@ -3468,6 +3470,29 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_280000) do
     t.index ["recepcion_compra_id"], name: "idx_recepcion_compra_detalles_recepcion"
   end
 
+  create_table "rechazos_cheques_recibidos", force: :cascade do |t|
+    t.bigint "cheque_recibido_id", null: false
+    t.bigint "configuracion_cheques_recibidos_id", null: false
+    t.bigint "reversion_recibo_ingreso_id", null: false
+    t.bigint "reversion_liquidacion_deposito_id"
+    t.bigint "user_id", null: false
+    t.date "fecha_efectiva", null: false
+    t.string "motivo", limit: 500, null: false
+    t.string "evidencia_bancaria", limit: 500, null: false
+    t.string "tratamiento_snapshot", null: false
+    t.string "request_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cheque_recibido_id"], name: "index_rechazos_cheques_recibidos_on_cheque_recibido_id", unique: true
+    t.index ["configuracion_cheques_recibidos_id"], name: "idx_rechazo_cheque_config"
+    t.index ["request_key"], name: "index_rechazos_cheques_recibidos_on_request_key", unique: true
+    t.index ["reversion_liquidacion_deposito_id"], name: "idx_rechazo_cheque_reversion_deposito", unique: true
+    t.index ["reversion_recibo_ingreso_id"], name: "idx_on_reversion_recibo_ingreso_id_2acbebf147", unique: true
+    t.index ["user_id"], name: "index_rechazos_cheques_recibidos_on_user_id"
+    t.check_constraint "tratamiento_snapshot::text = 'revertir_cobro'::text", name: "chk_rechazo_cheque_tratamiento"
+  end
+
   create_table "recibos_ingresos", force: :cascade do |t|
     t.bigint "user_id"
     t.bigint "tipo_factura_id"
@@ -5113,6 +5138,12 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_280000) do
   add_foreign_key "configuraciones_cheques_recibidos", "users"
   add_foreign_key "liquidaciones_depositos", "cheques_recibidos", column: "cheque_recibido_id"
   add_foreign_key "cheques_recibidos", "divisas"
+
+  add_foreign_key "rechazos_cheques_recibidos", "cheques_recibidos", column: "cheque_recibido_id"
+  add_foreign_key "rechazos_cheques_recibidos", "configuraciones_cheques_recibidos", column: "configuracion_cheques_recibidos_id"
+  add_foreign_key "rechazos_cheques_recibidos", "reversiones_liquidaciones_depositos", column: "reversion_liquidacion_deposito_id"
+  add_foreign_key "rechazos_cheques_recibidos", "reversiones_recibos_ingresos", column: "reversion_recibo_ingreso_id"
+  add_foreign_key "rechazos_cheques_recibidos", "users"
 
   execute File.read(Rails.root.join('db/schema_support.sql'))
 
