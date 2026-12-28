@@ -8,7 +8,7 @@ class ConfiguracionReconocimientoElectronico < ApplicationRecord
   validates :reconocimiento, inclusion: { in: %w[al_aceptar_dgii] }
   validates :fecha_contable, inclusion: { in: %w[fecha_documento] }
   validates :inventario, inclusion: { in: %w[al_aceptar_dgii] }
-  validates :alcance, inclusion: { in: %w[credito contado fx] }
+  validates :alcance, inclusion: { in: %w[credito contado fx conduces] }
   validates :pago, inclusion: { in: %w[al_aceptar_dgii] }, if: -> { alcance == 'contado' }
 
   def self.vigente(fecha, alcance: 'credito')

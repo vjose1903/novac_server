@@ -122,7 +122,9 @@ class AsignacionConduceFactura < ApplicationRecord
   def self.validar_factura!(invoice:, invoice_line:)
     unless invoice&.persisted? && invoice.estado? && invoice.tipo.to_s.downcase == 'venta' &&
         invoice.is_external != true && !invoice.is_adelantada? && !invoice.is_nota? && invoice.pre_factura.blank? &&
-        invoice.condicion.to_s.casecmp('Crédito').zero? && invoice.serie.to_s != SerieFactura.electronica.to_s &&
+        invoice.condicion.to_s.casecmp('Crédito').zero? &&
+        (invoice.serie.to_s != SerieFactura.electronica.to_s ||
+          (Thread.current[:novac_conduces_electronicos] == true && ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true')) &&
         invoice.pagada != true && invoice.detalle_recibos.none? &&
         invoice_line.cabecera_factura_id == invoice.id && Inventario::MovimientoFisico.inventariable?(invoice_line.articulo)
       raise Error, 'Solo se pueden asignar despachos a líneas inventariables de facturas normales no externas de venta a crédito, activas, sin pagos ni eCF.'
@@ -141,8 +143,9 @@ class AsignacionConduceFactura < ApplicationRecord
     wac = MovimientoInventarioValorizado.find_by(
       origen_type: 'CabeceraConduce', origen_id: dispatch.cabecera_conduce_id,
       origen_detalle_type: 'DetalleConduce', origen_detalle_id: dispatch.id,
-      articulo_id: dispatch.articulo_id, tipo: 'venta', direccion: 'salida', reversa_de_id: nil, reverso: false
+      articulo_id: dispatch.articulo_id, tipo: 'venta', direccion: 'salida', reversa_de_id: nil
     )
+    wac = nil if wac&.reverso.present?
     raise Error, "El despacho ##{dispatch.id} no conserva una salida WAC histórica activa." unless wac
 
     lines_by_role = {}
@@ -168,12 +171,14 @@ class AsignacionConduceFactura < ApplicationRecord
       origen_type: 'CabeceraConduce', origen_id: dispatch.cabecera_conduce_id,
       origen_detalle_type: 'DetalleConduce', origen_detalle_id: dispatch.id,
       articulo_id: dispatch.articulo_id, tipo: 'venta', direccion: 'salida',
-      reversa_de_id: nil, reverso: false
-    ).to_a
+      reversa_de_id: nil
+    ).to_a.reject { |movimiento| movimiento.reverso.present? }
     raise Error, "El despacho ##{dispatch.id} no conserva una salida WAC única." unless
       source_wac.one? && source_wac.first.cantidad_base.to_d == cantidad_total && source_wac.first.valor_funcional.to_d.positive?
 
-    previos = where(detalle_conduce_id: dispatch.id).order(:id).lock.to_a
+    previos = joins(detalle_factura: :cabecera_factura).where(detalle_conduce_id: dispatch.id)
+      .where("cabecera_facturas.estado = TRUE OR cabecera_facturas.id IN (SELECT cabecera_factura_id FROM reconocimientos_ventas_electronicas WHERE estado = 'pendiente')")
+      .order(:id).lock.to_a
     if dispatch.contabilidad_habilitada_snapshot == false
       raise Error, 'La asignación anterior al_conducir tiene un snapshot de modo ausente o incompatible.' if
         previos.any? { |row| row.modo_cogs != 'sin_contabilidad' || row.valor_wac_asignado.nil? ||

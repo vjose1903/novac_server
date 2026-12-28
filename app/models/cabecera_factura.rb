@@ -688,7 +688,14 @@ class CabeceraFactura < ApplicationRecord
     return set_error_response(res, res_valid.get_msgs.to_a) unless res_valid.status_valid
 
     begin
-      persistir_asignaciones_conduces_factura!(cabecera_factura, params)
+      anterior_conduces = Thread.current[:novac_conduces_electronicos]
+      Thread.current[:novac_conduces_electronicos] = cabecera_factura.diferir_efectos_venta_electronica &&
+        ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
+      begin
+        persistir_asignaciones_conduces_factura!(cabecera_factura, params)
+      ensure
+        Thread.current[:novac_conduces_electronicos] = anterior_conduces
+      end
       Inventario::RecepcionesCompra.new.vincular_factura!(cabecera_factura, Array(obtener_parametro(params, :detalle_facturas)))
     rescue AsignacionConduceFactura::Error, Inventario::RecepcionesCompra::Error => error
       return set_error_response(Response.new, error.message)

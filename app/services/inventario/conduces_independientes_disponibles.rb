@@ -80,10 +80,18 @@ module Inventario
     def self.identidad_coincide?(detalle_factura:, detalle_conduce:)
       invoice = detalle_factura&.cabecera_factura
       dispatch = detalle_conduce&.cabecera_conduce
-      return false unless invoice&.persisted? && dispatch&.persisted? && invoice.estado? && dispatch.estado?
+      return false unless invoice&.persisted? && dispatch&.persisted? && dispatch.estado?
+      autorizado = invoice.serie.to_s == SerieFactura.electronica.to_s &&
+        ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' &&
+        (Thread.current[:novac_conduces_electronicos] == true ||
+          (Thread.current[:novac_aplicando_reconocimiento_electronico] == invoice.id &&
+            ReconocimientoVentaElectronica.exists?(cabecera_factura_id: invoice.id, estado: 'pendiente')))
+      return false unless invoice.estado? || autorizado
       return false unless invoice.tipo.to_s.downcase == 'venta' && !invoice.is_adelantada? && !invoice.is_nota? && invoice.pre_factura.blank?
       return false if invoice.is_external == true
-      return false if invoice.serie.to_s == SerieFactura.electronica.to_s
+      if invoice.serie.to_s == SerieFactura.electronica.to_s
+        return false unless autorizado
+      end
       return false unless invoice.cliente_id.present? && invoice.cliente_id == dispatch.cliente_id
       return false unless detalle_factura.articulo_id == detalle_conduce.articulo_id
       invoice_unit = detalle_factura.unidad.to_s.strip
@@ -155,7 +163,8 @@ module Inventario
       return totals if dispatch_ids.empty?
 
       AsignacionConduceFactura.joins(detalle_factura: :cabecera_factura)
-        .where(detalle_conduce_id: dispatch_ids, cabecera_facturas: { estado: true })
+        .where(detalle_conduce_id: dispatch_ids)
+        .where("cabecera_facturas.estado = TRUE OR cabecera_facturas.id IN (SELECT cabecera_factura_id FROM reconocimientos_ventas_electronicas WHERE estado = 'pendiente')")
         .order(:id).each do |assignment|
           totals[assignment.detalle_conduce_id] += decimal!(assignment.cantidad_base, 'cantidad previamente facturada')
         end

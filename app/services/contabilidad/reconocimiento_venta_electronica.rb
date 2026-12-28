@@ -40,8 +40,11 @@ module Contabilidad
       contado = (params[:condicion] || params['condicion']).to_s == 'Contado'
       p = (params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h).with_indifferent_access
       fx = p[:divisa_id].present? && !Divisa.exists?(id: p[:divisa_id], estado: true, is_principal: true)
+      conduces = Array(p[:detalle_facturas]).any? { |d| d.respond_to?(:[]) && Array(d[:asignaciones_conduces]).any? }
       habilitada = if fx
-        !contado && ENV.fetch('NOVAC_VENTA_FX_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' && FeatureGateMonedaExtranjera::VENTAS_FX_HABILITADAS
+        !contado && !conduces && ENV.fetch('NOVAC_VENTA_FX_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true' && FeatureGateMonedaExtranjera::VENTAS_FX_HABILITADAS
+      elsif conduces
+        !contado && ENV.fetch('NOVAC_VENTA_CONDUCES_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
       elsif contado
         ENV.fetch('NOVAC_VENTA_CONTADO_ELECTRONICA_CONTABLE_HABILITADA', 'false') == 'true'
       else
@@ -58,13 +61,16 @@ module Contabilidad
         (contado ? !MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || Array(p[:metodos_de_pago]).any? { |m| m[:divisa_id].present? || m[:tasa_cambio_id].present? || m[:cuenta_bancaria_id].present? } : Array(p[:metodos_de_pago]).any?) ||
         !%w[Crédito Contado].include?(p[:condicion].to_s)
       detalles = Array(p[:detalle_facturas])
+      if conduces && detalles.any? { |d| !d.respond_to?(:[]) || Array(d[:asignaciones_conduces]).empty? }
+        raise Error, 'Todas las líneas deben estar cubiertas por conduces independientes.'
+      end
       incompatible ||= detalles.empty? || detalles.any? do |d|
         next true unless d.respond_to?(:with_indifferent_access)
 
         d = d.with_indifferent_access
         boolean.cast(d[:vende_sin_inventario]) == true || boolean.cast(d[:is_devuelto]) == true ||
           boolean.cast(d[:is_defectuoso]) == true || d[:recepcion_compra_detalle_id].present? ||
-          Array(d[:asignaciones_conduces]).any?
+          (!conduces && Array(d[:asignaciones_conduces]).any?)
       end
       raise Error, 'Solo se admiten ventas electrónicas normales locales a crédito sin pagos o de contado con efectivo exacto, sin conduces ni devoluciones.' if incompatible
       tipo = TipoFactura.find_by(id: p[:tipo_factura_id])
@@ -88,7 +94,12 @@ module Contabilidad
       AdvisoryLock.acquire!('configuracion-reconocimiento-electronico')
       contado = factura.condicion == 'Contado'
       fx = MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
-      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: fx ? 'fx' : contado ? 'contado' : 'credito')
+      conduces = AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).exists?
+      if conduces
+        raise Error, 'Solo se admiten conduces al conducir con COGS histórico.' unless !fx && !contado &&
+          AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).all? { |a| a.modo_cogs == 'al_conducir' && AsignacionConduceFactura.validar_cogs_historico!(a.detalle_conduce) }
+      end
+      config = ConfiguracionReconocimientoElectronico.vigente(fecha, alcance: conduces ? 'conduces' : fx ? 'fx' : contado ? 'contado' : 'credito')
       raise Error, 'No existe una política de reconocimiento electrónico vigente para la fecha.' unless config
       unless factura.divisa&.estado? && (fx || factura.divisa.is_principal?) && factura.cliente&.estado? && factura.is_external == false
         raise Error, 'Se requiere cliente activo y moneda funcional local para el reconocimiento.'
@@ -136,12 +147,17 @@ module Contabilidad
       if MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
         snapshot['moneda'] = factura.attributes.slice(*%w[tasa_cambio_id tasa_aplicada tasa_fecha_aplicada divisa_codigo_snapshot divisa_funcional_codigo_snapshot fuente_tasa_fx configuracion_moneda_extranjera_id configuracion_moneda_extranjera_version]).as_json
       end
+      asignaciones = AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).order(:id)
+      if asignaciones.any?
+        snapshot['conduces'] = asignaciones.map { |a| a.attributes.slice(*%w[id detalle_factura_id detalle_conduce_id cantidad_base modo_cogs valor_wac_asignado valor_funcional_reclasificacion cuenta_contable_inventario_id cuenta_contable_costo_ventas_id]).as_json }
+      end
       snapshot
     end
 
     def self.reservas_de(factura)
       factura.detalle_facturas.includes(:articulo).each_with_object(Hash.new { |h, k| h[k] = BigDecimal('0') }) do |detalle, cantidades|
         raise Error, 'Una línea no conserva un artículo válido.' unless detalle.articulo
+        next if detalle.asignaciones_despachos_independientes.exists?
         next unless Inventario::MovimientoFisico.inventariable?(detalle.articulo)
         cantidad = detalle.cantidad_en_unidades.to_d
         raise Error, 'La cantidad de inventario debe ser positiva.' unless cantidad.positive?
@@ -221,6 +237,12 @@ module Contabilidad
         actual['plantillas'] = registro.snapshot['plantillas']
         raise Error, 'La factura no coincide con la evidencia original del reconocimiento.' unless
           actual == registro.snapshot && Inventario::Ledger.fingerprint(actual) == registro.huella
+        if actual['conduces'].present?
+          AsignacionConduceFactura.joins(:detalle_factura).where(detalle_facturas: { cabecera_factura_id: factura.id }).order(:detalle_conduce_id).each do |asignacion|
+            asignacion.detalle_conduce.lock!
+            AsignacionConduceFactura.validar_cogs_historico!(asignacion.detalle_conduce)
+          end
+        end
 
         if job.fiscal_status == 'rejected'
           raise Error, 'La factura rechazada contiene efectos locales inesperados.' if factura.estado? ||
@@ -252,12 +274,19 @@ module Contabilidad
           raise Error, balance.get_msgs.to_a.join(' ') unless balance.status_valid
         end
         factura.detalle_facturas.order(:id).each do |detalle|
+          next if actual['conduces'].present? && detalle.asignaciones_despachos_independientes.exists?
+
           result = detalle.procesos_detalle({ vende_sin_inventario: false }, factura,
             idempotency_key: "reconocimiento-#{registro.id}", origen_factura: factura)
           raise Error, result.get_msgs.to_a.join(' ') unless result.status_valid
         end
         CabeceraFactura.send(:contabilizar_venta_si_aplica!, factura)
-        CabeceraFactura.send(:contabilizar_costo_venta_si_aplica!, factura)
+        if actual['conduces'].present?
+          # El COGS ya se reconoció al conducir; validar las asignaciones sin repetir la salida.
+          AsientosAutomaticos::ReclasificacionConduceFacturado.procesar_asignaciones_factura!(factura: factura, actor: actor)
+        else
+          CabeceraFactura.send(:contabilizar_costo_venta_si_aplica!, factura)
+        end
         if MonedaExtranjera::ImportesFacturaVenta.new.venta_fx?(factura)
           MonedaExtranjera::PartidaCuentaCobrar.new.registrar_factura!(factura: factura)
         end
