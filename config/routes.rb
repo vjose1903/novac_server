@@ -8,6 +8,8 @@ Rails.application.routes.draw do
       get 'candidatos' => 'conciliaciones_bancarias#candidatos'
       post 'partidas' => 'conciliaciones_bancarias#partidas'
       post 'importar_partidas' => 'conciliaciones_bancarias#importar_partidas'
+      get 'transitos' => 'conciliaciones_bancarias#transitos'
+      post 'transitos' => 'conciliaciones_bancarias#registrar_transito'
       post 'partidas/:partida_id/match' => 'conciliaciones_bancarias#match', as: :match_partida
       post 'partidas/:partida_id/unmatch' => 'conciliaciones_bancarias#unmatch', as: :unmatch_partida
       post 'close' => 'conciliaciones_bancarias#close'

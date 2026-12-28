@@ -76,7 +76,8 @@ module Contabilidad
         raise ErrorOperacion, lock_error if lock_error
 
         saldo_libro_inicio = saldo_libro(cuenta_bancaria.cuenta_contable_id, fecha_desde - 1)
-        raise ErrorOperacion, 'El saldo inicial del extracto no coincide con el saldo GL validado a la fecha de apertura.' unless iguales?(saldo_inicial, saldo_libro_inicio)
+        arrastre = anterior ? anterior.movimientos_gl_transito.to_d : 0
+        raise ErrorOperacion, 'El saldo inicial ajustado del extracto no coincide con el saldo GL validado.' unless iguales?(saldo_inicial + arrastre, saldo_libro_inicio)
 
         conciliacion = ::ConciliacionBancaria.create!(
           cuenta_bancaria: cuenta_bancaria,
@@ -268,7 +269,10 @@ module Contabilidad
         raise ErrorOperacion, 'El saldo final no coincide con el saldo inicial más los movimientos del extracto.' unless iguales?(total_extracto, conciliacion.saldo_final_extracto)
 
         libro_inicio = saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_desde - 1)
-        raise ErrorOperacion, 'El saldo inicial ya no coincide con el saldo GL validado; revise cambios posteriores a la apertura.' unless iguales?(libro_inicio, conciliacion.saldo_inicial_extracto)
+        anteriores = TransitosBancarios.new.arrastrados(conciliacion).includes(detalle_asiento_contable: :cabeza_asiento_contable).to_a
+        raise ErrorOperacion, 'Un tránsito histórico cambió.' unless anteriores.all? { |t| TransitosBancarios.new.vigente?(t) }
+        arrastre = anteriores.sum { |t| t.monto_snapshot }
+        raise ErrorOperacion, 'El saldo inicial ajustado no coincide con el mayor.' unless iguales?(libro_inicio, conciliacion.saldo_inicial_extracto.to_d + arrastre)
         raise ErrorOperacion, 'El saldo GL de apertura cambió desde que se abrió la conciliación.' unless iguales?(libro_inicio, conciliacion.saldo_libro_apertura_snapshot)
         libro_final = saldo_libro(conciliacion.cuenta_contable_id, conciliacion.fecha_hasta)
         matches_activos = ::ConciliacionBancariaMatch.activos
@@ -276,7 +280,15 @@ module Contabilidad
           .where(partidas_extractos_bancarios: { conciliacion_bancaria_id: conciliacion.id })
         detalle_ids = matches_activos.select(:detalle_asiento_contable_id)
         movimientos_libro = movimientos_gl(conciliacion.cuenta_contable_id, conciliacion.fecha_desde, conciliacion.fecha_hasta)
-        transito = movimientos_libro.where.not(detalles_asientos_contables: { id: detalle_ids }).sum(SIGNED_AMOUNT_SQL).to_d
+        pendientes_gl = movimientos_libro.where.not(detalles_asientos_contables: { id: detalle_ids }).to_a
+        clasificados = ::TransitoBancario.where(conciliacion_bancaria_id: conciliacion.id)
+          .where.not(detalle_asiento_contable_id: detalle_ids).includes(detalle_asiento_contable: :cabeza_asiento_contable).to_a
+        unless pendientes_gl.map(&:id).sort == clasificados.map(&:detalle_asiento_contable_id).sort && clasificados.all? { |t| TransitosBancarios.new.vigente?(t) }
+          raise ErrorOperacion, 'Clasifique explícitamente cada movimiento GL pendiente antes de cerrar.'
+        end
+        ids_emparejados = matches_activos.pluck(:detalle_asiento_contable_id)
+        transito = anteriores.reject { |t| ids_emparejados.include?(t.detalle_asiento_contable_id) }.sum { |t| t.monto_snapshot } +
+          clasificados.sum { |t| t.monto_snapshot }
         saldo_banco_ajustado = conciliacion.saldo_final_extracto.to_d + transito
         diferencia = saldo_banco_ajustado - libro_final
         raise ErrorOperacion, "La conciliación no cuadra. Diferencia entre banco ajustado y saldo libro: #{diferencia.to_s('F')}. No se generó ningún ajuste." unless iguales?(saldo_banco_ajustado, libro_final)
@@ -644,6 +656,10 @@ module Contabilidad
     SIGNED_AMOUNT_SQL = 'COALESCE(detalles_asientos_contables.valor_debito_decimal, detalles_asientos_contables.valor_debito, 0)::numeric - COALESCE(detalles_asientos_contables.valor_credito_decimal, detalles_asientos_contables.valor_credito, 0)::numeric'.freeze
 
     def detalle_vigente?(conciliacion, detalle, cabeza)
+      if detalle && TransitosBancarios.new.arrastrados(conciliacion).exists?(detalle_asiento_contable_id: detalle.id)
+        return cabeza&.estado? && cabeza.is_validated? && TransitosBancarios.new.arrastrados(conciliacion)
+          .includes(detalle_asiento_contable: :cabeza_asiento_contable).any? { |t| t.detalle_asiento_contable_id == detalle.id && TransitosBancarios.new.vigente?(t) }
+      end
       cabeza&.estado? && cabeza.is_validated? && detalle.cuenta_contable_auxiliar_id == conciliacion.cuenta_contable_id &&
         cabeza.fecha_equivalente && (conciliacion.fecha_desde..conciliacion.fecha_hasta).cover?(cabeza.fecha_equivalente) &&
         cabeza.periodo_fiscal_id == conciliacion.periodo_fiscal_id && detalle.valor_debito.nil? != detalle.valor_credito.nil?
@@ -665,8 +681,11 @@ module Contabilidad
     def validar_detalle_emparejable!(conciliacion, partida, detalle, cabeza, comparar_importe: true, existente: false)
       raise ErrorOperacion, 'El asiento de la línea GL debe estar activo y validado.' unless cabeza&.estado? && cabeza.is_validated?
       raise ErrorOperacion, 'La línea GL no pertenece a la cuenta bancaria conciliada.' unless detalle.cuenta_contable_auxiliar_id == conciliacion.cuenta_contable_id
-      raise ErrorOperacion, 'La fecha de la línea GL está fuera del rango conciliado.' unless cabeza.fecha_equivalente && (conciliacion.fecha_desde..conciliacion.fecha_hasta).cover?(cabeza.fecha_equivalente)
-      raise ErrorOperacion, 'El asiento de la línea GL pertenece a otro período fiscal.' unless cabeza.periodo_fiscal_id == conciliacion.periodo_fiscal_id
+      arrastrado = TransitosBancarios.new.arrastrados(conciliacion).includes(detalle_asiento_contable: :cabeza_asiento_contable)
+        .find_by(detalle_asiento_contable_id: detalle.id)
+      valido_arrastre = arrastrado && TransitosBancarios.new.vigente?(arrastrado)
+      raise ErrorOperacion, 'La fecha de la línea GL está fuera del rango conciliado.' unless valido_arrastre || (cabeza.fecha_equivalente && (conciliacion.fecha_desde..conciliacion.fecha_hasta).cover?(cabeza.fecha_equivalente))
+      raise ErrorOperacion, 'El asiento de la línea GL pertenece a otro período fiscal.' unless valido_arrastre || cabeza.periodo_fiscal_id == conciliacion.periodo_fiscal_id
       raise ErrorOperacion, 'La línea GL no tiene un único importe válido.' if detalle.valor_debito.nil? == detalle.valor_credito.nil?
       if conciliacion.configuracion_moneda_extranjera_id.present?
         evidencia = detalle.evidencia_moneda_detalle_asiento
@@ -839,6 +858,10 @@ module Contabilidad
         detalle_ids = matches.select(:detalle_asiento_contable_id)
         transito = movimientos_gl(conciliacion.cuenta_contable_id, conciliacion.fecha_desde, conciliacion.fecha_hasta)
           .where.not(detalles_asientos_contables: { id: detalle_ids }).sum(SIGNED_AMOUNT_SQL).to_d
+        if conciliacion.configuracion_moneda_extranjera_id.nil?
+          transito += TransitosBancarios.new.arrastrados(conciliacion)
+            .where.not(detalle_asiento_contable_id: detalle_ids).sum(:monto_snapshot).to_d
+        end
         saldo_banco_ajustado = conciliacion.saldo_final_extracto.to_d + transito
         diferencia = saldo_banco_ajustado - saldo_libro_final
       end

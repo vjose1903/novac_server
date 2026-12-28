@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_210000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_220000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -29,6 +29,23 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_210000) do
       SELECT public.unaccent('public.unaccent', $1)
     $$
   SQL
+
+  create_table "transitos_bancarios", force: :cascade do |t|
+    t.bigint "conciliacion_bancaria_id", null: false
+    t.bigint "detalle_asiento_contable_id", null: false
+    t.bigint "usuario_id", null: false
+    t.string "tipo", null: false
+    t.string "motivo", null: false
+    t.string "request_key", null: false
+    t.decimal "monto_snapshot", precision: 20, scale: 6, null: false
+    t.date "fecha_snapshot", null: false
+    t.string "codigo_snapshot", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["conciliacion_bancaria_id", "detalle_asiento_contable_id"], name: "idx_transito_con_detalle", unique: true
+    t.index ["conciliacion_bancaria_id", "request_key"], name: "idx_transito_con_clave", unique: true
+    t.index ["usuario_id"], name: "index_transitos_bancarios_on_usuario_id"
+  end
 
   create_table "importaciones_extractos_bancarios", force: :cascade do |t|
     t.bigint "conciliacion_bancaria_id", null: false
@@ -4357,6 +4374,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_210000) do
     t.index ["user_id"], name: "index_vehiculos_on_user_id"
   end
 
+  add_foreign_key "transitos_bancarios", "conciliaciones_bancarias", column: "conciliacion_bancaria_id"
+  add_foreign_key "transitos_bancarios", "detalles_asientos_contables"
+  add_foreign_key "transitos_bancarios", "users", column: "usuario_id"
   add_foreign_key "importaciones_extractos_bancarios", "conciliaciones_bancarias", column: "conciliacion_bancaria_id"
   add_foreign_key "importaciones_extractos_bancarios", "users", column: "usuario_id"
   add_foreign_key "ajustes_cobros_contables", "cabecera_facturas"

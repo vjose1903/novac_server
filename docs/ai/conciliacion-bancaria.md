@@ -138,3 +138,8 @@ Los cierres FX conciliados, sin tránsito pendiente, sirven como fuente de tasas
 POST `/conciliaciones_bancarias/:id/importar_partidas` requiere permiso `conciliacion_bancaria.add_line`. Enviar `csv` UTF-8, `request_key` único por lote y `confirmar` booleano. El encabezado es `fecha,referencia,descripcion,monto`; fechas ISO y montos firmados con punto decimal y hasta dos decimales. Límite: 1 MB y 1000 filas.
 
 Con `confirmar: false` se devuelven `valido`, `filas` con errores por fila y `errores` generales. Confirmar vuelve a validar bajo lock y guarda todas las partidas en una transacción, con archivo y huella históricos. Un reintento con la misma clave y archivo devuelve el lote existente; una clave con otro archivo se rechaza. Las partidas importadas no se eliminan. No se realizan emparejamientos ni asientos.
+# Tránsitos locales
+
+GET y POST `/conciliaciones_bancarias/:id/transitos` consultan y registran clasificaciones de líneas GL con permiso read_one y add_line respectivamente. POST requiere `detalle_asiento_contable_id`, `tipo` (cheque_pendiente o deposito_transito), `motivo` y `request_key`. No crea asientos. GET devuelve `habilitado` y `candidatos`; una línea arrastrada puede emparejarse mediante el endpoint match existente cuando aparezca en el extracto siguiente.
+
+El cierre local exige clasificar todas las líneas GL sin match. El saldo inicial del extracto más los tránsitos históricos debe coincidir con el mayor. Los tránsitos resueltos dejan de sumar al saldo ajustado. Se conservan motivo, actor y valores históricos; las conciliaciones FX mantienen su contrato actual.

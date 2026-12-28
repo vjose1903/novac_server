@@ -43,6 +43,20 @@ class ConciliacionesBancariasController < ApplicationController
     render_error(error)
   end
 
+  def transitos
+    render json: { data: Contabilidad::TransitosBancarios.new.listar(id: params[:id]), msg: [] }
+  rescue ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
+  def registrar_transito
+    datos = params.permit(:detalle_asiento_contable_id, :tipo, :motivo, :request_key).to_h.symbolize_keys
+    data = Contabilidad::TransitosBancarios.new.registrar!(id: params[:id], atributos: datos, actor: current_user)
+    render json: { data: data, msg: [] }, status: :created
+  rescue Contabilidad::ConciliacionBancaria::ErrorOperacion, ActiveRecord::RecordNotFound => error
+    render_error(error)
+  end
+
   def match
     if params[:detalle_ids].present?
       data = servicio.emparejar_grupo!(conciliacion_id: params[:id], partida_id: params[:partida_id],
@@ -83,7 +97,8 @@ class ConciliacionesBancariasController < ApplicationController
   def authorize_action!
     accion = {
       'index' => 'read_all', 'show' => 'read_one', 'candidatos' => 'read_candidates', 'create' => 'create',
-      'partidas' => 'add_line', 'importar_partidas' => 'add_line', 'match' => 'match', 'unmatch' => 'unmatch', 'close' => 'close', 'cancel' => 'cancel'
+      'partidas' => 'add_line', 'importar_partidas' => 'add_line', 'transitos' => 'read_one', 'registrar_transito' => 'add_line',
+      'match' => 'match', 'unmatch' => 'unmatch', 'close' => 'close', 'cancel' => 'cancel'
     }.fetch(action_name)
 
     unless current_user
