@@ -2,6 +2,10 @@ module Contabilidad
   class ConversionInformativa
     class Error < StandardError; end
 
+    def self.electronica_habilitada?
+      ENV.fetch('NOVAC_CONVERSION_INFORMATIVA_ELECTRONICA_HABILITADA', 'false') == 'true'
+    end
+
     def self.configurar!(atributos:, actor:)
       raise Error, 'Se requiere un usuario activo.' unless actor&.id && User.exists?(id: actor.id, estado: true)
       fecha = Date.iso8601(atributos.fetch(:vigente_desde).to_s)
@@ -21,7 +25,11 @@ module Contabilidad
       ids = [p[:pre_factura], p[:cotizacion]].compact.reject(&:blank?)
       return nil if ids.empty?
       raise Error, 'Seleccione un único origen válido.' unless ids.one? && ids.first.to_s.match?(/\A[1-9]\d*\z/)
-      raise Error, 'La conversión electrónica requiere reconocimiento fiscal diferido y permanece bloqueada.' unless p[:serie].to_s == SerieFactura.normal
+      unless p[:serie].to_s == SerieFactura.normal ||
+          (p[:serie].to_s == SerieFactura.electronica && electronica_habilitada? &&
+            p[:condicion].to_s == 'Crédito' && !Array(p[:detalle_facturas]).any? { |d| Array(d[:asignaciones_conduces]).any? })
+        raise Error, 'La conversión electrónica requiere un reconocimiento fiscal habilitado para venta local a crédito sin conduces.'
+      end
       raise Error, 'Solo se admite una venta normal sin vínculos adicionales.' unless p[:tipo].to_s.casecmp('venta').zero? &&
         !ActiveModel::Type::Boolean.new.cast(p[:is_adelantada]) && !ActiveModel::Type::Boolean.new.cast(p[:is_nota]) &&
         !ActiveModel::Type::Boolean.new.cast(p[:is_viaje]) && !ActiveModel::Type::Boolean.new.cast(p[:is_external])
@@ -37,7 +45,8 @@ module Contabilidad
           origen.cliente_id.to_s == p[:cliente_id].to_s && origen.fecha_equivalente.present? &&
           origen.fecha_equivalente.to_date <= fecha && origen.divisa&.is_principal? &&
           (p[:divisa_id].blank? || p[:divisa_id].to_s == origen.divisa_id.to_s) &&
-          !::ConversionInformativa.exists?(origen_id: origen.id) && !origen.detalle_recibos.exists? &&
+          !::ConversionInformativa.exists?(origen_id: origen.id) &&
+          !ReservaConversionInformativa.exists?(origen_id: origen.id, estado: 'pendiente') && !origen.detalle_recibos.exists? &&
           !origen.metodos_de_pago.exists? &&
           !MovimientosInventario.exists?(origen_type: 'CabeceraFactura', origen_id: origen.id) &&
           !MovimientosInventario.exists?(origen_detalle_type: 'DetalleFactura', origen_detalle_id: origen.detalle_facturas.select(:id)) &&
@@ -66,10 +75,45 @@ module Contabilidad
         raise Error, 'La venta debe coincidir íntegramente con los importes y líneas del origen informativo.'
       end
       snapshot = { 'configuracion_id' => config.id, 'origen' => datos(origen), 'destino' => datos(destino) }
+      if destino.serie == SerieFactura.electronica
+        reconocimiento = ::ReconocimientoVentaElectronica.find_by!(cabecera_factura_id: destino.id, estado: 'pendiente')
+        return ReservaConversionInformativa.create!(origen: origen, destino: destino, configuracion_conversion_informativa: config,
+          reconocimiento_venta_electronica: reconocimiento, snapshot: snapshot, huella: Inventario::Ledger.fingerprint(snapshot))
+      end
+      consolidar!(origen: origen, destino: destino, config: config, actor: actor, snapshot: snapshot)
+    end
+
+    def self.consolidar!(origen:, destino:, config:, actor:, snapshot:)
       ref = DocumentReference.create_reference(origen, destino)
       raise Error, ref.get_msgs.to_a.join(' ') unless ref.status_valid
       ::ConversionInformativa.create!(origen: origen, destino: destino, actor: actor,
         configuracion_conversion_informativa: config, snapshot: snapshot, huella: Inventario::Ledger.fingerprint(snapshot))
+    end
+
+    # Bajo los locks de reconocimiento y origen. Nunca altera el documento informativo.
+    def self.resolver_reserva!(reconocimiento:, factura:, actor:, rechazado: false)
+      reserva = ReservaConversionInformativa.lock.find_by(reconocimiento_venta_electronica_id: reconocimiento.id)
+      return unless reserva
+      raise Error, 'La reserva de conversión no está pendiente.' unless reserva.estado == 'pendiente'
+      origen = CabeceraFactura.lock.find(reserva.origen_id)
+      esperado = reserva.snapshot
+      actual = { 'configuracion_id' => reserva.configuracion_conversion_informativa_id,
+        'origen' => datos(origen), 'destino' => datos(factura) }
+      # El reconocimiento cambia estado y saldo al aplicar; se coteja antes de activar la factura.
+      raise Error, 'La conversión no coincide con su evidencia original.' unless
+        actual == esperado && Inventario::Ledger.fingerprint(actual) == reserva.huella
+      if rechazado
+        reserva.update!(estado: 'rechazada', resuelto_at: Time.current)
+      else
+        consolidar!(origen: origen, destino: factura, config: reserva.configuracion_conversion_informativa,
+          actor: actor, snapshot: esperado)
+        reserva.update!(estado: 'aplicada', resuelto_at: Time.current)
+      end
+    end
+
+    def self.origen_protegido?(id)
+      ::ConversionInformativa.exists?(origen_id: id) ||
+        ReservaConversionInformativa.exists?(origen_id: id, estado: 'pendiente')
     end
 
     def self.datos(factura)
@@ -80,7 +124,8 @@ module Contabilidad
     end
 
     def self.protegido?(id)
-      ::ConversionInformativa.where(origen_id: id).or(::ConversionInformativa.where(destino_id: id)).exists?
+      origen_protegido?(id) || ::ConversionInformativa.exists?(destino_id: id) ||
+        ReservaConversionInformativa.exists?(destino_id: id, estado: 'pendiente')
     end
   end
 end

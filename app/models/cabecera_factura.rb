@@ -86,7 +86,9 @@ class CabeceraFactura < ApplicationRecord
   before_destroy :proteger_origen_conversion_informativa
 
   def proteger_origen_conversion_informativa
-    return unless persisted? && ConversionInformativa.exists?(origen_id: id)
+    return unless persisted? && %w[cotizacion pre_venta].include?(tipo_in_database.to_s.downcase)
+    CabeceraFactura.lock.find(id)
+    return unless Contabilidad::ConversionInformativa.origen_protegido?(id)
     errors.add(:base, 'El documento informativo conserva una conversión histórica.')
     throw :abort
   end
@@ -445,14 +447,6 @@ class CabeceraFactura < ApplicationRecord
 
   def self.create_factura(params, is_save = false, encolar_fallo: true, solicitud_reproceso: nil)
     res = Response.new
-    if system_has_contabilidad == true && (obtener_parametro(params, :pre_factura).present? || obtener_parametro(params, :cotizacion).present?)
-      begin
-        raise Contabilidad::ConversionInformativa::Error, 'La conversión informativa requiere contabilidad activa.' unless
-          obtener_parametro(params, :tipo).to_s.casecmp('venta').zero?
-      rescue Contabilidad::ConversionInformativa::Error => error
-        return set_error_response(res, error.message)
-      end
-    end
     if system_has_contabilidad == true && obtener_parametro(params, :tipo).to_s.casecmp('venta').zero? &&
         obtener_parametro(params, :serie).to_s == SerieFactura.electronica.to_s
       begin
@@ -2886,7 +2880,7 @@ class CabeceraFactura < ApplicationRecord
     res               = Response.new
     CabeceraFactura.transaction do
       factura_a_pagar = CabeceraFactura.lock.find_by(id: factura_id)
-      if ConversionInformativa.exists?(origen_id: factura_id)
+      if Contabilidad::ConversionInformativa.origen_protegido?(factura_id)
         res.add_msg('El documento informativo ya fue convertido y no admite pagos.')
         res.set_status(HTTP_STATUS_CODE[:conflict])
         raise ActiveRecord::Rollback

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_190001) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -3476,6 +3476,24 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_190001) do
     t.check_constraint "selector_tipo::text = 'evento'::text AND cuenta_contable_id IS NULL AND length(TRIM(BOTH FROM COALESCE(fuente, ''::character varying))) > 0 AND length(TRIM(BOTH FROM COALESCE(evento, ''::character varying))) > 0 AND length(TRIM(BOTH FROM COALESCE(rol, ''::character varying))) > 0 AND (plantilla_key IS NULL AND plantilla_version IS NULL OR length(TRIM(BOTH FROM plantilla_key)) > 0 AND plantilla_version IS NOT NULL AND plantilla_version > 0) OR selector_tipo::text = 'cuenta_contable'::text AND cuenta_contable_id IS NOT NULL AND fuente IS NULL AND evento IS NULL AND rol IS NULL AND plantilla_key IS NULL AND plantilla_version IS NULL OR selector_tipo::text = 'manual'::text AND cuenta_contable_id IS NULL AND fuente IS NULL AND evento IS NULL AND rol IS NULL AND plantilla_key IS NULL AND plantilla_version IS NULL", name: "regla_flujo_efectivo_selector_exacto"
   end
 
+  create_table "reservas_conversiones_informativas", force: :cascade do |t|
+    t.bigint "origen_id", null: false
+    t.bigint "destino_id", null: false
+    t.bigint "configuracion_conversion_informativa_id", null: false
+    t.bigint "reconocimiento_venta_electronica_id", null: false
+    t.jsonb "snapshot", null: false
+    t.string "huella", null: false
+    t.string "estado", default: "pendiente", null: false
+    t.datetime "resuelto_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["configuracion_conversion_informativa_id"], name: "idx_res_conversion_info_config"
+    t.index ["destino_id"], name: "index_reservas_conversiones_informativas_on_destino_id", unique: true
+    t.index ["origen_id"], name: "idx_res_conversion_info_origen_pendiente", unique: true, where: "((estado)::text = 'pendiente'::text)"
+    t.index ["origen_id"], name: "index_reservas_conversiones_informativas_on_origen_id"
+    t.index ["reconocimiento_venta_electronica_id"], name: "idx_res_conversion_info_recon", unique: true
+  end
+
   create_table "reservas_notas_credito_electronicas_locales", force: :cascade do |t|
     t.bigint "nota_id", null: false
     t.bigint "cabecera_factura_id", null: false
@@ -4793,6 +4811,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_190001) do
   add_foreign_key "recibos_ingresos", "vehiculos"
   add_foreign_key "reglas_flujo_efectivo", "configuraciones_flujos_efectivos", column: "configuracion_flujo_efectivo_id", on_delete: :restrict
   add_foreign_key "reglas_flujo_efectivo", "cuentas_contables", on_delete: :restrict
+  add_foreign_key "reservas_conversiones_informativas", "cabecera_facturas", column: "destino_id"
+  add_foreign_key "reservas_conversiones_informativas", "cabecera_facturas", column: "origen_id"
+  add_foreign_key "reservas_conversiones_informativas", "configuraciones_conversiones_informativas", column: "configuracion_conversion_informativa_id"
+  add_foreign_key "reservas_conversiones_informativas", "reconocimientos_ventas_electronicas", column: "reconocimiento_venta_electronica_id"
   add_foreign_key "retenciones_aplicadas_contables", "cabecera_facturas"
   add_foreign_key "retenciones_aplicadas_contables", "cuentas_contables", column: "cuenta_contable_documento_id"
   add_foreign_key "retenciones_aplicadas_contables", "cuentas_contables", column: "cuenta_contable_retencion_id"

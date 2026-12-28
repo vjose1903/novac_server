@@ -100,7 +100,8 @@ module Contabilidad
       boolean = ActiveModel::Type::Boolean.new
       flags = %i[is_external is_adelantada is_nota is_viaje pagada tiene_nota]
       incompatible = flags.any? { |key| boolean.cast(p[key]) == true } ||
-        p[:pre_factura].present? || p[:cotizacion].present? || Array(p[:movimientos_viaje]).any? ||
+        ((p[:pre_factura].present? || p[:cotizacion].present?) &&
+          !(ConversionInformativa.electronica_habilitada? && !fx && !contado && !conduces)) || Array(p[:movimientos_viaje]).any? ||
         (contado ? !MetodoDePago.todos_en_efectivo?(p[:metodos_de_pago]) || Array(p[:metodos_de_pago]).any? { |m| m[:divisa_id].present? || m[:tasa_cambio_id].present? || m[:cuenta_bancaria_id].present? } : Array(p[:metodos_de_pago]).any?) ||
         !%w[Crédito Contado].include?(p[:condicion].to_s)
       detalles = Array(p[:detalle_facturas])
@@ -306,6 +307,7 @@ module Contabilidad
         if job.fiscal_status == 'rejected'
           raise Error, 'La factura rechazada contiene efectos locales inesperados.' if factura.estado? ||
             ContabilizacionAutomatica.exists?(origen_type: 'CabeceraFactura', origen_id: factura.id, estado: 'procesada')
+          ConversionInformativa.resolver_reserva!(reconocimiento: registro, factura: factura, actor: registro.actor, rechazado: true)
           registro.update!(estado: 'rechazado', resuelto_at: Time.current, ultimo_error: nil)
           next
         end
@@ -323,6 +325,7 @@ module Contabilidad
         Thread.current[:current_user] = actor
         Thread.current[:has_contabilidad] = true
         Thread.current[:novac_aplicando_reconocimiento_electronico] = factura.id
+        ConversionInformativa.resolver_reserva!(reconocimiento: registro, factura: factura, actor: actor)
         factura.update!(estado: true)
         unless validar_plantillas!(factura) == registro.snapshot['plantillas']
           raise Error, 'Las plantillas o cuentas cambiaron desde la reserva fiscal; se requiere revisión.'

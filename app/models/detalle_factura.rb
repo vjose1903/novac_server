@@ -9,8 +9,23 @@ class DetalleFactura < ApplicationRecord
   before_update :proteger_distribucion_cargos
   before_destroy -> { proteger_distribucion_cargos(true) }
   before_create :proteger_reemplazo_fiscal
+  before_create :proteger_conversion_informativa
+  before_update :proteger_conversion_informativa
+  before_destroy :proteger_conversion_informativa
   before_update :proteger_reconocimiento_electronico
   before_destroy :proteger_reconocimiento_electronico
+
+  def proteger_conversion_informativa
+    ids = [cabecera_factura_id, cabecera_factura_id_in_database].compact.uniq.sort
+    origenes = CabeceraFactura.where(id: ids).order(:id).lock.to_a
+    return unless origenes.any? do |factura|
+      %w[cotizacion pre_venta].include?(factura.tipo.to_s.downcase) &&
+        Contabilidad::ConversionInformativa.origen_protegido?(factura.id)
+    end
+
+    errors.add(:base, 'El documento informativo conserva una conversión histórica o pendiente.')
+    throw :abort
+  end
 
   def proteger_reemplazo_fiscal
     return unless ReemplazoFiscalElectronico.where(factura_fiscal_id: cabecera_factura_id).or(
