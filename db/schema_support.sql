@@ -170,3 +170,11 @@ END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER aplicacion_nc_compra_local_inmutable BEFORE UPDATE OR DELETE ON aplicaciones_notas_credito_compra_locales
 FOR EACH ROW EXECUTE FUNCTION proteger_aplicacion_nc_compra_local();
+
+CREATE OR REPLACE FUNCTION proteger_politica_ultimo_costo() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'La política de último costo publicada es inmutable';
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER politica_ultimo_costo_inmutable BEFORE UPDATE OR DELETE ON politicas_ultimo_costo
+  FOR EACH ROW EXECUTE FUNCTION proteger_politica_ultimo_costo();

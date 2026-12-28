@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_230000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_240000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -3301,6 +3301,28 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_230000) do
     t.check_constraint "tratamiento_base IS NULL OR (tratamiento_base::text = ANY (ARRAY['incluido_en_resultado'::character varying, 'no_incluido_en_resultado'::character varying]::text[]))", name: "politica_flujo_tratamiento_base_valido"
   end
 
+  create_table "politicas_ultimo_costo", force: :cascade do |t|
+    t.integer "version", null: false
+    t.date "vigente_desde", null: false
+    t.string "motivo", null: false
+    t.string "fuente", null: false
+    t.string "sin_fuente", null: false
+    t.bigint "cuenta_transitoria_id", null: false
+    t.bigint "cuenta_costo_ventas_id", null: false
+    t.jsonb "cuentas_snapshot", null: false
+    t.string "diferencias", null: false
+    t.string "reversas", null: false
+    t.string "cierre", null: false
+    t.bigint "actor_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_id"], name: "index_politicas_ultimo_costo_on_actor_id"
+    t.index ["cuenta_costo_ventas_id"], name: "index_politicas_ultimo_costo_on_cuenta_costo_ventas_id"
+    t.index ["cuenta_transitoria_id"], name: "index_politicas_ultimo_costo_on_cuenta_transitoria_id"
+    t.index ["version"], name: "index_politicas_ultimo_costo_on_version", unique: true
+    t.index ["vigente_desde"], name: "index_politicas_ultimo_costo_on_vigente_desde", unique: true
+  end
+
   create_table "politicas_monedas_extranjeras", force: :cascade do |t|
     t.bigint "configuracion_moneda_extranjera_id", null: false
     t.string "evento_key", limit: 60, null: false
@@ -4833,6 +4855,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_230000) do
   add_foreign_key "permisos_acciones", "permisos"
   add_foreign_key "politicas_flujo_efectivo", "configuraciones_flujos_efectivos", column: "configuracion_flujo_efectivo_id", on_delete: :restrict
   add_foreign_key "politicas_flujo_efectivo", "cuentas_contables", on_delete: :restrict
+  add_foreign_key "politicas_ultimo_costo", "cuentas_contables", column: "cuenta_costo_ventas_id"
+  add_foreign_key "politicas_ultimo_costo", "cuentas_contables", column: "cuenta_transitoria_id"
+  add_foreign_key "politicas_ultimo_costo", "users", column: "actor_id"
   add_foreign_key "politicas_monedas_extranjeras", "configuraciones_monedas_extranjeras", column: "configuracion_moneda_extranjera_id", on_delete: :restrict
   add_foreign_key "politicas_monedas_extranjeras", "cuentas_contables", column: "cuenta_ganancia_realizada_id", on_delete: :restrict
   add_foreign_key "politicas_monedas_extranjeras", "cuentas_contables", column: "cuenta_perdida_realizada_id", on_delete: :restrict
