@@ -21,6 +21,12 @@ class ImportadorExtractoBancarioTest < ActiveSupport::TestCase
     csv = "fecha,referencia,descripcion,monto\n2026-01-05,ABC,Prueba,10\n"
     args = { conciliacion_id: con[:id], csv: csv, request_key: SecureRandom.uuid, actor: @actor }
     assert svc.ejecutar!(**args, confirmar: false)[:valido]
+    bad = "fecha,referencia,descripcion,monto\n2026-01-05,DUP,Uno,10\n2026-01-06,dup,Dos,3\n2026-02-01,OTRO,Tres,abc\n"
+    preview = svc.ejecutar!(**args.merge(csv: bad), confirmar: false)
+    refute preview[:valido]
+    assert preview[:filas].all? { |f| f[:errores].any? }
+    assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) { svc.ejecutar!(**args.merge(csv: bad), confirmar: true) }
+    assert_equal 0, PartidaExtractoBancario.where(conciliacion_bancaria_id: con[:id]).count
     first = svc.ejecutar!(**args, confirmar: true)
     assert_equal first[:partida_ids], svc.ejecutar!(**args, confirmar: true)[:partida_ids]
     refute svc.ejecutar!(**args.merge(request_key: SecureRandom.uuid), confirmar: false)[:valido]
