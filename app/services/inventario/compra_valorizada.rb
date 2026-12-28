@@ -158,8 +158,12 @@ module Inventario
         []
       end
       originales_regularizacion = reversiones.map(&:reversa_de)
-      wac_neutros = originales_regularizacion.map(&:movimiento_wac_id) + reversiones.map(&:movimiento_wac_id)
-      fisicos_neutros = originales_regularizacion.map(&:movimiento_fisico_id) + reversiones.map(&:movimiento_fisico_id)
+      # These pairs were verified under the ledger lock by ReversorFaltantesCompra.
+      pares_nc = originales_regularizacion.flat_map { |fila| fila.reversiones_parciales.to_a }
+      wac_nc = pares_nc.flat_map { |r| [r.asignacion_faltante_nota_credito.movimiento_wac_id, r.movimiento_wac_id] }
+      fisicos_nc = pares_nc.flat_map { |r| [r.asignacion_faltante_nota_credito.movimiento_fisico_id, r.movimiento_fisico_id] }
+      wac_neutros = originales_regularizacion.map(&:movimiento_wac_id) + reversiones.map(&:movimiento_wac_id) + wac_nc
+      fisicos_neutros = originales_regularizacion.map(&:movimiento_fisico_id) + reversiones.map(&:movimiento_fisico_id) + fisicos_nc
 
       detalles = factura.detalle_facturas.includes(:articulo).order(:id).to_a
       raise Error, 'No se puede verificar una línea de compra porque el artículo relacionado ya no existe.' if detalles.any? { |detalle| detalle.articulo.nil? }
@@ -241,7 +245,7 @@ module Inventario
           fecha_efectiva: fecha,
           actor: actor,
           request_key: "compra-cancel:#{factura.id}:#{detalle.id}:#{request_key}",
-          sufijo_neutro_reversa_ids: reversiones.map(&:movimiento_wac_id)
+          sufijo_neutro_reversa_ids: reversiones.map(&:movimiento_wac_id) + pares_nc.map(&:movimiento_wac_id)
         )
       end
 

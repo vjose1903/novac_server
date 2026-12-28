@@ -81,6 +81,19 @@ module Inventario
       Thread.current[LOCK_GLOBAL_KEY] = lock_previo
     end
 
+    # Historical proof used by later compensations; never replays the cancellation.
+    def verificar_receipt_historica!(nota:)
+      raise Error, 'La nota no conserva su anulación auditada.' unless
+        nota.estado == false && nota.anulada_at.present? && nota.anulada_por_id.present? && nota.motivo_anulacion.present?
+
+      receipts = Inventario::IdempotencyRequest.lock.where(entity_type: 'nota', action: 'cancel', record_id: nota.id).to_a
+      actor = User.find_by(id: nota.anulada_por_id)
+      raise Error, 'La anulación no conserva una receipt y un actor únicos.' unless receipts.one? && actor
+
+      validar_receipt_anulacion!(nota: nota, actor: actor, request_key: receipts.first.idempotency_key,
+        motivo: nota.motivo_anulacion.to_s)
+    end
+
     private
 
     def validar_nota!(nota, actor:, fecha:)
@@ -176,7 +189,7 @@ module Inventario
             reversa.cuenta_contable_inventario_id == fila.cuenta_contable_inventario_id &&
             reversa.cuenta_contable_costo_ventas_id == fila.cuenta_contable_costo_ventas_id &&
             reversa.request_fingerprint == Inventario::Ledger.fingerprint(nota_id: nota.id, asignacion_id: fila.id,
-              source_id: reversa.movimiento_fisico_id, fecha_efectiva: fecha, actor_id: actor.id,
+              fecha_efectiva: fecha, actor_id: actor.id,
               movimiento_fisico_id: reversa.movimiento_fisico_id, movimiento_wac_id: reversa.movimiento_wac_id,
               segmento: fila.segmento) &&
             reversa.valid?
@@ -198,7 +211,7 @@ module Inventario
         (payload['state'] || payload[:state]).to_s == 'succeeded' &&
         (payload['status'] || payload[:status]).to_i.between?(200, 299) && data.is_a?(Hash) &&
         (data['id'] || data[:id]).to_i == nota.id &&
-        (data['estado'] || data[:estado]) == false &&
+        data.fetch('estado') { data[:estado] } == false &&
         (data['anulada_por_id'] || data[:anulada_por_id]).to_i == actor.id &&
         (data['motivo_anulacion'] || data[:motivo_anulacion]).to_s == motivo
       raise Error, 'Debe existir una receipt durable exacta de la anulación (nota/cancel, clave, huella, registro, actor y respuesta) dentro de la transacción.' unless receipt_valida

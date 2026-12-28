@@ -18,21 +18,35 @@ module Inventario
       originales = AsignacionRegularizacionFaltante.where(fuente_asiento_inventario_compra_id: fuentes.map(&:id),
         tipo: 'regularizacion').includes(:reversa, :reversiones_parciales, :movimiento_wac, :movimiento_fisico,
           :contabilizacion_automatica, :cabeza_asiento_contable).order(:id).lock.to_a
-      raise Error, 'La compra tiene regularizaciones ya reversadas o con devoluciones posteriores.' if
-        originales.any? { |fila| fila.reversa.present? || fila.reversiones_parciales.any? }
+      raise Error, 'La compra tiene regularizaciones ya reversadas.' if originales.any? { |fila| fila.reversa.present? }
       return [] if originales.empty?
+
+      compensaciones = originales.to_h do |fila|
+        pares = fila.reversiones_parciales.includes(:asignacion_faltante_nota_credito).order(:id).to_a
+        unless pares.all? do |reversion|
+          asignacion = reversion.asignacion_faltante_nota_credito
+          AnuladorNotaConFaltantes.new.verificar_receipt_historica!(nota: asignacion.nota)
+          ReversionAsignacionRegularizacionFaltante.cantidad_neta_activa_nc(asignacion) == 0 &&
+            reversion.exacta_para_asignacion_nc?(asignacion) && reversion.fecha_efectiva.to_date <= fecha
+        end
+          raise Error, 'La compra tiene devoluciones activas o compensaciones sin evidencia exacta.'
+        end
+        [fila.id, pares]
+      end
 
       fuentes_por_wac = fuentes.index_by(&:movimiento_inventario_valorizado_id)
       originales.group_by { |fila| fila.movimiento_wac.articulo_id }.each do |articulo_id, filas|
         compras = filas.map(&:movimiento_compra_valorizado_id).uniq
         regularizaciones = filas.map(&:movimiento_wac_id)
-        permitidos = compras + regularizaciones
+        pares = filas.flat_map { |fila| compensaciones.fetch(fila.id) }
+        neutrales_wac = pares.flat_map { |r| [r.asignacion_faltante_nota_credito.movimiento_wac_id, r.movimiento_wac_id] }
+        permitidos = compras + regularizaciones + neutrales_wac
         sufijo = MovimientoInventarioValorizado.where(articulo_id: articulo_id).where('id >= ?', permitidos.min)
           .order(:id).lock.to_a
         unless sufijo.map(&:id).sort == permitidos.sort && filas.all? { |fila| fila.valid? && fila.fecha_efectiva.to_date <= fecha }
           raise Error, 'Existen movimientos WAC posteriores o regularizaciones sin evidencia exacta; no se puede revertir la compra.'
         end
-        fisicos = filas.map(&:movimiento_fisico_id) + fuentes.select { |f| compras.include?(f.movimiento_inventario_valorizado_id) }
+        fisicos = filas.map(&:movimiento_fisico_id) + pares.flat_map { |r| [r.asignacion_faltante_nota_credito.movimiento_fisico_id, r.movimiento_fisico_id] } + fuentes.select { |f| compras.include?(f.movimiento_inventario_valorizado_id) }
           .map do |f|
             candidatos = MovimientosInventario.where(origen_type: 'CabeceraFactura', origen_id: factura.id,
               origen_detalle_type: 'DetalleFactura', origen_detalle_id: f.detalle_factura_id,
@@ -49,7 +63,8 @@ module Inventario
 
       Thread.current[CONTEXTO] = true
       originales.sort_by { |fila| fila.movimiento_wac_id }.reverse.map do |fila|
-        revertir_tramo!(fila, fuentes_por_wac.fetch(fila.movimiento_compra_valorizado_id), fecha, actor, request_key, originales)
+        revertir_tramo!(fila, fuentes_por_wac.fetch(fila.movimiento_compra_valorizado_id), fecha, actor, request_key, originales,
+          compensaciones.values.flatten.select { |r| r.movimiento_wac.articulo_id == fila.movimiento_wac.articulo_id }.map(&:movimiento_wac_id))
       end
     rescue PeriodoFiscal::PeriodoCerradoError, LedgerValorizado::Error, ActiveRecord::RecordInvalid => error
       raise Error, error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : error.message
@@ -59,10 +74,11 @@ module Inventario
 
     private
 
-    def revertir_tramo!(fila, fuente, fecha, actor, key, lote)
+    def revertir_tramo!(fila, fuente, fecha, actor, key, lote, neutrales_wac)
       original = fila.movimiento_wac
       wac = LedgerValorizado.revertir!(movimiento: original, fecha_efectiva: fecha, actor: actor,
-        request_key: "#{key}:faltante:#{fila.id}:wac", lote_ids: lote.flat_map { |f| [f.movimiento_wac_id, f.movimiento_compra_valorizado_id] }).movimiento
+        request_key: "#{key}:faltante:#{fila.id}:wac", lote_ids: lote.flat_map { |f| [f.movimiento_wac_id, f.movimiento_compra_valorizado_id] },
+        sufijo_neutro_reversa_ids: neutrales_wac).movimiento
       fisico = fila.movimiento_fisico
       respuesta = MovimientoFisico.aplicar(
         movimiento: { 'articulo_id' => fisico.articulo_id, 'cantidad' => fisico.cantidad,

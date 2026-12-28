@@ -642,17 +642,17 @@ module Inventario
           reversa_de.direccion != direccion && reversa_de.reverso.blank? && apertura_detalle.nil?
         raise Error, 'La reversa debe usar el origen, detalle y artículo del movimiento original y dirección inversa.' unless consistente
       elsif tipo == 'reversa_parcial_regularizacion'
-        asignacion_nc = reversion_parcial&.asignacion_faltante_nota_credito
-        original = asignacion_nc&.movimiento_wac
+        asignacion_revertida = reversion_parcial&.asignacion_faltante_nota_credito
+        original = asignacion_revertida&.movimiento_wac
         consistente = reversion_parcial&.persisted? && reversion_parcial.estado == 'pendiente' &&
           ReversionAsignacionRegularizacionFaltante::HABILITADA &&
           Thread.current[ReversionAsignacionRegularizacionFaltante::CONTEXTO_OPERATIVO_KEY] == true &&
           Thread.current[ReversionAsignacionRegularizacionFaltante::LOCK_GLOBAL_KEY] == true &&
-          asignacion_nc&.persisted? && asignacion_nc.estado == 'sellada' && asignacion_nc.segmento == 'regularizado' &&
+          asignacion_revertida&.persisted? && asignacion_revertida.estado == 'sellada' && asignacion_revertida.segmento == 'regularizado' &&
           original&.persisted? && original.tipo == AsignacionFaltanteNotaCredito::TIPO_WAC_REGULARIZADO && original.direccion == 'entrada' &&
-          original.reverso.blank? && original.asignacion_faltante_nota_credito_id == asignacion_nc.id &&
+          original.reverso.blank? && original.asignacion_faltante_nota_credito_id == asignacion_revertida.id &&
           direccion == 'salida' && reversa_de.nil? && apertura_detalle.nil? && movimiento_venta_origen.nil? &&
-          asignacion_nc.asignacion_regularizacion_faltante_id == reversion_parcial.asignacion_regularizacion_faltante_id &&
+          asignacion_revertida.asignacion_regularizacion_faltante_id == reversion_parcial.asignacion_regularizacion_faltante_id &&
           reversion_parcial.asignacion_regularizacion_faltante.faltante_inventario_valorizado.articulo_id == articulo.id &&
           reversion_parcial.valor_wac_snapshot.to_d == valor_snapshot.to_d &&
           origen.class.name == original.origen_type && origen.id == original.origen_id &&
