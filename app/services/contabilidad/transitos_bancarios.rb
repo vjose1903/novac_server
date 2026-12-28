@@ -22,6 +22,13 @@ module Contabilidad
         monto_firmado(d) == t.monto_snapshot
     end
 
+    def cobertura(transitos)
+      filas = transitos.sort_by(&:detalle_asiento_contable_id).map do |t|
+        [t.detalle_asiento_contable_id, t.monto_snapshot.to_s('F'), t.fecha_snapshot.iso8601, t.codigo_snapshot, t.tipo]
+      end
+      { 'version' => 1, 'filas' => filas }
+    end
+
     def listar(id:)
       con = ::ConciliacionBancaria.find(id)
       return { habilitado: false, candidatos: [] } if con.configuracion_moneda_extranjera_id

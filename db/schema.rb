@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_220000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_230000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1143,6 +1143,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_220000) do
   end
 
   create_table "conciliaciones_bancarias", force: :cascade do |t|
+    t.jsonb "cobertura_transitos_snapshot"
     t.bigint "cuenta_bancaria_id", null: false
     t.bigint "divisa_id", null: false
     t.bigint "cuenta_contable_id", null: false

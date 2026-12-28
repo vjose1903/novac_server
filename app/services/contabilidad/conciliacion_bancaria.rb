@@ -78,9 +78,13 @@ module Contabilidad
         saldo_libro_inicio = saldo_libro(cuenta_bancaria.cuenta_contable_id, fecha_desde - 1)
         arrastre = anterior ? anterior.movimientos_gl_transito.to_d : 0
         if anterior && anterior.configuracion_moneda_extranjera_id.nil?
+          raise ErrorOperacion, 'El cierre anterior no conserva evidencia de cobertura de tránsitos; requiere revisión contable.' unless
+            anterior.cobertura_transitos_snapshot.is_a?(Hash) && anterior.cobertura_transitos_snapshot['version'] == 1
           pendientes = TransitosBancarios.new.arrastrados(Struct.new(:cuenta_contable_id, :fecha_desde).new(cuenta_bancaria.cuenta_contable_id, fecha_desde))
+          registros = pendientes.includes(detalle_asiento_contable: :cabeza_asiento_contable).to_a
           raise ErrorOperacion, 'El cierre anterior contiene tránsitos sin detalle histórico verificable; requiere revisión contable.' unless
-            iguales?(pendientes.sum(:monto_snapshot), arrastre)
+            TransitosBancarios.new.cobertura(registros) == anterior.cobertura_transitos_snapshot &&
+            registros.all? { |t| TransitosBancarios.new.vigente?(t) } && iguales?(registros.sum(&:monto_snapshot), arrastre)
         end
         raise ErrorOperacion, 'El saldo inicial ajustado del extracto no coincide con el saldo GL validado.' unless iguales?(saldo_inicial + arrastre, saldo_libro_inicio)
 
@@ -302,7 +306,10 @@ module Contabilidad
           estado: 'cerrada', usuario_cerrador: actor, cerrada_at: Time.current,
           saldo_libro_inicial: libro_inicio, saldo_libro_final: libro_final,
           movimientos_gl_transito: transito, saldo_banco_ajustado: saldo_banco_ajustado,
-          diferencia_cierre: diferencia
+          diferencia_cierre: diferencia,
+          cobertura_transitos_snapshot: TransitosBancarios.new.cobertura(
+            anteriores.reject { |t| ids_emparejados.include?(t.detalle_asiento_contable_id) } + clasificados
+          )
         )
         serializar(conciliacion.reload)
       end

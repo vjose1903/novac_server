@@ -72,6 +72,13 @@ class TransitosQaTest < ActiveSupport::TestCase
       assert_equal l,tr.registrar!(id:con[:id],atributos:a,actor:@actor)[:detalle_asiento_contable_id]
     end
     assert_equal 'cerrada',svc.cerrar!(id:con[:id],actor:@actor)[:estado]
+    original=DetalleAsientoContable.find(l1).valor_debito_decimal
+    DetalleAsientoContable.where(id:l1).update_all(valor_debito_decimal:41)
+    err=assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) do
+      svc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-02-01',fecha_hasta:'2026-02-28',saldo_inicial_extracto:0,saldo_final_extracto:100},actor:@actor)
+    end
+    assert_match(/detalle histórico verificable/,err.message)
+    DetalleAsientoContable.where(id:l1).update_all(valor_debito_decimal:original)
     nextcon=svc.crear!(atributos:{cuenta_bancaria_id:bank,fecha_desde:'2026-02-01',fecha_hasta:'2026-02-28',saldo_inicial_extracto:0,saldo_final_extracto:100},actor:@actor)
     assert_equal 2,tr.arrastrados(ConciliacionBancaria.find(nextcon[:id])).count
     part=svc.agregar_partida!(conciliacion_id:nextcon[:id],atributos:{fecha:'2026-02-05',referencia:'QA',descripcion:'Grupo',monto:100},actor:@actor)[:partida][:id]
@@ -79,6 +86,11 @@ class TransitosQaTest < ActiveSupport::TestCase
     assert_equal 'cerrada',svc.cerrar!(id:nextcon[:id],actor:@actor)[:estado]
     # Un cierre anterior con un tránsito sin evidencia no puede arrastrarse.
     ConciliacionBancaria.where(id: nextcon[:id]).update_all(movimientos_gl_transito: 25)
+    assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) do
+      svc.crear!(atributos: { cuenta_bancaria_id: bank, fecha_desde: '2026-03-01', fecha_hasta: '2026-03-31',
+        saldo_inicial_extracto: 100, saldo_final_extracto: 100 }, actor: @actor)
+    end
+    ConciliacionBancaria.where(id: nextcon[:id]).update_all(movimientos_gl_transito: 0, cobertura_transitos_snapshot: nil)
     assert_raises(Contabilidad::ConciliacionBancaria::ErrorOperacion) do
       svc.crear!(atributos: { cuenta_bancaria_id: bank, fecha_desde: '2026-03-01', fecha_hasta: '2026-03-31',
         saldo_inicial_extracto: 100, saldo_final_extracto: 100 }, actor: @actor)
