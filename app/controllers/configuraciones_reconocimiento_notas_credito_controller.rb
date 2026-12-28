@@ -4,7 +4,7 @@ class ConfiguracionesReconocimientoNotasCreditoController < ApplicationControlle
   ACCIONES = { 'index' => 'read_all', 'pendientes' => 'read_all', 'create' => 'create', 'reconsultar' => 'create' }.freeze
 
   def index
-    render json: { data: ConfiguracionReconocimientoNotaCredito.order(version: :desc), msg: [] }
+    render json: { data: ConfiguracionReconocimientoNotaCredito.where(alcance: 'credito').order(version: :desc), msg: [] }
   end
 
   def create
@@ -16,7 +16,7 @@ class ConfiguracionesReconocimientoNotasCreditoController < ApplicationControlle
   end
 
   def pendientes
-    scope = ReservaNotaCreditoElectronicaLocal.where(estado: 'pendiente')
+    scope = reservas.where(estado: 'pendiente')
     data = scope.order(:id).limit(100).includes(:nota).map do |r|
       { id: r.id, nota_id: r.nota_id, cabecera_factura_id: r.cabecera_factura_id, numero_comprobante: r.nota.numero_comprobante,
         fecha_contable: r.fecha_contable, estado: r.estado, fiscal_status: r.nota.dgii_fiscal_status, created_at: r.created_at }
@@ -25,6 +25,7 @@ class ConfiguracionesReconocimientoNotasCreditoController < ApplicationControlle
   end
 
   def reconsultar
+    reservas.find(params[:id])
     r = servicio.reconsultar!(id: params[:id], clave: params[:clave], motivo: params[:motivo], actor: current_user)
     render json: { data: { id: r.id, reserva_id: r.reserva_nota_credito_electronica_local_id, estado: 'consulta_encolada' }, msg: [] }
   rescue Contabilidad::ReconocimientoNotaCreditoElectronicaLocal::Error => error
@@ -35,5 +36,10 @@ class ConfiguracionesReconocimientoNotasCreditoController < ApplicationControlle
 
   def servicio
     Contabilidad::ReconocimientoNotaCreditoElectronicaLocal
+  end
+
+  def reservas
+    ReservaNotaCreditoElectronicaLocal.joins(:configuracion_reconocimiento_nota_credito)
+      .where(configuraciones_reconocimiento_notas_credito: { alcance: 'credito' })
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_22_150000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_22_160001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_trgm"
   enable_extension "pgcrypto"
@@ -1378,9 +1378,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_22_150000) do
     t.bigint "actor_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "alcance", default: "credito", null: false
     t.index ["actor_id"], name: "index_configuraciones_reconocimiento_notas_credito_on_actor_id"
     t.index ["version"], name: "idx_cfg_nota_elec_version", unique: true
-    t.index ["vigente_desde"], name: "idx_cfg_nota_elec_vigencia", unique: true
+    t.index ["alcance", "vigente_desde"], name: "idx_cfg_nota_elec_alcance_vigencia", unique: true
   end
 
   create_table "configuraciones_revaluacion_auxiliares_fx", force: :cascade do |t|

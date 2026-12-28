@@ -6,29 +6,39 @@ module Contabilidad
       ENV.fetch('NOVAC_NOTAS_ELECTRONICAS_LOCALES_HABILITADAS', 'false') == 'true'
     end
 
-    def self.configurar!(atributos:, actor:)
+    def self.debito_habilitado?
+      ENV.fetch('NOVAC_NOTAS_DEBITO_ELECTRONICAS_LOCALES_HABILITADAS', 'false') == 'true'
+    end
+
+    def self.alcance_nota(nota)
+      nota.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i ? 'debito' : 'credito'
+    end
+
+    def self.configurar!(atributos:, actor:, alcance: 'credito')
       raise Error, 'Se requiere un usuario activo.' unless actor&.id && User.exists?(id: actor.id, estado: true)
       fecha = Date.iso8601(atributos.fetch(:vigente_desde).to_s)
       raise Error, 'La vigencia debe comenzar el primer día del mes actual o posterior.' unless fecha.day == 1 && fecha >= Date.current.beginning_of_month
 
       ConfiguracionReconocimientoNotaCredito.transaction do
         AdvisoryLock.acquire!('configuracion-reconocimiento-notas-credito')
-        anterior = ConfiguracionReconocimientoNotaCredito.order(version: :desc).first
+        anterior = ConfiguracionReconocimientoNotaCredito.where(alcance: alcance).order(version: :desc).first
         raise Error, 'La vigencia debe ser posterior a la última versión.' if anterior && fecha <= anterior.vigente_desde
         ConfiguracionReconocimientoNotaCredito.create!(atributos.merge(vigente_desde: fecha,
-          version: (anterior&.version || 0) + 1, actor: actor))
+          alcance: alcance, version: ConfiguracionReconocimientoNotaCredito.maximum(:version).to_i + 1, actor: actor))
       end
     rescue KeyError, Date::Error, ArgumentError, ActiveRecord::RecordInvalid => error
       raise Error, error.respond_to?(:record) ? error.record.errors.full_messages.to_sentence : 'La configuración es inválida.'
     end
 
     def self.validar_solicitud!(params)
-      raise Error, 'La nota electrónica local requiere una política aprobada y habilitada; no se reservó secuencia ni se envió la nota.' unless habilitada?
+      tipo = (params[:tipo_factura_id] || params['tipo_factura_id']).to_i
+      debito = tipo == TiposNotasId.debito_electronica.to_i
+      raise Error, 'La nota electrónica local requiere una política aprobada y habilitada; no se reservó secuencia ni se envió la nota.' unless debito ? debito_habilitado? : habilitada?
       raise Error, 'El servicio DGII debe estar habilitado.' unless Nota.dgii_microservice_enabled?
       filas = params[:facturas_aplicadas] || params['facturas_aplicadas']
       tipo = (params[:tipo_factura_id] || params['tipo_factura_id']).to_i
-      unless tipo == TiposNotasId.credito_electronica.to_i && filas.is_a?(Array) && filas.one? && filas.first.respond_to?(:key?)
-        raise Error, 'Solo se admite una nota de crédito electrónica sobre una venta local a crédito.'
+      unless (debito || tipo == TiposNotasId.credito_electronica.to_i) && filas.is_a?(Array) && filas.one? && filas.first.respond_to?(:key?)
+        raise Error, 'Solo se admite una nota electrónica sobre una venta local a crédito.'
       end
       factura = CabeceraFactura.find_by(id: filas.first[:cabecera_factura_id] || filas.first['cabecera_factura_id'])
       validar_factura!(factura, cliente_id: params[:cliente_id] || params['cliente_id'])
@@ -44,7 +54,9 @@ module Contabilidad
       notas = FacturaAplicada.joins(:nota).where(cabecera_factura_id: factura.id,
         notas: { estado: true, tipo_factura_id: [TiposNotasId.credito, TiposNotasId.credito_electronica].compact })
       credito = notas.sum(:total).to_d.abs
-      unless factura.balance.to_d.round(2) == (factura.total_factura.to_d - credito).round(2) && !factura.detalle_recibos.exists?
+      debitos = FacturaAplicada.joins(:nota).where(cabecera_factura_id: factura.id,
+        notas: { estado: true, tipo_factura_id: [TiposNotasId.debito, TiposNotasId.debito_electronica].compact }).sum(:total).to_d.abs
+      unless factura.balance.to_d.round(2) == (factura.total_factura.to_d + debitos - credito).round(2) && !factura.detalle_recibos.exists?
         raise Error, 'El saldo de la venta no concilia con sus créditos históricos o tiene cobros aplicados.'
       end
       if AsignacionConduceFactura.where(detalle_factura_id: factura.detalle_facturas.select(:id)).exists?
@@ -82,16 +94,26 @@ module Contabilidad
       raise Error, 'La nota no puede preceder la factura.' if factura.fecha_equivalente.to_date > fecha
       PeriodoFiscal.with_open_period_for!(fecha)
       AdvisoryLock.acquire!('configuracion-reconocimiento-notas-credito')
-      config = ConfiguracionReconocimientoNotaCredito.vigente(fecha)
+      alcance = alcance_nota(nota)
+      config = ConfiguracionReconocimientoNotaCredito.vigente(fecha, alcance: alcance)
       raise Error, 'No existe política vigente para la nota.' unless config
       raise Error, 'Se requiere un autor activo.' unless User.exists?(id: nota.user_id, estado: true)
       raise Error, 'Ya existe una nota pendiente para esta factura.' if para_facturas?([factura.id])
       evidencia = snapshot(nota, factura, config.id)
       evidencia['payload_dgii_sha256'] = Inventario::Ledger.fingerprint(job.payload)
-      evidencia['plantilla_id'] = AsientosAutomaticos::NotaCreditoVenta.new.send(:plantilla_vigente!, nota).id
+      evidencia['plantilla_id'] = plantilla_id!(nota)
       ReservaNotaCreditoElectronicaLocal.create!(nota: nota, cabecera_factura: factura,
         configuracion_reconocimiento_nota_credito: config, actor_id: nota.user_id, fecha_contable: fecha,
         estado: 'pendiente', snapshot: evidencia, huella: Inventario::Ledger.fingerprint(evidencia))
+    end
+
+    def self.plantilla_id!(nota)
+      if alcance_nota(nota) == 'debito'
+        AsientosAutomaticos::NotaDebitoVenta.new.validar!(nota: nota)
+        PlantillaAsientoAutomatico.vigente('nota_debito_venta', nota.fecha_equivalente.to_date).sole.id
+      else
+        AsientosAutomaticos::NotaCreditoVenta.new.send(:plantilla_vigente!, nota).id
+      end
     end
 
     def self.para_facturas?(ids)
@@ -107,7 +129,7 @@ module Contabilidad
       validar_factura!(factura, cliente_id: nota.cliente_id)
       evidencia = snapshot(nota, factura, reserva.configuracion_reconocimiento_nota_credito_id)
       evidencia['payload_dgii_sha256'] = Inventario::Ledger.fingerprint(job.payload)
-      evidencia['plantilla_id'] = AsientosAutomaticos::NotaCreditoVenta.new.send(:plantilla_vigente!, nota).id
+      evidencia['plantilla_id'] = plantilla_id!(nota)
       unless evidencia == reserva.snapshot && Inventario::Ledger.fingerprint(evidencia) == reserva.huella
         raise Error, 'La nota o la factura cambiaron desde la reserva; se requiere revisión.'
       end
@@ -115,13 +137,14 @@ module Contabilidad
     end
 
     def self.verificar_contabilizacion!(nota)
-      evento = ContabilizacionAutomatica.find_by(evento_key: 'nota_credito_venta', origen_type: 'Nota',
+      debito = alcance_nota(nota) == 'debito'
+      evento = ContabilizacionAutomatica.find_by(evento_key: debito ? 'nota_debito_venta' : 'nota_credito_venta', origen_type: 'Nota',
         origen_id: nota.id, revision: 1, estado: 'procesada')
       asiento = evento&.cabeza_asiento_contable
       lineas = asiento&.detalles_asientos_contables&.where(rol_contable: 'cuenta_por_cobrar')&.to_a || []
       unless evento&.procesada_historicamente? && asiento&.estado? && asiento.is_validated? && lineas.any? &&
-          lineas.all? { |l| l.tercero_type == 'Cliente' && l.tercero_id == nota.cliente_id && l.valor_debito.to_d.zero? } &&
-          lineas.sum { |l| l.valor_credito.to_d } == nota.total.to_d.abs
+          lineas.all? { |l| l.tercero_type == 'Cliente' && l.tercero_id == nota.cliente_id && (debito ? l.valor_credito.to_d.zero? : l.valor_debito.to_d.zero?) } &&
+          lineas.sum { |l| (debito ? l.valor_debito : l.valor_credito).to_d } == nota.total.to_d.abs
         raise Error, 'La nota no conserva un asiento validado y una CxC histórica coherente.'
       end
     end

@@ -63,8 +63,11 @@ module Contabilidad
       private
 
       def propuesta!(nota)
+        electronica_autorizada = nota.tipo_factura_id.to_i == TiposNotasId.debito_electronica.to_i &&
+          nota.serie == SerieFactura.electronica && (Thread.current[:novac_aplicando_nota_electronica_local] == nota.id ||
+            (!nota.estado? && Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.debito_habilitado?))
         raise ReglaIncompletaError, ['La nota de débito electrónica requiere un flujo fiscal aceptado.'] unless
-          nota.tipo_factura_id.to_i == TiposNotasId.debito.to_i && nota.serie != SerieFactura.electronica
+          (nota.tipo_factura_id.to_i == TiposNotasId.debito.to_i && nota.serie != SerieFactura.electronica) || electronica_autorizada
         fecha = nota.fecha_equivalente&.to_date
         raise ReglaIncompletaError, ['La nota requiere fecha efectiva.'] unless fecha
         PeriodoFiscal.with_open_period_for!(fecha)

@@ -62,8 +62,8 @@ class Nota < ApplicationRecord
     tipo_nota_id = (params[:tipo_factura_id] || params['tipo_factura_id']).to_s.to_i
     tipos_electronicos = [TiposNotasId.credito_electronica, TiposNotasId.debito_electronica].compact.map(&:to_i)
     is_electronica = (params[:serie] || params['serie']).to_s == SerieFactura.electronica.to_s || tipos_electronicos.include?(tipo_nota_id)
-    if system_has_contabilidad == true && is_electronica &&
-        [TiposNotasId.debito, TiposNotasId.debito_electronica].compact.map(&:to_i).include?(tipo_nota_id)
+    if system_has_contabilidad == true && is_electronica && tipo_nota_id != TiposNotasId.debito_electronica.to_i &&
+        tipo_nota_id == TiposNotasId.debito.to_i
       res.add_msg('La nota de débito electrónica requiere un flujo fiscal aceptado; no se reservó secuencia ni se envió a DGII.')
       res.set_status(HTTP_STATUS_CODE[:conflict])
       return res
@@ -663,6 +663,7 @@ class Nota < ApplicationRecord
       raise CreationError, applied.get_msgs.to_a.join(' ') unless applied.status_valid
 
       Contabilidad::AsientosAutomaticos::NotaCreditoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id)
+      Contabilidad::AsientosAutomaticos::NotaDebitoVenta.new.procesar!(nota: nota, usuario_creador_id: nota.user_id) if contexto_local
       Contabilidad::ReservaNotaCreditoVentaFx.verificar_contabilizacion!(nota) if contexto_fx
       Contabilidad::ReconocimientoNotaCreditoElectronicaLocal.verificar_contabilizacion!(nota) if contexto_local
       reserva.update!(estado: 'aplicado', resuelto_at: Time.current) if contexto_local
