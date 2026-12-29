@@ -96,6 +96,7 @@ Rails.application.routes.draw do
   put '/configuracion_cierre_anual' => 'configuraciones_cierres_anuales#update'
   get '/configuracion_inventario_costeo' => 'configuraciones_inventario_costeo#show'
   put '/configuracion_inventario_costeo' => 'configuraciones_inventario_costeo#update'
+  post '/configuracion_inventario_costeo/simular_compra_retroactiva' => 'configuraciones_inventario_costeo#simular_compra_retroactiva'
   get '/configuracion_inventario_costeo/ultimo_costo' => 'politicas_ultimo_costo#show'
   post '/configuracion_inventario_costeo/ultimo_costo' => 'politicas_ultimo_costo#create'
   get '/configuracion_flujo_efectivo' => 'configuraciones_flujos_efectivos#show'

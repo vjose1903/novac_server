@@ -17,10 +17,18 @@ class ConfiguracionesInventarioCosteoController < ApplicationController
     render json: { data: nil, msg: mensajes_error(error) }, status: :unprocessable_entity
   end
 
+  def simular_compra_retroactiva
+    datos = params.require(:simulacion).permit(:articulo_id, :fecha_efectiva, :cantidad_base, :costo_unitario_funcional).to_h.symbolize_keys
+    resultado = Inventario::SimulacionCompraRetroactiva.new.evaluar!(**datos)
+    render json: { data: resultado, msg: [] }, status: :ok
+  rescue ActionController::ParameterMissing, Inventario::SimulacionCompraRetroactiva::Error => error
+    render json: { data: nil, msg: [error.message] }, status: :unprocessable_entity
+  end
+
   private
 
   def authorize_action!
-    accion = action_name == 'show' ? 'read_one' : 'update'
+    accion = %w[show simular_compra_retroactiva].include?(action_name) ? 'read_one' : 'update'
     unless current_user
       render json: { data: nil, msg: ['Para realizar esta acción debe iniciar sesión.'] }, status: :unauthorized
       return
