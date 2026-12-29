@@ -1721,7 +1721,7 @@ class CabeceraFactura < ApplicationRecord
     return set_error_response(res, 'El depósito del recibo debe ser un número válido.') if deposito.nil?
     return set_error_response(res, 'El depósito del recibo no puede ser negativo.') if deposito.negative?
 
-    balance = BigDecimal((factura.balance || 0).to_s)
+    balance = BigDecimal((factura.balance || 0).to_s).round(2, BigDecimal::ROUND_HALF_UP)
     if deposito > balance
       return set_error_response(res, "El depósito (#{format('%.2f', deposito)}) es mayor que el balance pendiente de la factura (#{format('%.2f', balance)}).")
     end
