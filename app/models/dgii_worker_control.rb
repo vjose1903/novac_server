@@ -1,4 +1,6 @@
 class DgiiWorkerControl < ApplicationRecord
+  self.primary_key = :id
+
   CONTINGENCY_IDLE_WINDOW = 10.minutes
   TERMINAL_SEND_STATUSES = %w[accepted accepted_conditional rejected].freeze
 

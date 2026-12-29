@@ -1,8 +1,8 @@
 require 'test_helper'
 require_relative '../support/cobros_helper'
 
-# balance_cliente del recibo: lo calcula el servidor en la transaccion del cobro (balance persistido del cliente tras aplicar el
-# capital). El valor que envie el cliente se ignora. Sin fixtures; transacciones y conexiones reales.
+# balance_cliente del recibo: suma los balances pendientes de las facturas tras el cobro.
+# El valor enviado y el balance acumulado del cliente no determinan el saldo del recibo.
 class BalanceClienteReciboTest < ActiveSupport::TestCase
   include CobrosHelper
   self.fixture_table_names = []
@@ -37,54 +37,54 @@ class BalanceClienteReciboTest < ActiveSupport::TestCase
     RecibosIngreso.where(cliente_id: @cliente.id).order(:id).last.balance_cliente
   end
 
-  def assert_coherente(res, esperado)
+  def assert_coherente(res, esperado_cliente, esperado_recibo)
     assert res.status_valid, res.get_msgs.inspect
-    assert_equal esperado, @cliente.reload.balance, 'balance real del cliente'
-    assert_equal esperado, persistido, 'balance_cliente persistido'
-    assert_equal esperado, confirmado(res), 'balance_cliente de la respuesta'
+    assert_equal esperado_cliente, @cliente.reload.balance, 'balance acumulado del cliente'
+    assert_equal esperado_recibo, persistido, 'balance_cliente persistido'
+    assert_equal esperado_recibo, confirmado(res), 'balance_cliente de la respuesta'
   end
 
   test 'solo capital: el balance del recibo es el del cliente tras descontar el capital' do
-    assert_coherente cobrar([detalle(@facturas[0], 100)], 12_345.67), 900.0
+    assert_coherente cobrar([detalle(@facturas[0], 100)], 12_345.67), 900.0, 1400.0
   end
 
   test 'solo mora: el capital no cambia, por lo que el balance del cliente tampoco' do
-    assert_coherente cobrar([detalle(@facturas[0], 0, 25)], 0), 1000.0
+    assert_coherente cobrar([detalle(@facturas[0], 0, 25)], 0), 1000.0, 1500.0
   end
 
   test 'capital y mora: la mora no se resta del balance del cliente' do
-    assert_coherente cobrar([detalle(@facturas[0], 100, 30)], 0), 900.0
+    assert_coherente cobrar([detalle(@facturas[0], 100, 30)], 0), 900.0, 1400.0
   end
 
   test 'varias facturas: descuenta la suma del capital aplicado' do
-    assert_coherente cobrar([detalle(@facturas[0], 100, 5), detalle(@facturas[1], 50, 2)], 0), 850.0
+    assert_coherente cobrar([detalle(@facturas[0], 100, 5), detalle(@facturas[1], 50, 2)], 0), 850.0, 1350.0
   end
 
   test 'pago total de una factura y pago parcial de otra' do
-    assert_coherente cobrar([detalle(@facturas[0], 400), detalle(@facturas[1], 500, 0, pago_total: true)], 0), 100.0
+    assert_coherente cobrar([detalle(@facturas[0], 400), detalle(@facturas[1], 500, 0, pago_total: true)], 0), 100.0, 600.0
   end
 
-  test 'el cliente salda todo: balance cero' do
-    assert_coherente cobrar([detalle(@facturas[0], 1000, 0, pago_total: true)], 777), 0.0
+  test 'el pago total de una factura conserva el saldo de la otra' do
+    assert_coherente cobrar([detalle(@facturas[0], 1000, 0, pago_total: true)], 777), 0.0, 500.0
   end
 
   test 'valores manipulados o ausentes enviados por el cliente se ignoran' do
     [-5, 99_999_999_999, 'abc', nil, '', [], { a: 1 }, 1e308, :ausente].each_with_index do |valor, i|
       res = cobrar([detalle(@facturas[0], 10)], valor)
-      assert_coherente res, 990.0 - (i * 10)
+      assert_coherente res, 990.0 - (i * 10), 1490.0 - (i * 10)
     end
   end
 
-  test 'balance obsoleto del cliente: se usa el persistido, no el visto por el cliente' do
+  test 'balance obsoleto del cliente: el recibo usa las facturas pendientes' do
     @cliente.update_columns(balance: 700.0)
     res = cobrar([detalle(@facturas[0], 100)], 1000.0 - 100)
-    assert_coherente res, 600.0
+    assert_coherente res, 600.0, 1400.0
   end
 
   test 'centavos exactos sin deriva de coma flotante' do
     @facturas[0].update_columns(balance: 10.3)
     @cliente.update_columns(balance: 10.3)
-    assert_coherente cobrar([detalle(@facturas[0], 0.1, 0.05)], 0), 10.2
+    assert_coherente cobrar([detalle(@facturas[0], 0.1, 0.05)], 0), 10.2, 510.2
   end
 
   test 'truncado a 2 decimales igual que Cliente.nuevo_balance_cliente' do
@@ -92,32 +92,31 @@ class BalanceClienteReciboTest < ActiveSupport::TestCase
     @facturas[0].update_columns(balance: 10.0)
     res = cobrar([detalle(@facturas[0], 0.01)], 0)
     assert res.status_valid, res.get_msgs.inspect
-    assert_equal 9.99, persistido
-    assert_equal @cliente.reload.balance, persistido
-    assert_equal Cliente.nuevo_balance_cliente(10.005, 0.01, '-'), persistido
+    assert_equal 509.99, persistido
+    assert_equal Cliente.nuevo_balance_cliente(10.005, 0.01, '-'), @cliente.reload.balance
   end
 
-  test 'factura menor a RD$1 tras el cobro: el perdon es solo de la factura, el balance del cliente sigue siendo el persistido' do
+  test 'factura menor a RD$1 tras el cobro: el recibo suma las facturas pendientes' do
     @facturas[0].update_columns(balance: 100.5)
     res = cobrar([detalle(@facturas[0], 100)], 0)
     assert res.status_valid, res.get_msgs.inspect
     assert_equal 0.0, @facturas[0].reload.balance
     assert_equal 900.0, @cliente.reload.balance
-    assert_equal 900.0, persistido
-    assert_equal 900.0, confirmado(res)
+    assert_equal 500.0, persistido
+    assert_equal 500.0, confirmado(res)
   end
 
   test 'caso permanente 191.03: la mora no altera el balance del cliente' do
     @facturas[0].update_columns(balance: 49_350.0)
     @cliente.update_columns(balance: 49_350.0)
     res = cobrar([detalle(@facturas[0], 49_350, 191.03, pago_total: true)], 0)
-    assert_coherente res, 0.0
+    assert_coherente res, 0.0, 500.0
   end
 
   test 'cobros secuenciales del mismo cliente encadenan el balance confirmado' do
     r1 = cobrar([detalle(@facturas[0], 100)], 0)
     r2 = cobrar([detalle(@facturas[1], 50)], 0)
-    assert_equal [900.0, 850.0], [confirmado(r1), confirmado(r2)]
+    assert_equal [1400.0, 1350.0], [confirmado(r1), confirmado(r2)]
     assert_equal 850.0, @cliente.reload.balance
   end
 
@@ -135,8 +134,8 @@ class BalanceClienteReciboTest < ActiveSupport::TestCase
 
     assert resultados.all?(&:status_valid), resultados.map(&:get_msgs).inspect
     confirmados = resultados.map { |r| confirmado(r) }
-    # Serializados: el primero en entrar ve 900 (si pago 100) o 950 (si pago 50); el segundo ve siempre el final 850.
-    assert_includes [[850.0, 900.0], [850.0, 950.0]], confirmados.sort
+    # Serializados: el segundo siempre ve 1350; el primero ve 1400 o 1450.
+    assert_includes [[1350.0, 1400.0], [1350.0, 1450.0]], confirmados.sort
     assert_equal 850.0, @cliente.reload.balance
     assert_equal confirmados.sort, RecibosIngreso.where(cliente_id: @cliente.id).pluck(:balance_cliente).sort
   end
@@ -148,7 +147,7 @@ class BalanceClienteReciboTest < ActiveSupport::TestCase
     payload = payload_recibo([detalle(@otra_factura, 40)]).merge(cliente_id: @otro.id, balance_cliente: 999)
     r2 = RecibosIngreso.create_update_recibo(payload, true)
     assert r2.status_valid, r2.get_msgs.inspect
-    assert_equal [900.0, 260.0], [confirmado(r1), confirmado(r2)]
+    assert_equal [1400.0, 260.0], [confirmado(r1), confirmado(r2)]
     assert_equal [900.0, 260.0], [@cliente.reload.balance, @otro.reload.balance]
   end
 

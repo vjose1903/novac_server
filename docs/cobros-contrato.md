@@ -88,18 +88,13 @@ Reporte de cuentas por cobrar: con `include_mora` y la mora deshabilitada respon
 
 ## `balance_cliente` del recibo: lo define el servidor
 
-Semantica (verificada en el codigo): `recibos_ingresos.balance_cliente` es el **balance del cliente DESPUES del cobro**, es decir el
-valor persistido de `clientes.balance` una vez descontado el capital (`deposito`) de cada detalle. La mora no se resta del balance del
-cliente (solo el capital), por lo que un cobro solo de mora deja el balance igual. Se usa la convencion existente de
-`Cliente.nuevo_balance_cliente` (truncado a 2 decimales); no se unifica con el half-up de mora/factura. El perdon de saldos menores a
-RD$1 aplica solo a la factura, no al balance del cliente.
+`recibos_ingresos.balance_cliente` guarda el **saldo pendiente de las facturas DESPUES del cobro**. Suma el balance de las ventas y preventas activas, no pagadas, con balance >= RD$1. No incluye mora ni usa `clientes.balance`. La suma se redondea a dos decimales. El perdon de saldos menores a RD$1 aplica a la factura.
 
-- Se calcula en `RecibosIngreso.create_update_recibo`, en la misma transaccion del cobro, despues de aplicar todos los detalles y bajo el
-  lock del cliente (el mismo que toma `ajustarBalanceCliente`): `Cliente.where(id:).pick(:balance)`.
+- Se calcula en `RecibosIngreso.create_update_recibo`, en la misma transaccion del cobro, despues de aplicar todos los detalles y bajo el lock del cliente.
 - El valor que envie el cliente se **ignora siempre** (negativo, enorme, texto, nulo o ausente): no hay error por discrepancia, para no
   romper a un front antiguo que todavia lo envia. El front nuevo ya no lo envia.
 - La respuesta del `POST /recibos_ingresos` devuelve el valor confirmado en `data.recibo.balance_cliente` (mismo valor que se persiste y
-  que el balance real del cliente tras el cobro). Un cobro concurrente del mismo cliente se serializa por el lock: cada recibo guarda el
+  calculado tras el cobro). Un cobro concurrente del mismo cliente se serializa por el lock: cada recibo guarda el
   balance que ese cobro dejo, y el ultimo coincide con el balance final.
 - Ante un fallo se revierte todo, incluido el recibo; no hay valor confirmado.
 - Cobros previos a este cambio conservan el valor historico que envio el cliente (no se reescribe historia).

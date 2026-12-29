@@ -1,0 +1,245 @@
+-- Vista previa: psql -v cliente_id=348 -v limite=5 -f scripts/preview_balance_recibos.psql
+-- cliente_id=0 incluye todos los clientes; limite=0 incluye todos los recibos activos.
+-- resumen=true devuelve totales por clasificacion en vez del detalle por recibo.
+-- facturas=true muestra los dos saldos por factura para los recibos seleccionados.
+-- Compara la reconstruccion inversa con el total de factura y los movimientos anteriores.
+-- tolerancia se expresa en pesos: 0.90 = 90 centavos. Solo afecta la clasificacion.
+-- Por defecto solo consulta. aplicar=true requiere entorno, base_esperada y
+-- respaldo. Para aplicar use corregir_balances_recibos.sh, que reserva la ruta.
+-- Al aplicar solo corrige balances existentes que difieren y cuya reconstruccion
+-- coincide exactamente por factura; no completa balances nulos ni toca indeterminados.
+-- El CSV se escribe y verifica antes del UPDATE.
+\if :{?cliente_id}
+\else
+  \set cliente_id 348
+\endif
+\if :{?limite}
+\else
+  \set limite 5
+\endif
+\if :{?resumen}
+\else
+  \set resumen false
+\endif
+\if :{?facturas}
+\else
+  \set facturas false
+\endif
+\if :{?tolerancia}
+\else
+  \set tolerancia 0.90
+\endif
+\if :{?aplicar}
+\else
+  \set aplicar false
+\endif
+\set ON_ERROR_STOP on
+\if :aplicar
+  \if :{?respaldo}
+  \else
+    DO $$ BEGIN RAISE EXCEPTION 'Se requiere -v respaldo=/ruta/persistente/prefijo'; END $$;
+  \endif
+  \if :{?entorno}
+  \else
+    DO $$ BEGIN RAISE EXCEPTION 'Se requiere -v entorno=development o production'; END $$;
+  \endif
+  \if :{?base_esperada}
+  \else
+    DO $$ BEGIN RAISE EXCEPTION 'Se requiere -v base_esperada=nombre_exacto'; END $$;
+  \endif
+  \getenv ruta_respaldo_env NOVAC_BALANCE_BACKUP_FILE
+  \if :{?ruta_respaldo_env}
+  \else
+    DO $$ BEGIN RAISE EXCEPTION 'Use corregir_balances_recibos.sh para aplicar'; END $$;
+  \endif
+  -- La configuracion Rails usa <ALMACEN>_development o <ALMACEN>_production.
+  -- Si la base no sigue esa convencion, se detiene la aplicacion.
+  SELECT current_database() AS base_actual,
+         CASE WHEN current_database() ~ '_development$' THEN 'development'
+              WHEN current_database() ~ '_production$' THEN 'production'
+              ELSE 'desconocido' END AS entorno_detectado,
+         (current_database() = :'base_esperada'
+           AND ((:'entorno' = 'development' AND current_database() ~ '_development$')
+             OR (:'entorno' = 'production' AND current_database() ~ '_production$'))
+           AND left(:'respaldo', 1) = '/' AND :'respaldo' = :'ruta_respaldo_env') AS destino_valido
+  \gset
+  \if :destino_valido
+  \else
+    DO $$ BEGIN RAISE EXCEPTION 'Base o entorno no coinciden, o respaldo no tiene ruta absoluta'; END $$;
+  \endif
+  \set archivo_respaldo :respaldo
+  \! test ! -e "$NOVAC_BALANCE_BACKUP_FILE"
+  \if :{?SHELL_ERROR}
+  \else
+    DO $$ BEGIN RAISE EXCEPTION 'Se requiere psql con soporte de SHELL_ERROR'; END $$;
+  \endif
+  \if :SHELL_ERROR
+    DO $$ BEGIN RAISE EXCEPTION 'El archivo de respaldo ya existe'; END $$;
+  \endif
+  \echo 'Base:' :base_actual 'Entorno:' :entorno_detectado 'Respaldo:' :archivo_respaldo
+  BEGIN ISOLATION LEVEL REPEATABLE READ;
+  SET LOCAL lock_timeout = '5s';
+  CREATE TEMP TABLE balance_recibos_correccion ON COMMIT DROP AS
+\else
+  BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+\endif
+
+WITH recibos AS (
+  SELECT id, numero_recibo, created_at, balance_cliente, cliente_id
+  FROM recibos_ingresos
+  WHERE (:'cliente_id'::bigint = 0 OR cliente_id = :'cliente_id'::bigint)
+    AND cliente_id IS NOT NULL AND estado = true
+  ORDER BY created_at DESC, id DESC
+  LIMIT nullif(:'limite'::integer, 0)
+), cancelaciones AS (
+  -- Una nota de credito total desactiva la factura. Su fecha es mas precisa que updated_at.
+  SELECT f.id AS factura_id, min(n.created_at) AS fecha
+  FROM cabecera_facturas f
+  JOIN facturas_aplicadas a ON a.cabecera_factura_id = f.id
+  JOIN notas n ON n.id = a.nota_id AND n.estado = true
+  JOIN tipo_facturas t ON t.id = n.tipo_factura_id AND t.key = 'nota_de_credito'
+  WHERE f.estado = false AND round(abs(a.total::numeric), 2) = round(abs(f.total_factura::numeric), 2)
+  GROUP BY f.id
+), facturas AS (
+  SELECT r.id AS recibo_id, r.created_at AS corte, f.id AS factura_id,
+         f.estado, f.updated_at, f.condicion, f.is_viaje, c.fecha AS fecha_cancelacion_confirmada,
+         f.total_factura::numeric AS total_factura, f.balance IS NULL AS balance_nulo,
+         coalesce(f.balance, 0)::numeric AS balance_actual
+  FROM recibos r JOIN cabecera_facturas f
+    ON f.cliente_id = r.cliente_id AND f.created_at <= r.created_at
+  LEFT JOIN cancelaciones c ON c.factura_id = f.id
+  WHERE f.tipo IN ('venta', 'pre_venta')
+    AND (f.estado = true OR
+         (f.estado = false AND coalesce(c.fecha, f.updated_at) > r.created_at))
+), movimientos AS (
+  SELECT f.*, pagos.reponer AS pagos_posteriores, notas.reponer AS notas_posteriores,
+         pagos.cantidad AS cantidad_pagos, notas.cantidad AS cantidad_notas,
+         notas.inciertas AS notas_inciertas, pagos.capital_anterior, pagos.duplicados,
+         notas.efecto_anterior
+  FROM facturas f
+  CROSS JOIN LATERAL (
+    SELECT coalesce(sum(coalesce(d.deposito, 0)::numeric +
+             CASE WHEN d.balance_factura > 0 AND d.balance_factura < 1
+                  THEN d.balance_factura::numeric ELSE 0 END)
+             FILTER (WHERE (p.created_at, p.id) > (f.corte, f.recibo_id)), 0) AS reponer,
+           coalesce(sum(coalesce(d.deposito, 0)::numeric +
+             CASE WHEN d.balance_factura > 0 AND d.balance_factura < 1
+                  THEN d.balance_factura::numeric ELSE 0 END)
+             FILTER (WHERE (p.created_at, p.id) <= (f.corte, f.recibo_id)), 0) AS capital_anterior,
+           count(*) FILTER (WHERE (p.created_at, p.id) > (f.corte, f.recibo_id)) AS cantidad,
+           count(*) <> count(DISTINCT p.id) AS duplicados
+    FROM detalle_recibos d JOIN recibos_ingresos p ON p.id = d.recibos_ingreso_id
+    WHERE d.cabecera_factura_id = f.factura_id AND p.estado = true
+  ) pagos
+  CROSS JOIN LATERAL (
+    SELECT coalesce(sum(CASE
+             WHEN n.estado = true AND n.created_at > f.corte AND t.key = 'nota_de_credito'
+               AND (f.condicion IS DISTINCT FROM 'Contado' OR f.is_viaje = true) THEN abs(a.total::numeric)
+             WHEN n.estado = true AND n.created_at > f.corte AND t.key = 'nota_de_debito'
+               AND (f.condicion IS DISTINCT FROM 'Contado' OR f.is_viaje = true) THEN -abs(a.total::numeric)
+             ELSE 0 END), 0) AS reponer,
+           coalesce(sum(CASE
+             WHEN n.estado = true AND n.created_at <= f.corte AND t.key = 'nota_de_credito' THEN -abs(a.total::numeric)
+             WHEN n.estado = true AND n.created_at <= f.corte AND t.key = 'nota_de_debito' THEN abs(a.total::numeric)
+             ELSE 0 END), 0) AS efecto_anterior,
+           count(*) FILTER (WHERE n.estado = true AND n.created_at > f.corte) AS cantidad,
+           count(*) FILTER (WHERE (n.created_at <= f.corte AND n.updated_at > f.corte)
+             OR (n.estado IS DISTINCT FROM true AND n.updated_at > f.corte)
+             OR n.created_at = f.corte
+             OR (n.estado = true AND (t.key IS NULL OR t.key NOT IN ('nota_de_credito', 'nota_de_debito')))) AS inciertas
+    FROM facturas_aplicadas a JOIN notas n ON n.id = a.nota_id
+    LEFT JOIN tipo_facturas t ON t.id = n.tipo_factura_id
+    WHERE a.cabecera_factura_id = f.factura_id
+  ) notas
+), saldos AS (
+  SELECT recibo_id, factura_id,
+         round(balance_actual + pagos_posteriores + notas_posteriores, 2) AS saldo,
+         CASE WHEN condicion = 'Crédito' AND coalesce(is_viaje, false) = false AND total_factura IS NOT NULL
+              THEN round(total_factura - capital_anterior + efecto_anterior, 2)
+              WHEN condicion = 'Contado' AND coalesce(is_viaje, false) = false
+                AND balance_actual = 0 AND pagos_posteriores = 0 AND notas_posteriores = 0 THEN 0
+              ELSE NULL END AS saldo_directo,
+         (balance_nulo OR duplicados OR (estado = false AND fecha_cancelacion_confirmada IS NULL) OR notas_inciertas > 0 OR
+          (condicion = 'Contado' AND is_viaje = true AND cantidad_notas > 0) OR
+          (estado = true AND updated_at > corte AND cantidad_pagos = 0 AND cantidad_notas = 0)) AS revisar
+  FROM movimientos
+), resultados AS (
+  SELECT r.id, r.numero_recibo, r.created_at, r.balance_cliente AS guardado,
+         round(coalesce(sum(s.saldo) FILTER (WHERE s.saldo >= 1), 0), 2) AS candidato,
+         round(coalesce(sum(s.saldo_directo) FILTER (WHERE s.saldo_directo >= 1), 0), 2) AS candidato_directo,
+         count(*) FILTER (WHERE s.revisar OR s.saldo < 0 OR s.saldo_directo IS NULL OR s.saldo_directo < 0) AS facturas_a_revisar,
+         count(*) FILTER (WHERE s.saldo_directo IS NOT NULL AND abs(s.saldo - s.saldo_directo) > round(:'tolerancia'::numeric, 2)) AS diferencias_calculos,
+         round(coalesce(sum(abs(s.saldo - s.saldo_directo)), 0), 2) AS desvio_acumulado,
+         NOT EXISTS (SELECT 1 FROM detalle_recibos d WHERE d.recibos_ingreso_id = r.id) OR EXISTS (
+           SELECT 1 FROM detalle_recibos d LEFT JOIN cabecera_facturas f ON f.id = d.cabecera_factura_id
+           LEFT JOIN cancelaciones c ON c.factura_id = f.id
+           WHERE d.recibos_ingreso_id = r.id AND (f.id IS NULL OR f.cliente_id IS DISTINCT FROM r.cliente_id
+             OR f.tipo IS NULL OR f.tipo NOT IN ('venta', 'pre_venta') OR f.created_at > r.created_at)
+             OR (d.recibos_ingreso_id = r.id AND f.estado IS DISTINCT FROM true
+               AND (f.estado IS DISTINCT FROM false OR coalesce(c.fecha, f.updated_at) <= r.created_at))
+         ) AS detalle_invalido
+  FROM recibos r LEFT JOIN saldos s ON s.recibo_id = r.id
+  GROUP BY r.id, r.numero_recibo, r.created_at, r.balance_cliente, r.cliente_id
+), clasificados AS (
+  SELECT *, CASE
+    WHEN detalle_invalido OR facturas_a_revisar > 0 OR diferencias_calculos > 0
+      OR desvio_acumulado > round(:'tolerancia'::numeric, 2)
+      OR abs(candidato - candidato_directo) > round(:'tolerancia'::numeric, 2) THEN 'indeterminado'
+    WHEN guardado IS NULL THEN 'sin_balance'
+    WHEN abs(round(guardado::numeric, 2) - candidato) <= round(:'tolerancia'::numeric, 2) THEN 'coincide'
+    ELSE 'incorrecto' END AS clasificacion
+  FROM resultados
+)
+\if :aplicar
+SELECT id, numero_recibo, guardado, candidato
+FROM clasificados
+WHERE clasificacion = 'incorrecto' AND NOT detalle_invalido
+  AND facturas_a_revisar = 0 AND desvio_acumulado = 0 AND candidato = candidato_directo;
+
+-- Respaldo de los valores originales antes de modificar el campo existente.
+\pset format csv
+\o :archivo_respaldo
+SELECT current_database() AS base, :'entorno' AS entorno, id, numero_recibo,
+       guardado AS balance_anterior, candidato AS balance_nuevo
+FROM balance_recibos_correccion ORDER BY id;
+\o
+\pset format aligned
+
+SELECT count(*) AS filas_respaldo FROM balance_recibos_correccion
+\gset
+\setenv NOVAC_BALANCE_BACKUP_ROWS :filas_respaldo
+-- Verifica encabezado, cantidad de filas y escritura al disco antes del UPDATE (Linux).
+\! test -s "$NOVAC_BALANCE_BACKUP_FILE" && test "$(wc -l < "$NOVAC_BALANCE_BACKUP_FILE")" -eq "$((NOVAC_BALANCE_BACKUP_ROWS + 1))" && sync -f "$NOVAC_BALANCE_BACKUP_FILE"
+\if :SHELL_ERROR
+  DO $$ BEGIN RAISE EXCEPTION 'No se pudo verificar o sincronizar el respaldo; no se aplicaron cambios'; END $$;
+\endif
+DO $$
+DECLARE
+  esperados bigint;
+  modificados bigint;
+BEGIN
+  SELECT count(*) INTO esperados FROM balance_recibos_correccion;
+  UPDATE recibos_ingresos r SET balance_cliente = c.candidato
+  FROM balance_recibos_correccion c
+  WHERE r.id = c.id AND r.estado = true AND r.balance_cliente IS NOT DISTINCT FROM c.guardado;
+  GET DIAGNOSTICS modificados = ROW_COUNT;
+  IF modificados <> esperados THEN
+    RAISE EXCEPTION 'Se esperaban % cambios y se realizaron %', esperados, modificados;
+  END IF;
+  RAISE NOTICE 'Balances corregidos: %', modificados;
+END $$;
+\elif :facturas
+SELECT r.numero_recibo, f.factura_id, s.saldo AS saldo_inverso, s.saldo_directo,
+       round(s.saldo - s.saldo_directo, 2) AS diferencia, s.revisar,
+       f.condicion, f.is_viaje, f.fecha_cancelacion_confirmada
+FROM saldos s JOIN facturas f ON f.recibo_id = s.recibo_id AND f.factura_id = s.factura_id
+JOIN recibos r ON r.id = s.recibo_id
+ORDER BY r.created_at DESC, r.id DESC, f.factura_id;
+\elif :resumen
+SELECT clasificacion, count(*) AS recibos FROM clasificados GROUP BY clasificacion ORDER BY clasificacion;
+\else
+SELECT numero_recibo, created_at, guardado, candidato, candidato_directo, desvio_acumulado,
+       clasificacion, facturas_a_revisar, diferencias_calculos, detalle_invalido
+FROM clasificados ORDER BY created_at DESC, id DESC;
+\endif
+COMMIT;

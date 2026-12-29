@@ -88,9 +88,11 @@ class RecibosIngreso < ApplicationRecord
       }
 
       if res.status_valid
-        # Balance del cliente DESPUES del cobro: el persistido (ya descontado el capital de cada detalle, con la convencion
-        # existente de truncado a 2 decimales de Cliente.nuevo_balance_cliente), leido en esta transaccion bajo el lock del cliente.
-        recibo.balance_cliente = Cliente.where(id: recibo.cliente_id).pick(:balance)
+        # Saldo pendiente de todas las facturas del cliente tras aplicar el cobro, sin incluir mora.
+        recibo.balance_cliente = CabeceraFactura
+          .where(cliente_id: recibo.cliente_id, estado: true, pagada: false, tipo: %w[venta pre_venta])
+          .where('balance >= 1')
+          .sum(Arel.sql('balance::numeric')).round(2)
 
         if recibo.errors.empty? && (!is_save || (is_save && recibo.save!))
           MetodoDePago.reemplazar!(recibo, pagos)

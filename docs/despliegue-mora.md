@@ -221,7 +221,7 @@ Procedimiento:
 
 Decision aceptada del dueño. **No es un defecto y no se debe unificar** sin una nueva decision del dueño; si se reporta de nuevo, esta es la referencia.
 
-- El **recibo** (impreso/PDF) muestra `balance_cliente`: el balance real del cliente DESPUES del cobro, calculado por el BE en la misma transaccion. Solo capital; la mora no forma parte del balance del cliente.
+- El **recibo** (impreso/PDF) muestra `balance_cliente`: la suma de balances pendientes de ventas y preventas activas, no pagadas, con balance >= RD$1 DESPUES del cobro. El BE la calcula en la misma transaccion sin usar `clientes.balance`. Solo capital; la mora no forma parte del saldo.
 - La **pantalla de cobros** muestra "Faltando" = capital pendiente + mora de las facturas del cliente cargadas, menos lo que se esta recibiendo; incluye por tanto la mora de otras facturas.
 - Ejemplo: capital pendiente 15,000.00 y mora de 74.20 en otras facturas -> el recibo muestra **Balance cliente 15,000.00** y la pantalla muestra **Faltando 15,074.20**. Las dos cifras responden a preguntas distintas y ambas son correctas.
 - Con el FE anterior a la mora el recibo imprimia 15,074.20 (lo calculaba el FE); con un BE anterior, el FE nuevo omite la linea (ver matriz de la seccion 1).
